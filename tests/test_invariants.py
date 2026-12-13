@@ -46,7 +46,7 @@ def _event_subclasses():
 
 
 def _build_event_instances():
-    """One instance of every Event type reachable through the public API."""
+    """One instance of each event type in the engine and resource modules."""
     env = Environment()
     store = Store(env)
     fstore = FilterStore(env)

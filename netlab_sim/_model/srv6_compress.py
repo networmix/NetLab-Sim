@@ -184,7 +184,7 @@ def build_sid(
     """Build B|N|F|A with zero padding after ``total_length``.
 
     ``block`` is an aligned 128-bit network address (e.g. DEFAULT_BLOCK[0]),
-    not a right-aligned /32 integer. Allocation/range ownership is G1's job.
+    not a right-aligned /32 integer. The SR database checks allocation ranges.
     """
     _check_address(block)
     _check_layout(structure)

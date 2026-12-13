@@ -31,13 +31,14 @@ Integration decisions:
 - Sequence numbers start at zero independently in each direction. Admission
   accounts Message.size (modeled bytes), including in-flight messages. Inbox
   backpressure retains accepted messages until delivery or explicit timeout.
-- Control notifications (SessionEvent/Rejection) must be admitted by C1's
-  bounded control allowance; False raises RuntimeError. Data inbox refusal
+- Control notifications (SessionEvent/Rejection) use the agent's bounded
+  control allowance. Overflow raises AgentInboxOverflow. A False return
+  from deliver raises RuntimeError for these notifications. Data inbox refusal
   reports INBOX_FULL to the sender; admitted reliable messages remain queued.
-- C1 reads connections_of(device, agent, generation) and connection_counters(cid)
-  instead of scanning budget/the connection table. After a published receipt
-  consumes its captured prefix, C1 calls consumed(device, agent, generation,
-  captured_inbox); rejected receipts must not acknowledge entries.
+- The agent runtime reads connections_of(device, agent, generation) and
+  connection_counters(cid). After a published receipt consumes its captured
+  prefix, the runtime calls consumed(device, agent, generation, captured_inbox).
+  Rejected receipts must not acknowledge entries.
 - Listener cleanup uses ('listeners', device) entities; integer connection
   ids start at 1.
   set_down_retention(N), default 64, retains the last N DOWN records fully
@@ -224,7 +225,7 @@ def _path(
 class TransportRuntime:
     """Per-simulation channels, queues and timers, with pure path derivation.
 
-    ``listen_ports`` applies to both IPv4 and IPv6 (C0 has no AF selector).
+    ``listen_ports`` applies to both IPv4 and IPv6.
     Queued byte accounting uses the caller's modeled ``Message.size``. One
     timeout per nonempty direction measures lack of successful inbox delivery;
     a CONNECTING request is itself pending work and has the same timeout.
@@ -582,7 +583,7 @@ class TransportRuntime:
         generation: int,
         entries: tuple[c.InboxEntry, ...],
     ) -> None:
-        """C1 publication hook: acknowledge DOWN entries in the consumed prefix."""
+        """Acknowledge DOWN entries in the consumed prefix."""
         owner = device, agent, generation
         for entry in entries:
             if not isinstance(entry, c.SessionEvent) or entry.state != c.DOWN:

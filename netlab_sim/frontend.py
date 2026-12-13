@@ -83,7 +83,13 @@ def run(
     event_budget: int | None = None,
     baseline_iterations: int = derive.DEFAULT_CONVERGENCE_ITERATIONS,
 ) -> nm.Result[nm.TimeStudy]:
-    """Run a bound time question and return the module's attachable result."""
+    """Run a bound loss_over_time request and return a result for netlab_model.attach.
+
+    A gated plan needs a callback returning a NetLab-Model GateResult.
+    baseline_iterations limits preparation passes. event_budget limits
+    dispatched events per run after preparation. Check each run's covered
+    interval before using its measurements for the full horizon.
+    """
     if request.solver != 'netlab-sim' or request.time is None:
         raise ValueError('run expects a NetLab-Sim time request')
     if outputs is None:
@@ -418,9 +424,8 @@ def _run_one(
     convergence: dict[str, nm.RecordValue] = {}
     # The quiet interval starts at the later of the last recorded event and the
     # last forwarding change within coverage, or at zero. An event that leaves
-    # forwarding unchanged, such as a backup link coming back, still restarts
-    # it; the reports at the end of coverage are no events. It settles the run
-    # once it has positive length and lasts the question's quiet time.
+    # forwarding unchanged still restarts it. End-of-coverage reports do not.
+    # Pending routing work prevents convergence even after a quiet interval.
     quiet_start = max(
         (event.instant for event in scheduler.events if event.instant < covered),
         default=Fraction(0),

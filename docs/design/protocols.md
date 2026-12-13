@@ -4,10 +4,10 @@ This page states what the foundation for Open/R and BGP must guarantee. It
 holds the common design decisions, the minimum contracts for the next slices
 (F0 and F5) and the requirements that F1a, C6, S1a and S1b must meet. Later
 slices keep their requirements in the archived design and are listed under
-[Pending contracts](#pending-contracts). Nothing here is an available API: the
-records, modules and names below are planned. Order and state are in
-[docs/roadmap.md](../roadmap.md); how this page relates to the code and the archive
-is in [the design index](README.md).
+[Pending contracts](#pending-contracts). The [oracle timing](#oracle-timing) section
+describes the implemented simulator. The proposed protocol interfaces are
+unavailable. See the [roadmap](../roadmap.md) for status and the
+[design index](README.md) for the scope of each page.
 
 Two kinds of statement appear here:
 
@@ -336,67 +336,54 @@ proxy rejecting an undeclared attribute read.
 
 ## F1a: order-independent resolver
 
-Today the recursive resolver's answer for a prefix can depend on unrelated
-routes and on the order in which prefixes are visited: depth is measured as
-stack height, and results cut short by the stack or by the depth limit are
-memoized. F1a makes each prefix's answer a function of the RIB only. It is the
-one foundation slice that fixes a wrong result.
+The depth limit applies to each path from its starting prefix. The default
+limit of eight includes the starting prefix and the direct exit. The resolver
+skips every prefix already on that path. Only the search starting at a prefix
+publishes the status of its rows. A static row that cannot be installed because
+its next hops are unresolved reports `UNRESOLVED`. A prospective next-hop
+query can report `LOOP_DETECTED`.
+
+`resolve_via_default` allows a recursive lookup to use the default route.
+With `lpm_fallthrough`, a lookup can try a less specific match after an
+unresolved prefix. A programmed receive or discard ends that lookup.
+`all_or_nothing` rejects a forwarding group if a leg is unresolved.
+The resolver combines surviving next hops, keeps at most `max_ecmp_paths`
+in stable order (64 by default) and normalizes their weights.
+
+The resolver can reuse a nested search at the same remaining depth, including
+one that reached the limit. Every ancestor it skipped must still be excluded,
+and every prefix it expanded must still be available. Other ancestors do not
+affect reuse. The [path enumeration tests](../../tests/model/test_recursive_resolution.py)
+check forwarding and row outcomes under different prefix orders and compare
+dependencies with an uncached search.
 
 ### Two separating examples
 
-Both are reproduced on the baseline commit; their expected answers follow from
-the rules below.
+The [routing tests](../../tests/model/test_routing.py) check both prefix
+orders, including the installed next hops and route status.
 
-1. **A sibling cycle with an escape.** `eth1` is a numbered point-to-point
-   link whose neighbour is `10.9.0.1`. Route A, `10.1.0.0/16`, has two next
-   hops: out of `eth1` via `10.9.0.1`, and recursively via `10.2.0.1`. Route
-   B, `10.2.0.0/16`, has one next hop, recursively via `10.1.0.1`. A's
-   recursive leg leads through B back to A, so it closes a cycle and must fail
-   with `LOOP_DETECTED`; A keeps its direct leg. B's leg resolves through A's
-   direct leg, a finite witness that does not involve B. Expected: A and B
-   both install out of `eth1` via `10.9.0.1`, in every visiting order. Today,
-   resolving A first leaves B unresolved, and resolving B first installs
-   both. Without A's recursive leg both install today.
-2. **Unrelated routes change a chain's answer.** On the same link, recursive
-   static routes Xi = `10.0.0.i/32` via `10.0.0.(i+1)` for i = 1..9, and X10
-   = `10.0.0.10/32` out of `eth1` via `10.9.0.1`, with the default maximum recursion
-   depth of 8. X5..X10 depend only on X6..X10. Expected: their
-   answers are the same whether X1..X4 exist or not. Today they all resolve
-   without X1..X4, and X5..X8 become unresolved when X1..X4, which no other
-   route uses, are added.
+1. **A cycle with an exit.** A (`10.1.0.0/16`) has a direct next hop via
+   `10.9.0.1` on `eth1` and a recursive hop via B (`10.2.0.0/16`). B has a
+   single hop via A. The branch A → B → A closes a cycle, but A retains
+   its direct exit. B → A → `eth1` reaches that exit without revisiting B.
+   Both routes install via `10.9.0.1` on `eth1`.
+2. **A chain at the depth limit.** Each Xi (`10.0.0.i/32`) for i = 1 to 9
+   points to X(i+1). X10 has the same direct exit as A above. X5 through
+   X10 install whether or not X1 through X4 exist. X3 needs exactly eight
+   prefixes and X4 needs seven. Both install. X2 and X1 need nine and ten
+   respectively and remain unresolved.
 
-### Rules
+### Future requirements
 
-- Fingerprints come first: before the resolver changes, the fingerprint oracle
-  (`tests/test_fingerprints.py`) covers outcomes (status and reason), MAC,
-  encapsulation, adjacency family, NHT answers, selection and pending state,
-  with recursive, cyclic, cross-family (RFC 8950), `lpm_fallthrough`,
-  `resolve_via_default` and SR scenarios. Baselines are recorded and F1a's
-  intended differences listed.
-- Depth is the length of the next-hop chain, kept per recursive entry, not
-  stack height. A depth-truncated result is never memoized. A prefix excludes
-  only itself from its own resolution.
-- **Per-leg witnesses.** A leg resolves when it has a finite resolution witness
-  that does not support itself, with its candidate and exclusion context,
-  within the depth bound; depth is checked per witness, not by one number per
-  record. A leg whose only witnesses close a cycle fails with `LOOP_DETECTED`;
-  cyclic branches contribute no weight unless an explicitly permitted acyclic
-  escape exists. The route's other legs are unaffected, and weights are
-  normalized over the surviving legs.
-- Lower-ranked and less-specific fallback obey the selection and
-  `lpm_fallthrough` rules; `all_or_nothing` is preserved; deduplication and
-  weight combination are deterministic. A cached physical result is reused only
-  where the exclusion context and the remaining depth cannot change the answer.
-- The resolver's device context tests for an absent RIB by identity, not by
-  truthiness (which measures the table on every prefix).
+Extend the resolver tests to cover cycle exits, unequal branch depths,
+cross-family recursion, fallback and combined next-hop weights. Check the
+installed paths and row outcomes under different prefix orders.
 
-Tests fail on the old code and run under every enumeration order: closed
-cycle; cycle plus a direct leg (example 1); cycle with two exits; unequal
-branch depths; cycle plus a lower-ranked candidate; `all_or_nothing`; repeated
-adjacency with unequal weights; blocked covering prefix and blocked
-less-specific fallback; a chain with and without unrelated members (example
-2); and a seeded fuzz of random RIBs in random prefix orders asserting identical
-outcomes.
+Before extending resolution to protocol routes, extend the fingerprints in
+`tests/test_fingerprints.py` to cover status and reason, MAC, encapsulation,
+adjacency family, next-hop tracking, selection and pending state. Record
+baselines and explain any intended differences. Preserve the rules for
+lower-ranked routes, covering prefixes and partial groups.
 
 ## C6: zero-commit publication
 
@@ -434,15 +421,16 @@ planned work, not a fault of the current API.
   runtime API as freshly frozen values, plus bounded history; bounded run events
   are emitted at runtime publication even without a root delta; an old snapshot
   never acquires a newer receipt.
-- **PRNG.** The S0 generator keeps its contract: named and versioned with
+- **PRNG.** The agent generator keeps its contract: named and versioned with
   golden vectors, one counter per declared stream persisted across accepted
   runs and advanced only when drawn, stream keys from a fixed encoding hashed
   with BLAKE2b, every counter restored on a rejected run. The implementation is
   `netlab_sim/_model/prng.py`; its design and evidence are in the
-  [S0 W3 report](../history/s0-w3-prng.md).
+  [agent random streams note](../history/s0-w3-prng.md).
 
-Gate: every Gate C test, plus PRNG use in a no-delta run, mixed batches, a
-failed outer commit and a callback failure after publication.
+Run the agent and transport tests. Also check random draws in a run
+with no state change, mixed batches, a failed outer commit and a callback
+failure after publication.
 
 ## S1a and S1b: certificates and packed tables
 
@@ -516,23 +504,23 @@ These slices keep their requirements in the archived design until each is
 reconciled here or on its own page before implementation starts. The sections
 named are the extraction sources; later sections of that document override
 earlier ones where they conflict, and the requirements above already apply.
-Package and module names in the archive are proposals, written with the old
-project name.
+Use the [source index](archive/protocols-r8.md) to find the original proposal.
+Its package names and code sketches are outside the public interface.
 
 | Slice | Requirements to reconcile | Archived sources |
 |---|---|---|
-| F2a | Delivery of configuration, commands, views and change keys | [F2](archive/protocols-r8.md#f2-agent-runtime-at-scale), [roadmap](archive/protocols-r8.md#123-foundation-slices) |
-| F3 | Wildcard listeners and precedence, accept tables, hop limit from the path trace, GTSM (RFC 5082) | [F3](archive/protocols-r8.md#f3-transport-for-bgp), [listener identity](archive/protocols-r8.md#156-p1s-on-programming-sync-and-sessions) |
-| F4 | Protocol underlay isolation, per-instance route clients and interface inclusion and passive rules. Flow eligibility and timer rules are specified separately in [Routing domains](routing-domains.md). | [F4](archive/protocols-r8.md#f4-domain-scoped-oracle-igp) |
-| F7a, F7b | Settings schema, layers and precedence, one write path, dialects and presets, FRR inheritance, the FRR 10.5 versus modern differences; F7a starts small: generated-documentation enforcement, the key-field bijection check and broad selector syntax wait for F7b or later | [settings](archive/protocols-r8.md#2a-settings-per-node-overrides-dialects-and-presets), [FRR versions](archive/protocols-r8.md#2b-frr-versions-105-versus-modern-and-what-becomes-a-setting), [revision 7](archive/protocols-r8.md#155-p1s-on-settings-and-configuration), [streamlining](archive/protocols-r8.md#158-streamlining-revised-findings-21-22) |
-| X (F1b, F2b, F8) | Two-level next-hop groups, persistent FIB storage, timeline group events, one RIB submission boundary, prefix watch index; RIB feed and NHT installed mode; programming contract and acknowledgement gating; the obligations above | [F1](archive/protocols-r8.md#f1-resolver-deterministic-semantics-persistent-fib-then-incremental), [F2](archive/protocols-r8.md#f2-agent-runtime-at-scale), [F8](archive/protocols-r8.md#f8-forwarding-programming-contract-d14-section-513), [installation gating](archive/protocols-r8.md#513-fib-programming-acknowledgement-gating-and-advertising-inactive-routes), [group versions](archive/protocols-r8.md#156-p1s-on-programming-sync-and-sessions) |
-| F1c | Dirty sets, sorted processing, measured full-rebuild fallback, the full resolver as oracle; design gate first | [F1](archive/protocols-r8.md#f1-resolver-deterministic-semantics-persistent-fib-then-incremental) |
-| F2c | Lazy context, per-client identity notifications, shard-identity admission and its guard tests | [F2](archive/protocols-r8.md#f2-agent-runtime-at-scale) |
-| A1 | Address-LPM and exact-prefix queries; enumerable materialized state; absent, default and aggregate answers; domain identity; cache lifetime; old-snapshot behaviour; never a silent replacement of materialized RIB semantics | [query contract](archive/protocols-r8.md#153-p1s-on-runtime-and-state-semantics), [A1](archive/protocols-r8.md#168-body-cleanup-and-a1-finding-16) |
-| OR1–OR6 | Open/R fidelity target, module mapping, areas, behaviour by module, performance design, acceptance | [Open/R](archive/protocols-r8.md#4-openr), [roadmap](archive/protocols-r8.md#124-openr-slices) |
-| BG1–BG7 | Sessions, next hops and attributes, decision process and flavors, route reflection, confederations, pipeline timing, state and performance, acceptance scenarios, RFC 8212 | [BGP](archive/protocols-r8.md#5-bgp), [corrections](archive/protocols-r8.md#157-bgp-corrections-findings-18-19-20), [RFC 8212](archive/protocols-r8.md#167-rfc-8212-finding-15), [roadmap](archive/protocols-r8.md#125-bgp-slices) |
-| IX | Integration scenarios and their configuration sketches | [IX](archive/protocols-r8.md#6-integration-scenarios-ix) |
-| All | Verification approach, scale passports, risks and open questions | [verification](archive/protocols-r8.md#7-verification), [scale review](archive/protocols-r8.md#14-scale-review-experiments-prototypes-and-the-streamlined-plan-revision-6), [passports](archive/protocols-r8.md#152-p1s-on-measurements-and-passports), [risks](archive/protocols-r8.md#9-risks-and-open-questions) |
+| F2a | Delivery of configuration, commands, views and change keys | [F2](archive/protocols-r8.md#shared-protocol-services), [roadmap](archive/protocols-r8.md#implementation-requirements) |
+| F3 | Wildcard listeners and precedence, accept tables, hop limit from the path trace, GTSM (RFC 5082) | [F3](archive/protocols-r8.md#shared-protocol-services), [listener identity](archive/protocols-r8.md#implementation-requirements) |
+| F4 | Protocol underlay isolation, per-instance route clients and interface inclusion and passive rules. Flow eligibility and timer rules are specified separately in [Routing domains](routing-domains.md). | [F4](archive/protocols-r8.md#shared-protocol-services) |
+| F7a, F7b | Settings schema, layers and precedence, one write path, dialects and presets, FRR inheritance, the FRR 10.5 versus modern differences; F7a starts small: generated-documentation enforcement, the key-field bijection check and broad selector syntax wait for F7b or later | [Settings and FRR versions](archive/protocols-r8.md#settings-and-precedence), [scope and configuration](archive/protocols-r8.md#implementation-requirements) |
+| X (F1b, F2b, F8) | Two-level next-hop groups, persistent FIB storage, timeline group events, one RIB submission boundary, prefix watch index; RIB feed and NHT installed mode; programming contract and acknowledgement gating; the obligations above | [F1, F2 and F8](archive/protocols-r8.md#shared-protocol-services), [installation gating](archive/protocols-r8.md#protocols-and-integration), [group versions](archive/protocols-r8.md#implementation-requirements) |
+| F1c | Dirty sets, sorted processing, measured full-rebuild fallback, the full resolver as oracle; design gate first | [F1](archive/protocols-r8.md#shared-protocol-services) |
+| F2c | Lazy context, per-client identity notifications, shard-identity admission and its guard tests | [F2](archive/protocols-r8.md#shared-protocol-services) |
+| A1 | Address-LPM and exact-prefix queries; enumerable materialized state; absent, default and aggregate answers; domain identity; cache lifetime; old-snapshot behaviour; never a silent replacement of materialized RIB semantics | [Query and state semantics](archive/protocols-r8.md#implementation-requirements) |
+| OR1–OR6 | Open/R fidelity target, module mapping, areas, behaviour by module, performance design, acceptance | [Open/R](archive/protocols-r8.md#protocols-and-integration), [roadmap](archive/protocols-r8.md#implementation-requirements) |
+| BG1–BG7 | Sessions, next hops and attributes, decision process and flavors, route reflection, confederations, pipeline timing, state and performance, acceptance scenarios, RFC 8212 | [BGP and RFC 8212](archive/protocols-r8.md#protocols-and-integration), [BGP requirements](archive/protocols-r8.md#implementation-requirements) |
+| IX | Integration scenarios and their configuration sketches | [IX](archive/protocols-r8.md#protocols-and-integration) |
+| All | Verification approach, scale passports, risks and open questions | [Validation and scope](archive/protocols-r8.md#validation-and-scope) |
 
 Measurements and test counts in the archive are observations of their own
 revision and workload; they say nothing about the current code until measured

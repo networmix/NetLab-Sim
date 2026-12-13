@@ -1,4 +1,4 @@
-"""G18: retained idle publications share one small committed RNG value."""
+"""Retained idle publications share one small committed RNG value."""
 
 import sys
 

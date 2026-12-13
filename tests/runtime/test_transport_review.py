@@ -1,4 +1,4 @@
-"""C3R adversarial regressions: locality, explicit outcomes and indexed work."""
+"""Transport locality, explicit outcomes and indexed work."""
 
 from dataclasses import replace
 
@@ -310,7 +310,7 @@ def test_real_down_consumption_compacts_only_after_published_inbox():
 def measure_registry(count, baseline, calls=2000, repeats=7):
     """Same-machine transport method comparison, excluding fixture setup.
 
-    ``baseline`` is a TransportRuntime class loaded from the reviewed commit.
+    ``baseline`` is the TransportRuntime class used for comparison.
     DOWN records model retained history; one edit changes only connection 1.
     An unrelated agent-state delta is measured separately, with warmed indexes.
     """

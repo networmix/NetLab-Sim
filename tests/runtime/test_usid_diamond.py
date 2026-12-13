@@ -1,4 +1,4 @@
-"""B3 timed probes and encoding-aware placement on the SR-DB diamond."""
+"""Timed micro-SID probes and encoding-aware placement on the SR-DB diamond."""
 
 import pytest
 

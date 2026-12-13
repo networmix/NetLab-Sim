@@ -1,6 +1,6 @@
 # Timed faults, drains and maintenance
 
-Explicit schedules now retain the authored physical cause in the registry
+Explicit schedules retain the authored physical cause in the registry
 trace. Selecting its member circuits still produces the same loss. Losing
 two 25 Gb/s circuits of three twice for 10 s leaves 25 Gb/s available and
 loses 500 Gb from a 50 Gb/s offer. Drops are separate from
@@ -19,4 +19,4 @@ they observed. A FIB installation at the horizon cannot raise that window's
 peak or certify convergence. Timed effects and these boundaries are covered
 by the [native timed-effects tests](../../tests/runtime/test_event_lane.py).
 The native executor does not read model documents or evaluate a NetGraph
-analysis. No comparative performance measurement is claimed.
+analysis.

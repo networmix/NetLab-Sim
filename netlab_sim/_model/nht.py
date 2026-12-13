@@ -2,11 +2,12 @@
 
 ``resolve`` is a prospective query, ``installed`` is the separate programmed
 answer. Registration never advances a resolver epoch. ``refresh`` and FIB
-resolution canonicalize each NhtResult: identity is C1's notification contract
+resolution canonicalize each NhtResult: identity controls agent notifications
 (including cost, failed lookups and scope), independent of Fib identity.
 Epoch-only refreshes reuse the result; NhtTable.input_epochs records the latest
-check, while the result retains the epoch that produced its semantic answer. C1 applies register/unregister to its staging root and may call
-refresh before publication; remove_client implements reset(purge=True).
+check, while the result retains the epoch that produced its semantic answer.
+The agent runtime applies register/unregister to its staging root and may
+call refresh before publication. A purge removes the client's registrations.
 """
 
 from __future__ import annotations

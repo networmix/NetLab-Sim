@@ -1,6 +1,6 @@
-"""T1 benchmark; use one interpreter for serial base / candidate / base runs.
+"""Persistent map benchmark. Use one interpreter for all three runs.
 
-Example: venv/bin/python benchmarks/pmap_scale.py --repo /tmp/base --label A1
+Use --repo to select a checkout and --label to identify its results.
 The repo argument takes precedence over editable installs. No benchmark plugin
 or coverage instrumentation is involved; construction is outside the timers.
 """

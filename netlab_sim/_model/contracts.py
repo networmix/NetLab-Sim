@@ -164,7 +164,7 @@ class RunReceipt:
     ``(device_generation, agent_generation, run_id)`` is the publication
     key: a receipt of a stale generation is invalid, a published receipt is
     consumed exactly once (its inbox prefix and outbox), a rejected receipt
-    keeps its captured prefix, pre-run state and RNG for ``retry()``.
+    keeps its captured prefix, pre-run state and RNG for ``sim.pipeline.retry()``.
     """
 
     device_generation: int
@@ -733,7 +733,7 @@ class AgentOutput:
 
 
 # ---------------------------------------------------------------------------
-# NHT tree records (C2 computes results in the FIB kind)
+# NHT tree records computed in the FIB stage
 # ---------------------------------------------------------------------------
 
 
@@ -773,7 +773,7 @@ class NhtTable:
 
 
 # ---------------------------------------------------------------------------
-# Transport tree records (C3 derives them in the TRANSPORT kind)
+# Transport tree records derived in the TRANSPORT stage
 # ---------------------------------------------------------------------------
 
 

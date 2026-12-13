@@ -1,4 +1,4 @@
-"""Gate C2: prospective resolution, scoped registrations and epoch separation."""
+"""Prospective resolution, scoped registrations and epoch separation."""
 
 from dataclasses import replace
 
