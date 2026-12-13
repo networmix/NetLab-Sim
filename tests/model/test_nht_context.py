@@ -1,4 +1,4 @@
-"""C2R: detached query inputs and interface-incarnation registration identity."""
+"""Detached query inputs and interface-incarnation registration identity."""
 
 from collections.abc import Mapping
 from dataclasses import fields, is_dataclass, replace

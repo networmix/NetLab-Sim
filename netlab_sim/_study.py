@@ -891,13 +891,13 @@ class Study:
         """Observe failures independently, optionally followed by recovery.
 
         The failure, and the recovery when ``restore`` is set, are each observed
-        for exactly ``horizon`` seconds; nothing runs past that. The single
-        event budget includes warm-up, pre-failure, observation and recovery
-        events.
+        over a half-open window of ``horizon`` seconds. The iteration's event
+        budget covers warm-up, pre-failure, observation and recovery. Exhausting
+        it can shorten the window.
 
         Warm-up runs [-warmup, 0], then the failure is at t0. Agents always
         get a fresh runtime; Simulation restarts initialized nodes with fresh
-        generations and retains client rows until sync (reset_agent(purge=False)).
+        generations and retains client rows until synchronization.
         A model fork is not a warm protocol restart. Wall warm-up cost lives in
         result.costs; deterministic warmup_events also appears in iteration metrics.
         The agent baseline uses a separate fault-free runtime through t0 with

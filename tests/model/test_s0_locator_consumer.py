@@ -1,4 +1,4 @@
-"""S0: bounded locator validation and unchanged consumer-index work."""
+"""Bounded locator validation and consumer index updates."""
 
 from contextlib import nullcontext
 from dataclasses import replace

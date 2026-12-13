@@ -1,7 +1,6 @@
 """Fresh-process LPM latency and 2,000-device convergence memory.
 
-Run from the repository root with its venv interpreter:
-  python -m benchmarks.s0_w2_scale --output /tmp/s0-w2.json
+Run from the repository root. Use --output to save the results as JSON.
 Each case runs in its own process on this checkout. Compare revisions by
 running this script in each revision's own checkout, old/new/old. Run only
 after other benchmarks/checks have finished. The process snapshots in the

@@ -1,4 +1,4 @@
-"""Hand-computed SRv6 forwarding vectors; networks use the public API."""
+"""Hand-computed SRv6 forwarding vectors on native networks."""
 
 from dataclasses import replace
 from ipaddress import IPv6Address
@@ -717,7 +717,7 @@ def test_sr_member_unavailable_precedes_mtu_without_changing_plain_ip(monkeypatc
 
 
 def srdb_path_network(*, compressed):
-    """Use G1's public SR-DB API to produce the same acceptance path."""
+    """Build the same path through the device's SR database."""
     from netlab_sim._model.contracts import STATIC
 
     net, routers, encap = path_network(compressed=compressed)

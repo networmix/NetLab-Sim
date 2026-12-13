@@ -370,6 +370,7 @@ class ResolutionPolicy:
     resolve_via_default: bool = False
     all_or_nothing: bool = False
     max_recursion_depth: int = 8
+    """Maximum prefixes per chain, including the starting prefix and direct exit."""
     max_ecmp_paths: int = 64
     lpm_fallthrough: bool = True
     resolve_via_drop: bool = False
@@ -430,6 +431,9 @@ class _Leg:
     """Family of ``nexthop`` (RFC 8950: it may differ from the route's)."""
 
 
+_Resolution = tuple[FibEntry | None, tuple[_Leg, ...]]
+
+
 class _Resolver:
     def __init__(self, ctx: ResolutionContext, policy: ResolutionPolicy) -> None:
         self.ctx = ctx
@@ -441,66 +445,67 @@ class _Resolver:
             table = getattr(dev, 'srv6_policies', None)
         self.programs = policy_programs(table)
         self.bsids = table.bsids if table else PMap()
-        self.memo: dict[
-            tuple[int, Prefix], tuple[FibEntry | None, tuple[_Leg, ...]]
-        ] = {}
-        self.stack: list[tuple[int, Prefix]] = []
-        # One dependency frame per prefix being resolved: a frame collects
-        # what *this* resolution consulted (its own lookups plus, merged in,
-        # those of the children it recursed through), so an entry's
-        # ``depends_on`` is exact and the total stays linear in the table.
+        # When rebuilding a forwarding table with the cache enabled, an acyclic
+        # table expands each (prefix, remaining depth) pair at most once.
+        # This bounds expansions by O(prefixes * depth), including misses at
+        # the depth limit. Dense cycles can generate exponentially many distinct
+        # sets of excluded ancestors for the same prefix and depth.
+        self.memo: (
+            dict[tuple[int, Prefix, int], list[tuple[_Resolution, _Frame]]] | None
+        ) = {}
+        self.stack: set[tuple[int, int, int]] = set()
         self.frames: list[_Frame] = []
-        self.memo_deps: dict[tuple[int, Prefix], DependsOn] = {}
         self.row_outcomes: dict[RowKey, RowOutcome] = {}
 
     # -- entry points --------------------------------------------------------
 
-    def resolve_prefix(
-        self, af: int, prefix: Prefix
-    ) -> tuple[FibEntry | None, tuple[_Leg, ...]]:
-        key = (af, prefix)
-        if key in self.memo:
-            if self.frames:
-                self.frames[-1].merge(self.memo_deps[key])
-            return self.memo[key]
-        if key in self.stack:
+    def resolve_prefix(self, af: int, prefix: Prefix) -> _Resolution:
+        key = (af, *prefix)
+        remaining = self.policy.max_recursion_depth - len(self.stack)
+        if remaining <= 0 or key in self.stack:
             return None, ()
-        if len(self.stack) >= self.policy.max_recursion_depth:
-            return None, ()
-        self.stack.append(key)
+        # Always expand the root to publish its own row outcomes. For a
+        # subsearch only ancestor tests that affected its traversal matter.
+        variants = None
+        if self.stack and self.memo is not None:
+            variants = self.memo.setdefault((af, prefix, remaining), [])
+            for result, saved in variants:
+                if saved.excluded <= self.stack and self.stack.isdisjoint(
+                    saved.prefixes
+                ):
+                    self.frames[-1].merge(saved)
+                    return result
+
+        self.stack.add(key)
         frame = _Frame()
         self.frames.append(frame)
         try:
             result = self._resolve_prefix(af, prefix)
         finally:
-            self.stack.pop()
+            self.stack.remove(key)
             self.frames.pop()
-        deps = frame.freeze()
-        self.memo[key] = result
-        self.memo_deps[key] = deps
+        # A cycle back to this prefix is internal to the subsearch. Only
+        # exclusions outside it constrain reuse or propagate to its parent.
+        frame.excluded.discard(key)
+        if variants is not None:
+            variants.append((result, frame))
         if self.frames:
-            self.frames[-1].merge(deps)
+            self.frames[-1].merge(frame)
         return result
 
-    def _resolve_prefix(
-        self, af: int, prefix: Prefix
-    ) -> tuple[FibEntry | None, tuple[_Leg, ...]]:
+    def _resolve_prefix(self, af: int, prefix: Prefix) -> _Resolution:
         self.frames[-1].prefixes.add((af, prefix[0], prefix[1]))
-        rejected: list[tuple[RowKey, str]] = []
         for group in self._groups(af, prefix):
             entry, legs, reason = self._resolve_group(af, prefix, group)
-            if entry is not None:
-                for r in group:
-                    self.row_outcomes[r.key] = RowOutcome(
-                        r.key, INSTALLED, None, entry.group_id
+            if len(self.stack) == 1:
+                for route in group:
+                    self.row_outcomes[route.key] = (
+                        RowOutcome(route.key, INSTALLED, None, entry.group_id)
+                        if entry is not None
+                        else RowOutcome(route.key, NOT_INSTALLED, reason or UNRESOLVED)
                     )
-                for k, why in rejected:
-                    self.row_outcomes[k] = RowOutcome(k, NOT_INSTALLED, why)
+            if entry is not None:
                 return entry, legs
-            for r in group:
-                rejected.append((r.key, reason or UNRESOLVED))
-        for k, why in rejected:
-            self.row_outcomes[k] = RowOutcome(k, NOT_INSTALLED, why)
         return None, ()
 
     def _groups(self, af: int, prefix: Prefix) -> Iterator[tuple[Route, ...]]:
@@ -509,10 +514,16 @@ class _Resolver:
     def _lookup(
         self, af: int, address: int
     ) -> Iterator[tuple[int, int, tuple[Route, ...]]]:
+        def excluded(net: int, plen: int) -> bool:
+            if (af, net, plen) in self.stack:
+                self.frames[-1].excluded.add((af, net, plen))
+                return True
+            return False
+
         return self.ctx.rib(af).prefixes.lookup_iter(
             address,
             min_len=0 if self.policy.resolve_via_default else 1,
-            exclude=lambda net, plen: (af, (net, plen)) in self.stack,
+            exclude=excluded,
         )
 
     def _resolve_group(
@@ -758,17 +769,20 @@ class _Resolver:
 class _Frame:
     """Dependencies consulted while resolving one prefix."""
 
-    __slots__ = ('prefixes', 'lookups', 'interfaces')
+    __slots__ = ('prefixes', 'lookups', 'interfaces', 'excluded')
 
     def __init__(self) -> None:
         self.prefixes: set[tuple[int, int, int]] = set()
         self.lookups: set[tuple[int, int]] = set()
         self.interfaces: set[str] = set()
+        # Skipped matches constrain the cache but are not FIB dependencies.
+        self.excluded: set[tuple[int, int, int]] = set()
 
-    def merge(self, deps: DependsOn) -> None:
-        self.prefixes.update(deps.prefixes)
-        self.lookups.update(deps.lookups)
-        self.interfaces.update(deps.interfaces)
+    def merge(self, child: _Frame) -> None:
+        self.prefixes.update(child.prefixes)
+        self.lookups.update(child.lookups)
+        self.interfaces.update(child.interfaces)
+        self.excluded.update(child.excluded)
 
     def freeze(self) -> DependsOn:
         return DependsOn(
@@ -1018,6 +1032,8 @@ class _CandidateResolver(_Resolver):
         connected_only: bool,
     ) -> None:
         super().__init__(ctx, policy)
+        # Each candidate must record its own lookup trace and selected rows.
+        self.memo = None
         self.exclude_rows = exclude_rows
         self.connected_only = connected_only
         self.queries: list[tuple[int, int, bool]] = []
@@ -1053,14 +1069,12 @@ class _CandidateResolver(_Resolver):
                         self.excluded_prefix = net, plen
                 continue
             self.queries[index] = af, address, True
-            if (af, (net, plen)) in self.stack:
+            if (af, net, plen) in self.stack:
                 self.loop = True
                 continue
             yield net, plen, rows
 
     def resolve_prefix(self, af: int, prefix: Prefix):
-        self.memo.clear()
-        self.memo_deps.clear()
         if len(self.stack) >= self.policy.max_recursion_depth:
             self.too_deep = True
         return super().resolve_prefix(af, prefix)

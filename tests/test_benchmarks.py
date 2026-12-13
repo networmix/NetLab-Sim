@@ -1,8 +1,7 @@
 """Throughput scenarios for the core loop and resources.
 
-Run with ``pytest --benchmark-enable tests/test_benchmarks.py`` to get
-timings; under the default ``--benchmark-disable`` each scenario runs once
-as a smoke test.
+Use ``--no-cov --benchmark-enable`` for timings. With benchmarks disabled,
+the study-window cases are skipped. The other workloads run once each.
 """
 
 import pytest

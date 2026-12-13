@@ -1,4 +1,4 @@
-"""Gate C1: receipt publication, retry, locality and scheduling."""
+"""Agent receipt publication, retry, locality and scheduling."""
 
 from dataclasses import dataclass, replace
 

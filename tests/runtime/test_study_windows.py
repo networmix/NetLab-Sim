@@ -1,4 +1,4 @@
-"""Gate C observation windows are independent of liveness and retention."""
+"""Study observation windows are independent of liveness and retention."""
 
 import pytest
 

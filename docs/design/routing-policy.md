@@ -4,21 +4,9 @@ NetLab-Sim will get one small, typed route-policy language and one pure
 evaluator, shared by BGP, Open/R route injection and the device's RIB, FIB and
 resolver hooks. This page is the contract for that language, its attachment
 points, per-node configuration, lifecycle and acceptance examples. It is a
-planned feature: none of the records or names below exist in the package yet.
+planned feature. The examples describe the proposed interface.
 Order and state are in [docs/roadmap.md](../roadmap.md), and the slices that deliver
 this page are listed under [Slices](#slices).
-
-The page carries the reviewed routing-policy design (revision 4 of 27 September
-2026, [archived](archive/routing-policy-r4.md) with its
-[review record](archive/routing-policy-reviews.md)) and the later amendments of
-the protocol design
-([§5.8](archive/protocols-r8.md#58-routing-policy-one-shared-engine-integrates-docsplansrouting-policymd),
-[§15.4](archive/protocols-r8.md#154-p1s-on-the-resolver-and-policy-hooks),
-[§16.4–16.7](archive/protocols-r8.md#164-resolver-and-policy-hooks-findings-8-9)):
-activation per original candidate next hop, separate forwarding and NHT
-resolution scopes, group and acknowledgement causality, settings storage and
-precedence, regular-expression lowering, RFC 8212, and no JSON codec in the
-first delivery. Where the two disagreed, the amendment is what this page says.
 
 The existing SR policies (`SrPolicy`, `Device.policy_client()`) are
 segment-routing policies. They solve a different problem, keep their meaning
@@ -94,7 +82,7 @@ points prefixed `RoutePolicy`; short syntax names such as `Term` stay scoped to
 it. Its first modules hold immutable syntax and results, validation and
 reference resolution, and pure execution. Protocol-specific access code and
 scheduling stay with BGP and Open/R; the resolver owns resolution effects;
-vendor adapters live with the other adapters, not in the evaluator. There is no
+vendor adapters stay outside the evaluator. There is no
 new generic settings framework (bindings use the [settings system](protocols.md#settings-delta-and-precedence))
 and no second BGP evaluator: BGP keeps only its field and action adapter,
 attachment wiring and refresh scheduling.
@@ -103,7 +91,7 @@ attachment wiring and refresh scheduling.
 
 These are intended record shapes, not callable APIs:
 
-```python
+```text
 RoutePolicy(name, terms: tuple[Term, ...])
 Term(name, when: Expr, actions: tuple[Action, ...], flow: Flow)
 RoutePolicyBinding(point, policies: tuple[RoutePolicyRef, ...],
@@ -411,7 +399,7 @@ table or VPN feature.
 - Bindings are stored in the settings tree. The highest layer that writes an
   exact (object, key) wins; absent explicit values fall back to presets, then
   to the dialect's defaults (archived
-  [layers and precedence](archive/protocols-r8.md#2a3-layers-and-precedence),
+  [layers and precedence](archive/protocols-r8.md#settings-and-precedence),
   reconciled with F7a). Preset precedence is in
   [settings](protocols.md#settings-delta-and-precedence). Materialized
   device-hook bindings live with the device configuration and protocol-hook
@@ -571,7 +559,7 @@ These are required design fixtures, not tests that exist or have run.
 
 An illustrative construction (proposed names, not current APIs):
 
-```python
+```text
 customer = RoutePolicy('customer-in', terms=(
     Term('authorized',
          AllOf(PrefixIn(RouteSetRef('customer-prefixes', 'r1')), AsPathFirst(64512)),

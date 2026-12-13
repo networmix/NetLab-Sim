@@ -1,6 +1,6 @@
-"""T3B A/B/A harness: single-row mutations and 10k-row syncs.
+"""Measure single-row RIB mutations and 10k-row syncs.
 
-Use --source build/t3b-baseline to load the archived integrated baseline.
+Use --source to choose a checkout.
 Run each leg serially with the same interpreter and PYTHONHASHSEED.
 """
 

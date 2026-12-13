@@ -1,4 +1,4 @@
-"""Gate C slice C0: the agent contract records, validation and registration."""
+"""Agent contract records, validation and registration."""
 
 import dataclasses
 

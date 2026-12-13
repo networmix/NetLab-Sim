@@ -12,8 +12,7 @@ intact; later arrivals accumulate without scheduling them. Reset/removal
 discards parked tickets together with the generation's inbox. Budget counters
 distinguish runnable ``pending_runs`` from ``parked_runs``.
 
-Contract between this runtime and ``netlab_sim._runtime.transport`` (both sides
-are implemented by their own slice; the method names below are fixed):
+Delivery and acknowledgement rules shared with ``netlab_sim._runtime.transport``
 
 - ``AgentRuntime.deliver(device, agent, entry)`` appends an inbox entry for
   the agent's *current* generation and schedules a run (``run_delay``);
@@ -26,9 +25,9 @@ are implemented by their own slice; the method names below are fixed):
   notification (SessionEvent, Rejection or TimerFired) never returns False:
   exhausting its allowance raises ``AgentInboxOverflow`` through the caller
   to the simulation driver. Callers must propagate it, never count-and-ignore.
-  Every delivery stamps ``entry.generation`` with the destination
-  generation; an entry without one raises ``ValueError``. A stale generation
-  is rejected before touching the inbox.
+  The caller must set ``entry.generation`` to the destination generation.
+  For a live agent, an entry without one raises ``ValueError``. A stale
+  generation is rejected before touching the inbox.
 - ``AgentRuntime.generation(device, agent)`` is the live generation or
   ``None``.
 - ``TransportRuntime.send_datagram / send_message / session_op`` are called
@@ -764,8 +763,7 @@ class AgentRuntime:
                 output = c.check_output(output)
                 # Opaque values are validated once at admission, trusting the
                 # subtrees the plugin reused by identity from its committed
-                # state (design principle 3: incremental trusted builders;
-                # whole-root walks stay debug-only in Network.update).
+                # state. Network.update walks the whole tree only in debug mode.
                 if output.state is not ctx.agent_state:
                     validate_admitted(
                         output.state, ctx.agent_state, 'AgentOutput.state'

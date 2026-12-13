@@ -1,4 +1,4 @@
-"""Adversarial Gate C review regressions, with real publication boundaries."""
+"""Agent state validation and publication boundaries."""
 
 import dataclasses
 import inspect
@@ -567,9 +567,6 @@ def test_context_uses_only_the_owners_connection_index(monkeypatch, unrelated):
     )
 
 
-# --- review round 3 -----------------------------------------------------------
-
-
 def _mutable_values():
     from collections import deque
 
@@ -722,9 +719,6 @@ def test_nht_cost_change_while_parked_is_delivered_after_retry():
     assert seen[-1][0] == ('nht',) and seen[-1][1] == 20
     assert dev.node.agents['test'].state == ('cost', 20)
     assert not any(sim.agents._causes.values())
-
-
-# --- review round 4 -----------------------------------------------------------
 
 
 def _round4_cases():
@@ -885,9 +879,6 @@ def test_operation_records_reject_slotted_str_subclasses():
     assert sim.agents.budget()['armed_timers'] == 0
 
 
-# --- review round 5 -----------------------------------------------------------
-
-
 def _malformed_fraction(cls, number):
     """A ``cls`` (Fraction or subclass) whose numerator is *number*, an int
     subclass. Python 3.14's public constructor keeps the components that
@@ -1016,9 +1007,6 @@ def test_plain_enums_remain_admitted():
     validate_immutable((Kind.ONE, Tag.A, OperState.UP))
 
 
-# --- review round 6 -----------------------------------------------------------
-
-
 def _round6_cases():
     from enum import Enum
     from fractions import Fraction
@@ -1098,9 +1086,6 @@ def test_prefix_table_metadata_is_exact_even_for_empty_shards():
     filled = FrozenPrefixTable(32, {length: {Length(0): 'v'}})
     assert all(type(k) is int for k in filled.lengths())
     validate_immutable(filled)
-
-
-# --- review round 7 -----------------------------------------------------------
 
 
 def _round7_cases():
@@ -1191,9 +1176,6 @@ def test_legitimate_record_inheritance_still_validates():
     validate_immutable(value)
     validate_admitted(value, None)
     validate_admitted(value, value)
-
-
-# --- review round 8 -----------------------------------------------------------
 
 
 def _round8_cases():

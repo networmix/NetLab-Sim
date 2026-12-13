@@ -1,6 +1,4 @@
-"""S0 W1 scale benchmark; run sequentially on an otherwise idle machine.
-
-    PYTHONHASHSEED=0 venv/bin/python -m benchmarks.s0_w1_scale
+"""Measure locator validation and consumer lookups on an idle machine.
 
 Compare revisions by running this script in each revision's own checkout.
 The build is N devices, one IPv4 loopback each, N-1 unnumbered links, in one

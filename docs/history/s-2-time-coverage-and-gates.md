@@ -16,6 +16,6 @@ allows one drain at a time. The three 60-second works start at 0, 60 and
 120 seconds with no loss. Adding outages that leave no path for ten seconds
 loses 80 Gb while preserving the start sequence.
 
-The model adapter checks exercise the attached results and standalone
-refusal, including on an installed simulator without NetGraph. The
-standalone command does not write an answers file.
+The [model adapter tests](../../tests/adapters/test_model_frontend.py)
+check attached results. The [standalone command](../reference.md#standalone-command)
+writes answers by default and refuses a plan that requires a gate.

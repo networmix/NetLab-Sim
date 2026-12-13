@@ -1,4 +1,4 @@
-"""C1F: immutable plugins exercising the real AGENT, NHT and transport runtimes.
+"""Immutable plugins exercising AGENT, NHT and transport together.
 
 The plugins retain their observations in AgentNode.state and communicate only
 through context projections and AgentOutput. No runtime seam is replaced.

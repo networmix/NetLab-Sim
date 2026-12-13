@@ -1,4 +1,4 @@
-"""C2F seams exercised through immutable plugins and real agent publication."""
+"""Next-hop tracking through immutable plugins and agent publication."""
 
 from dataclasses import dataclass, replace
 from ipaddress import IPv6Address

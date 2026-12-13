@@ -17,7 +17,8 @@ ownership and state are in [docs/roadmap.md](../roadmap.md).
 
 ## RV: review of the implemented product
 
-- The object is Gate A, Gate B, Gate C and S0 at a pinned commit. RV assesses
+- Review IP forwarding, SRv6, agents and runtime state at a pinned commit.
+  The review assesses
   implemented behaviour, architecture and code, tests and documentation, the
   supported integrations, and scale risks in proportion. Expected answers are
   derived independently of the code. A passing suite does not show the
@@ -25,9 +26,9 @@ ownership and state are in [docs/roadmap.md](../roadmap.md).
   as not run.
 - Every finding has a reproducer, a grade (blocks an existing supported
   scenario, does not block, or is not a defect) and an owning slice.
-- The known resolver defects ([two separating examples](protocols.md#two-separating-examples))
-  are confirmed again on the pinned commit.
-- The findings are recorded in a history report.
+- The [static route examples](protocols.md#two-separating-examples) must
+  give the same answer in either prefix order.
+- Record the verified rules and reproducing examples in the implementation notes.
 
 ## FX: confirmed defect fixes
 
@@ -37,12 +38,12 @@ ownership and state are in [docs/roadmap.md](../roadmap.md).
   and of its intended differences.
 - A deferred finding that does not block names its owning slice and the
   reason. A finding is not closed by being graded.
-- **Resolver.** FX corrects today's cycle, depth and order defects for the
-  inputs the product already accepts: both
-  [separating examples](protocols.md#two-separating-examples) and the F1a
-  rules that existing static routes, links and next-hop types can express.
-  Before the change, FX meets F1a's fingerprint rule
-  ([Rules](protocols.md#rules), first item) on today's inputs: it extends
+- **Resolver.** The [static route tests](../../tests/model/test_routing.py)
+  cover the cycle with a direct exit and the chain at the depth limit.
+  Further changes must preserve these cases and cover the remaining F1a
+  rules for existing static routes, links and next-hop types.
+  Before those changes, FX meets F1a's fingerprint rule
+  ([future requirements](protocols.md#future-requirements)) for current inputs. It extends
   `tests/test_fingerprints.py` to the outputs and scenarios listed there,
   records the baselines, and lists and confirms every difference as intended.
   The correction changes the one resolver in place, with no fallback or

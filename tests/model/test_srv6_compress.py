@@ -90,7 +90,7 @@ def test_seven_csid_loose_path_and_reduced_srh_boundary():
         assert arg != 0
     assert da == ip('5f00:0:e003::')
     assert c.csid_arg(da, F3216_LIB) == 0
-    # G3's classic End path then consumes SRH[0]; shifting itself leaves SL alone.
+    # The classic End action consumes SRH[0]. Shifting alone leaves SL unchanged.
     assert packet.srh.segments_left == 1
 
 

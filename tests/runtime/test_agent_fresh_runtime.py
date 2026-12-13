@@ -1,8 +1,7 @@
 """A Simulation is a fresh runtime: agents start from configuration.
 
-Design (Gate C, studies with agents): each iteration constructs a fresh
-runtime and performs deterministic warm-up; a model fork is not a warm
-protocol restart. A forked network carries initialized agent nodes whose
+Each study iteration creates a runtime and performs a deterministic warm-up.
+A forked network carries initialized agent nodes whose
 inboxes, timers and sessions never existed in the new runtime, so binding
 restarts them with a fresh generation and runs ``on_init`` again.
 """

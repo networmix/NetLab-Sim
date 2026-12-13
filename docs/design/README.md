@@ -1,19 +1,18 @@
 # Design
 
-These pages specify behaviour NetLab-Sim does not have yet: the foundation for
-Open/R and BGP, and the shared route-policy language. The stabilization page
-also states what the review, the NetGraph-Core qualification and the defect fixes of
-the implemented product must guarantee. They are for maintainers who implement
-or review that work.
+The [routing domains](routing-domains.md) and [timed effects](timed-effects.md)
+pages describe the internal simulator. The protocol and route-policy pages
+specify planned work for Open/R and BGP. The [reference](../reference.md)
+lists the features available through model time questions.
 
 ## Which document decides what
 
 | Question | Where the answer lives |
 |---|---|
-| What the code does now | The code and its tests, then the [README](../../README.md) and the [reference](../reference.md). [History reports](../history/README.md) record what each delivered slice changed and how it was checked, as of their date |
+| What the code does now | The [README](../../README.md), the [reference](../reference.md), and the tests. |
 | What future work must guarantee | The design pages below. Each statement is a requirement for planned code, or an internal guarantee or decision that implemented code still keeps; neither is user documentation |
 | What is planned, in which order, and its state | The [roadmap](../roadmap.md), the only place with status |
-| Where a requirement came from | The [archive](archive/README.md): frozen design documents kept for extraction and provenance. They are not current rules and do not override anything above |
+| Where a requirement came from | The [archive](archive/README.md) links to the source documents at a fixed commit. The current design takes precedence. |
 
 When a design page and the code disagree, the code describes today and the
 page describes the target; the plan row says which slice closes the gap. When
@@ -21,9 +20,8 @@ the archive and a design page disagree, the design page wins.
 
 ## Pages
 
-- [Stabilization](stabilization.md): the review of the implemented product,
-  the NetGraph-Core qualification and the fixes of confirmed defects, including today's
-  resolver defects.
+- [Stabilization](stabilization.md): checks for the implemented simulator and
+  the rules for fixing confirmed defects, including checks for recursive routes.
 - [Protocol foundation](protocols.md): the common design decisions, the
   contracts for F0 and F5, the requirements for F1a, C6, S1a and S1b, and the
   list of pending contracts with their archived sources.

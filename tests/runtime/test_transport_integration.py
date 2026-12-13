@@ -1,4 +1,4 @@
-"""C3F transport through real plugin publication, inboxes and agent rounds."""
+"""Transport through plugin publication, inboxes and agent rounds."""
 
 from dataclasses import dataclass, field, replace
 
