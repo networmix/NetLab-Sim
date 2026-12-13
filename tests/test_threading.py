@@ -11,13 +11,15 @@ from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
-import netlab_sim
+from netlab_sim._core import Environment, Process, Timeout
+from netlab_sim._exceptions import Interrupt
+from netlab_sim._resources import PreemptiveResource, Store
 
 
 def _simulate(seed, n=2000):
-    env = netlab_sim.Environment()
-    store = netlab_sim.Store(env, capacity=3)
-    res = netlab_sim.PreemptiveResource(env, capacity=1)
+    env = Environment()
+    store = Store(env, capacity=3)
+    res = PreemptiveResource(env, capacity=1)
     log = []
 
     def producer(env):
@@ -31,9 +33,9 @@ def _simulate(seed, n=2000):
             req = res.request(priority=i % 3)
             try:
                 yield req
-                yield env.timeout(1 + (i * seed) % 3)
+                yield Timeout(env, 1 + (i * seed) % 3)
                 total += i * (seed + 1)
-            except netlab_sim.Interrupt:
+            except Interrupt:
                 log.append(env.now)
             finally:
                 res.release(req)
@@ -41,14 +43,14 @@ def _simulate(seed, n=2000):
 
     def preemptor(env):
         while True:
-            yield env.timeout(7)
+            yield Timeout(env, 7)
             with res.request(priority=-1) as req:
                 yield req
-                yield env.timeout(1)
+                yield Timeout(env, 1)
 
-    env.process(producer(env))
-    c = env.process(consumer(env))
-    env.process(preemptor(env))
+    Process(env, producer(env))
+    c = Process(env, consumer(env))
+    Process(env, preemptor(env))
     env.run(until=c)
     return env.now, c.value, tuple(log)
 

@@ -2,8 +2,9 @@ from contextlib import nullcontext
 
 import pytest
 
-from netlab_sim.model.network import Network
-from netlab_sim.model.state import tree_equal
+from netlab_sim._model.interfaces import AdminState
+from netlab_sim._model.network import Network
+from netlab_sim._model.state import tree_equal
 
 
 def build(net):
@@ -13,7 +14,7 @@ def build(net):
     b.add_loopback('lo', ipv4=['10.0.0.2/32'])
     link = net.add_p2p(a, 'e', b, 'e', unnumbered=True)
     a.add_route('10.0.0.2/32', ['e'])
-    a['e'].configure(metric=3)
+    a.interface('e').configure(metric=3)
     link.configure(capacity=1e9)
     link.fail()
     link.restore()
@@ -50,7 +51,7 @@ def test_construction_context(batched):
 
 
 def test_abort_restores_allocators_and_permanently_invalidates_handles():
-    from netlab_sim.model.entities import StaleHandleError
+    from netlab_sim._model.entities import StaleHandleError
 
     net = Network()
     existing = net.add_device('existing')
@@ -115,10 +116,10 @@ def test_empty_and_reverted_batches_preserve_identity():
         pass
     assert net.state is old
     with net.batch():
-        net['a'].configure(enabled=False)
-        net['a'].configure(enabled=True)
-        net['a']['e'].configure(metric=4)
-        net['a']['e'].configure(metric=3)
+        net.device('a').configure(enabled=False)
+        net.device('a').configure(enabled=True)
+        net.device('a').interface('e').configure(metric=4)
+        net.device('a').interface('e').configure(metric=3)
         net.remove_demand('d')
         net.add_demand('d', 'a', '10.0.0.2', 1e6)
     assert net.state is old
@@ -126,7 +127,7 @@ def test_empty_and_reverted_batches_preserve_identity():
 
 
 def test_snapshot_reads_are_immutable_and_read_your_writes():
-    from netlab_sim.model.state import validate_immutable
+    from netlab_sim._model.state import validate_immutable
 
     net = Network()
     with net.batch():
@@ -140,19 +141,19 @@ def test_snapshot_reads_are_immutable_and_read_your_writes():
         fork = net.fork()
         dev.add_ethernet('e2')
         dev.add_route('10.0.1.0/24', ['blackhole'])
-        dev['e'].configure(metric=2)
-        assert dev['e'].config.metric == 2
+        dev.interface('e').configure(metric=2)
+        assert dev.interface('e').config.metric == 2
         assert len(dev.interfaces) == 2
     assert len(snapshot.devices['a'].interfaces) == 1
     assert len(node.interfaces) == 1
     assert snapshot.devices['a'].interfaces['e'].config.metric == 1
-    assert len(fork['a'].rib_client().get_routes()) == 1
+    assert len(fork.device('a').rib_client().get_routes()) == 1
     assert len(dev.rib_client().get_routes()) == 2
     assert len(net.state.devices['a'].interfaces) == 2
 
 
 def test_one_validation_delta_and_commit_time(monkeypatch):
-    import netlab_sim.model.network as module
+    import netlab_sim._model.network as module
 
     net = Network()
     net.debug_validate = True
@@ -194,11 +195,11 @@ def test_nested_batch_rejected_and_outer_aborts():
         with pytest.raises(RuntimeError, match='nested Network.batch'):
             with net.batch():
                 pass
-    assert net['b'].exists
+    assert net.device('b').exists
 
 
 def test_final_validation_failure_aborts(monkeypatch):
-    import netlab_sim.model.network as module
+    import netlab_sim._model.network as module
 
     net = Network()
     net.debug_validate = True
@@ -249,12 +250,12 @@ def test_caught_operation_failure_does_not_leak_partial_link_or_allocators():
             a.add_ethernet('invalid', speed=0)
         assert net.state.allocators == before.allocators
         a.add_ethernet('good')
-    assert len(net.links) == 1 and a['good'].exists
+    assert len(net.links) == 1 and a.interface('good').exists
 
 
 def test_bulk_routes_use_one_rib_apply_per_device_family(monkeypatch):
-    import netlab_sim.model.routing as routing
-    from netlab_sim.model.addressing import IPV4, IPV6
+    import netlab_sim._model.routing as routing
+    from netlab_sim._model.addressing import AddressFamily
 
     original = routing.rib_apply
     calls = []
@@ -273,17 +274,21 @@ def test_bulk_routes_use_one_rib_apply_per_device_family(monkeypatch):
         a.add_route('2001:db8::/32', ['blackhole'])
         b.add_route('0.0.0.0/0', ['blackhole'])
         assert calls == []
-    assert calls == [(IPV4, 1000), (IPV6, 1), (IPV4, 1)]
+    assert calls == [
+        (AddressFamily.IPV4, 1000),
+        (AddressFamily.IPV6, 1),
+        (AddressFamily.IPV4, 1),
+    ]
 
 
 def test_routes_sync_delete_upsert_match_sequential():
     from dataclasses import replace
 
-    from netlab_sim.model.addressing import IPV4
-    from netlab_sim.model.contracts import IGP
+    from netlab_sim._model.addressing import AddressFamily
+    from netlab_sim._model.contracts import IGP
 
     def edit(net):
-        d = net['a']
+        d = net.device('a')
         r1 = d.add_route('10.0.0.0/24', ['blackhole'])
         r2 = d.add_route('10.0.1.0/24', ['unreachable'])
         other = d.rib_client(IGP)
@@ -302,16 +307,19 @@ def test_routes_sync_delete_upsert_match_sequential():
     with net.batch():
         edit(net)
     assert tree_equal(net.state, baseline.state)
-    assert tree_equal(net['a'].rib(IPV4), baseline['a'].rib(IPV4))
+    assert tree_equal(
+        net.device('a').rib(AddressFamily.IPV4),
+        baseline.device('a').rib(AddressFamily.IPV4),
+    )
     old = net.state
-    rows = tuple(r for r, _ in net['a'].rib_client().get_routes())
+    rows = tuple(r for r, _ in net.device('a').rib_client().get_routes())
     with net.batch():
-        net['a'].rib_client().sync(rows)
+        net.device('a').rib_client().sync(rows)
     assert net.state is old
 
 
 def test_builders_do_not_use_persistent_set_or_freeze_per_operation(monkeypatch):
-    from netlab_sim.model.state import PMap, PMapBuilder
+    from netlab_sim._model.state import PMap, PMapBuilder
 
     net = Network()
     with net.batch():
@@ -327,19 +335,22 @@ def test_builders_do_not_use_persistent_set_or_freeze_per_operation(monkeypatch)
                 d = net.add_device(f'd{i}')
                 d.add_ethernet('e')
                 d.add_loopback('lo')
-                d['e'].configure(metric=2)
-                d.configure(fib_delay=1)
+                d.interface('e').configure(metric=2)
+                d.configure(fib_update_time=1)
                 d.add_route('0.0.0.0/0', ['blackhole'])
                 net.add_demand(f'd{i}', d.name, '10.0.0.1', 1)
             for i in range(0, 100, 2):
-                net.add_link(net[f'd{i}']['e'], net[f'd{i + 1}']['e'])
+                net.add_link(
+                    net.device(f'd{i}').interface('e'),
+                    net.device(f'd{i + 1}').interface('e'),
+                )
     assert len(net.devices) == 100 and len(net.links) == 50
 
 
 def test_pure_update_receives_immutable_staged_snapshot():
     from dataclasses import replace
 
-    from netlab_sim.model.state import validate_immutable
+    from netlab_sim._model.state import validate_immutable
 
     net = Network()
     with net.batch():
@@ -351,14 +362,14 @@ def test_pure_update_receives_immutable_staged_snapshot():
             return replace(root, transport=('marker',))
 
         assert net.update(update) is None
-        net['a'].add_ethernet('e')
+        net.device('a').add_ethernet('e')
     assert net.state.transport == ('marker',)
-    assert len(net['a'].interfaces) == 2
+    assert len(net.device('a').interfaces) == 2
 
 
 def test_timed_runtime_sees_one_batch_commit():
-    from netlab_sim import Environment
-    from netlab_sim.runtime import Simulation
+    from netlab_sim._core import Environment
+    from netlab_sim._runtime import Simulation
 
     net = Network()
     build(net)
@@ -370,8 +381,8 @@ def test_timed_runtime_sees_one_batch_commit():
 
     def edit():
         with net.batch():
-            net['a']['e'].admin_down()
-            net['b']['e'].admin_down()
+            net.device('a').interface('e').configure(admin=AdminState.DOWN)
+            net.device('b').interface('e').configure(admin=AdminState.DOWN)
         assert len(calls) == 1 and calls[0][:2] == (4, ('batch', 2))
 
     sim.at(4, edit)
@@ -380,20 +391,25 @@ def test_timed_runtime_sees_one_batch_commit():
 
 
 def test_update_boundaries_advance_inputs_after_each_staged_change():
-    from netlab_sim.model.addressing import IPV4
+    from netlab_sim._model.addressing import AddressFamily
 
     net = Network()
     a = net.add_device('a')
     epochs = []
     with net.batch():
-        a.configure(fib_delay=1)
+        # A timer setting alone no longer dirties a resolver epoch.
+        a.configure(srv6_hop_limit=32)
         net.update(
-            lambda root: epochs.append(root.devices['a'].resolver_input_epoch[IPV4])
+            lambda root: epochs.append(
+                root.devices['a'].resolver_input_epoch[AddressFamily.IPV4]
+            )
             or root
         )
-        a.configure(fib_delay=2)
+        a.configure(srv6_hop_limit=16)
         net.update(
-            lambda root: epochs.append(root.devices['a'].resolver_input_epoch[IPV4])
+            lambda root: epochs.append(
+                root.devices['a'].resolver_input_epoch[AddressFamily.IPV4]
+            )
             or root
         )
     assert epochs == [2, 3]
@@ -403,8 +419,8 @@ def test_update_boundaries_advance_inputs_after_each_staged_change():
 @pytest.mark.parametrize('af', [4, 6])
 @pytest.mark.parametrize('method', ['converge', 'place'])
 def test_batch_rejects_derivations_without_changing_staged_inputs(timed, af, method):
-    from netlab_sim import Environment
-    from netlab_sim.runtime import Simulation
+    from netlab_sim._core import Environment
+    from netlab_sim._runtime import Simulation
 
     net = Network()
     a = net.add_device('A')
@@ -471,13 +487,13 @@ def test_uncaught_batch_derivation_aborts_provisional_entities(method):
 def test_batch_update_callback_invalidates_its_changed_inputs(timed, af):
     from dataclasses import replace
 
-    from netlab_sim import Environment
-    from netlab_sim.model.routing import rib_apply
-    from netlab_sim.runtime import Simulation
-    from netlab_sim.runtime.pipeline import fib_affected
+    from netlab_sim._core import Environment
+    from netlab_sim._model.routing import rib_apply
+    from netlab_sim._runtime import Simulation
+    from netlab_sim._runtime.pipeline import fib_affected
 
     net = Network()
-    a = net.add_device('A', fib_delay=1)
+    a = net.add_device('A', fib_update_time=1)
     first = a.add_route('192.0.2.1/32' if af == 4 else '2001:db8::1/128', ['blackhole'])
     net.converge()
     sim = Simulation(Environment(), net) if timed else None
@@ -515,7 +531,8 @@ def test_batch_update_callback_invalidates_its_changed_inputs(timed, af):
         origin, delta = commits[0]
         assert origin == ('batch', 2)
         assert delta.old is old and delta.new is net.state
-        assert fib_affected(delta, net.state) == {('A', 4), ('A', 6)}
+        # Both families share one device installation deadline.
+        assert fib_affected(delta, net.state) == {'A'}
         assert a.route_status(af, second.key) == ('PENDING', None)
 
     if sim is not None:
@@ -535,11 +552,11 @@ def test_batch_update_callback_invalidates_its_changed_inputs(timed, af):
 @pytest.mark.parametrize('timed', [False, True])
 @pytest.mark.parametrize('change', ['policy', 'link'])
 def test_reverted_batch_inputs_publish_no_delta(timed, change):
-    from netlab_sim import Environment
-    from netlab_sim.model.contracts import STATIC
-    from netlab_sim.model.interfaces import OperState
-    from netlab_sim.model.routing import ResolutionPolicy
-    from netlab_sim.runtime import Simulation
+    from netlab_sim._core import Environment
+    from netlab_sim._model.contracts import STATIC
+    from netlab_sim._model.interfaces import OperState
+    from netlab_sim._model.routing import ResolutionPolicy
+    from netlab_sim._runtime import Simulation
     from tests.model.test_network import A, build_diamond
 
     net, devices = build_diamond()
@@ -572,14 +589,14 @@ def test_reverted_batch_inputs_publish_no_delta(timed, change):
     fib = a.fib(4)
     assert len(fib.group(fib.lookup(A('10.0.0.4'))).adjacencies) == 2
     assert a.route_status(4, (A('10.0.0.4'), 32, STATIC, ())) == ('INSTALLED', None)
-    assert a['eth1'].oper.oper == OperState.UP
+    assert a.interface('eth1').oper.oper == OperState.UP
 
 
 def test_rib_snapshots_submit_only_pending_changed_rows(monkeypatch):
     from dataclasses import replace
 
-    import netlab_sim.model.routing as routing
-    from netlab_sim.model.addressing import IPV4, IPV6
+    import netlab_sim._model.routing as routing
+    from netlab_sim._model.addressing import AddressFamily
 
     net = Network()
     a = net.add_device('A')
@@ -600,32 +617,35 @@ def test_rib_snapshots_submit_only_pending_changed_rows(monkeypatch):
         changed = replace(r1, metric=5)
         a.rib_client().add_routes((changed, r2))
         first = net.state
-        assert calls == [(IPV4, (changed,), ())]
+        assert calls == [(AddressFamily.IPV4, (changed,), ())]
         calls.clear()
-        assert a.rib(IPV4) is first.devices['A'].ribs[IPV4]
-        assert net.state.devices['A'].ribs[IPV6] is first.devices['A'].ribs[IPV6]
+        assert a.rib(AddressFamily.IPV4) is first.devices['A'].ribs[AddressFamily.IPV4]
+        assert (
+            net.state.devices['A'].ribs[AddressFamily.IPV6]
+            is first.devices['A'].ribs[AddressFamily.IPV6]
+        )
         assert calls == []
         a.rib_client().delete_routes((r2.key,))
         second = net.state
-        assert calls == [(IPV4, (), (r2.key,))]
+        assert calls == [(AddressFamily.IPV4, (), (r2.key,))]
         calls.clear()
         b.rib_client().add_routes((replace(other, metric=7),))
         _ = b.node
-        assert calls == [(IPV4, (replace(other, metric=7),), ())]
+        assert calls == [(AddressFamily.IPV4, (replace(other, metric=7),), ())]
         calls.clear()
         _ = net.state
-        a.rib_client(af=IPV6).sync((v6,))
+        a.rib_client(af=AddressFamily.IPV6).sync((v6,))
         _ = net.state
         assert calls == []
     assert calls == []
-    assert len(first.devices['A'].ribs[IPV4]) == 2
-    assert len(second.devices['A'].ribs[IPV4]) == 1
-    assert first.devices['A'].ribs[IPV4].rows(r1.prefix) == (changed,)
+    assert len(first.devices['A'].ribs[AddressFamily.IPV4]) == 2
+    assert len(second.devices['A'].ribs[AddressFamily.IPV4]) == 1
+    assert first.devices['A'].ribs[AddressFamily.IPV4].rows(r1.prefix) == (changed,)
 
 
 def test_rib_snapshot_add_delete_does_not_enumerate_existing_rows(monkeypatch):
-    from netlab_sim.model.routing import RibState
-    from netlab_sim.model.state import PMap
+    from netlab_sim._model.routing import RibState
+    from netlab_sim._model.state import PMap
 
     net = Network()
     a = net.add_device('A')
@@ -691,8 +711,8 @@ def test_route_sync_fold_order_across_clients_matches_sequential(snapshot):
     from dataclasses import replace
     from random import Random
 
-    from netlab_sim.model.contracts import IGP, STATIC
-    from netlab_sim.model.routing import BLACKHOLE, Nexthop, Route
+    from netlab_sim._model.contracts import IGP, STATIC
+    from netlab_sim._model.routing import BLACKHOLE, Nexthop, Route
 
     rows = tuple(
         Route((0xC0000200 + i, 32), 4, client, 1, (Nexthop(special=BLACKHOLE),))
@@ -702,7 +722,7 @@ def test_route_sync_fold_order_across_clients_matches_sequential(snapshot):
     net = Network()
     net.add_device('A')
     for client in (STATIC, IGP):
-        net['A'].rib_client(client).add_routes(
+        net.device('A').rib_client(client).add_routes(
             rows[:12] if client == STATIC else rows[12:]
         )
     expected = net.fork()
@@ -722,7 +742,7 @@ def test_route_sync_fold_order_across_clients_matches_sequential(snapshot):
                 else selected
             )
             for network in (net, expected):
-                getattr(network['A'].rib_client(client), operation)(payload)
+                getattr(network.device('A').rib_client(client), operation)(payload)
             if snapshot:
                 assert tree_equal(net.state, expected.state)
     assert tree_equal(net.state, expected.state)
@@ -733,18 +753,18 @@ def test_reverted_inputs_inside_a_batch_still_resolve_in_the_timed_pipeline():
     delta carries only the advanced epoch, which must still schedule the FIB."""
     import dataclasses
 
-    import netlab_sim
-    from netlab_sim.model.routing import ResolutionPolicy
-    from netlab_sim.runtime import Simulation
+    from netlab_sim._core import Environment
+    from netlab_sim._model.routing import ResolutionPolicy
+    from netlab_sim._runtime import Simulation
     from tests.model.test_network import build_diamond
 
     net, R = build_diamond()
-    env = netlab_sim.Environment()
+    env = Environment()
     sim = Simulation(env, net)
     original = net.state.devices['R1'].config.resolution_policy
     fib = R['R1'].fib(4)
     entry = fib.lookup(
-        __import__('netlab_sim.model.addressing', fromlist=['to_int']).to_int(
+        __import__('netlab_sim._model.addressing', fromlist=['to_int']).to_int(
             '10.0.0.4'
         )[0]
     )
@@ -768,8 +788,8 @@ def test_reverted_inputs_inside_a_batch_still_resolve_in_the_timed_pipeline():
 
     sim.at(5, edit)
     sim.run_until(6)
-    from netlab_sim.model.addressing import to_int
-    from netlab_sim.model.contracts import STATIC
+    from netlab_sim._model.addressing import to_int
+    from netlab_sim._model.contracts import STATIC
 
     fib = R['R1'].fib(4)
     entry = fib.lookup(to_int('10.0.0.4')[0])
@@ -778,3 +798,93 @@ def test_reverted_inputs_inside_a_batch_still_resolve_in_the_timed_pipeline():
         R['R1'].route_status(4, (to_int('10.0.0.4')[0], 32, STATIC, ()))[0]
         == 'INSTALLED'
     )
+
+
+def _pair():
+    net = Network()
+    return net, net.add_device('A'), net.add_device('B')
+
+
+@pytest.mark.parametrize('batched', [False, True])
+def test_failed_p2p_leaves_nothing_and_a_retry_succeeds(batched):
+    # The address on B is invalid after A's port was already staged.
+    net, a, b = _pair()
+    calls = []
+    net.on_delta.append(lambda *args: calls.append(args))
+    with net.batch() if batched else nullcontext():
+        before = net.state
+        with pytest.raises(ValueError):
+            net.add_p2p(a, 'e', b, 'e', ipv4=('10.0.0.0/31', '10.0.0.300/31'))
+        assert tree_equal(net.state, before)
+        assert net.state.allocators == before.allocators
+        assert not a.interfaces and not b.interfaces
+        link = net.add_p2p(a, 'e', b, 'e', ipv4=('10.0.0.0/31', '10.0.0.1/31'))
+    assert link.exists and list(net.links) == [link.id]
+    # The three edits commit once, alone or in the caller's batch.
+    assert [origin for _, origin, _ in calls] == [('batch', 3)]
+
+
+@pytest.mark.parametrize('batched', [False, True])
+def test_failed_lag_leaves_nothing_and_a_retry_succeeds(batched):
+    net, a, b = _pair()
+    b.add_ethernet('m2')
+    with net.batch() if batched else nullcontext():
+        before = net.state
+        # B's second member name is taken: both port channels and the first
+        # member pair were already staged.
+        with pytest.raises(ValueError, match="B already has interface 'm2'"):
+            net.add_lag(a, 'po', ['m1', 'm2'], b, 'po', ['m1', 'm2'])
+        assert tree_equal(net.state, before)
+        assert not a.interfaces and [i.name for i in b.interfaces] == ['m2']
+        pa, pb, links = net.add_lag(a, 'po', ['m1', 'm2'], b, 'po', ['m1', 'm3'])
+    assert pa.exists and pb.exists and len(links) == 2
+
+
+@pytest.mark.parametrize('builder', ['p2p', 'lag', 'link'])
+@pytest.mark.parametrize('side', ['a', 'b'])
+def test_a_device_of_another_network_is_refused_before_any_edit(builder, side):
+    # A fork shares names with its source. Before the check, the foreign
+    # device got a port in the fork while this network got the link to its
+    # own port of that name.
+    net, a, b = _pair()
+    a.add_ethernet('e')
+    b.add_ethernet('e')
+    fork = net.fork()
+    own = {'a': a, 'b': b}
+    own[side].add_ethernet('x')
+    own[side].add_portchannel('po')
+    ends = [a, b]
+    ends['ab'.index(side)] = fork.device(own[side].name)
+    roots = net.state, fork.state
+    with pytest.raises(
+        ValueError, match=rf'^(dev_)?{side}: .*belongs to another network'
+    ):
+        if builder == 'p2p':
+            net.add_p2p(ends[0], 'x', ends[1], 'x')
+        elif builder == 'lag':
+            net.add_lag(ends[0], 'po', ['x'], ends[1], 'po', ['x'])
+        else:
+            net.add_link(ends[0].interface('e'), ends[1].interface('e'))
+    assert (net.state, fork.state) == roots
+    assert [[i.name for i in fork.device(n).interfaces] for n in 'AB'] == [['e'], ['e']]
+    assert not list(net.links)
+    # This network's own devices still link.
+    if builder == 'link':
+        assert net.add_link(a.interface('e'), b.interface('e')).exists
+    elif builder == 'p2p':
+        assert net.add_p2p(a, 'y', b, 'y').exists
+    else:
+        assert len(net.add_lag(a, 'po2', ['y'], b, 'po2', ['y'])[2]) == 1
+    assert fork.state is roots[1]
+
+
+@pytest.mark.parametrize('side', ['members_a', 'members_b'])
+@pytest.mark.parametrize('members', [{'m1', 'm2'}, iter(['m1', 'm2']), 'm1', ['m1', 2]])
+def test_lag_members_must_be_an_ordered_list_of_names(side, members):
+    net, a, b = _pair()
+    before = net.state
+    lists = {'members_a': ['m1', 'm2'], 'members_b': ['n1', 'n2']}
+    lists[side] = members
+    with pytest.raises(ValueError, match=rf'^{side}(\[1\])?: expected'):
+        net.add_lag(a, 'po', lists['members_a'], b, 'po', lists['members_b'])
+    assert net.state is before

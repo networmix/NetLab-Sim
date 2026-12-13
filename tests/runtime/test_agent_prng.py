@@ -2,12 +2,12 @@
 
 import pytest
 
-from netlab_sim import Environment
-from netlab_sim.model import contracts as c
-from netlab_sim.model.prng import Prng
-from netlab_sim.model.state import validate_admitted, validate_immutable
-from netlab_sim.runtime import Simulation
-from netlab_sim.runtime.agents import AgentBatchError
+from netlab_sim._core import Environment
+from netlab_sim._model import contracts as c
+from netlab_sim._model.prng import Prng
+from netlab_sim._model.state import validate_admitted, validate_immutable
+from netlab_sim._runtime import Simulation
+from netlab_sim._runtime.agents import AgentBatchError
 from tests.runtime.inbox import deliver_now
 from tests.runtime.test_agents import Plugin, fixture
 
@@ -77,7 +77,7 @@ def test_rejected_named_draws_replay_and_preserve_pre_run_identity(
         sim.settle()
     assert node(sim).rng is admitted
     reject = False
-    sim.retry()
+    sim.pipeline.retry()
     sim.settle()
     assert attempts[-1] == attempts[-2] != attempts[0]
     assert node(sim).rng is not admitted
@@ -97,7 +97,7 @@ def test_reset_and_fresh_simulation_clear_all_streams():
     assert node(sim).rng is None
     sim.settle()
     original = node(sim)
-    sim.reset_agent('r', 'test')
+    sim.agents.reset_agent('r', 'test')
     assert node(sim).rng is None and not node(sim).initialized
     sim.settle()
     assert node(sim).generation != original.generation
@@ -123,7 +123,7 @@ def test_seed_edit_before_first_publication_is_honored():
         return c.AgentOutput(state=ctx.agent_state)
 
     sim = fixture(Plugin(callback=callback))
-    sim.network['r'].configure(seed=7)
+    sim.network.device('r').configure(seed=7)
     assert node(sim).rng is None
     sim.settle()
     expected = Prng.for_agent(0, 7, 'test', node(sim).generation)
@@ -146,7 +146,7 @@ def test_seed_edits_after_first_publication_neither_reseed_nor_grow_state():
         keys = set()
         for run in range(64):
             if edit:  # Cycling through eight seeds includes changing back.
-                sim.network['r'].configure(seed=base + 1 + run % 8)
+                sim.network.device('r').configure(seed=base + 1 + run % 8)
                 sim.network.seed = run
             _tick(sim)
             keys.add(node(sim).rng[0])
@@ -171,7 +171,7 @@ def test_seed_edit_after_idle_first_publication_keeps_the_committed_key():
     seed = sim.state.devices['r'].config.seed
     family = Prng.for_agent(0, seed, 'test', node(sim).generation)
     assert node(sim).rng == (family.getstate()[0], ())
-    sim.network['r'].configure(seed=seed + 5)
+    sim.network.device('r').configure(seed=seed + 5)
     draw = True
     _tick(sim)
     assert draws == [family.random()]
@@ -197,14 +197,14 @@ def test_rejected_run_then_seed_edit_continues_the_family_until_reset():
     with pytest.raises(AgentBatchError):
         sim.settle()
     assert node(sim).rng is first.rng
-    sim.network['r'].configure(seed=seed + 1)
+    sim.network.device('r').configure(seed=seed + 1)
     fail = False
-    sim.retry()
+    sim.pipeline.retry()
     sim.settle()
     family = Prng.for_agent(0, seed, 'test', first.generation)
     one, two = family.random(), family.random()
     assert [value for _, value in values] == [one, two, two]
-    sim.reset_agent('r', 'test')
+    sim.agents.reset_agent('r', 'test')
     assert node(sim).rng is None
     sim.settle()
     generation = node(sim).generation

@@ -2,9 +2,9 @@
 
 import pytest
 
-from netlab_sim.model import contracts as c
-from netlab_sim.model.addressing import MacAddress
-from netlab_sim.model.network import Network
+from netlab_sim._model import contracts as c
+from netlab_sim._model.addressing import MacAddress
+from netlab_sim._model.network import Network
 from tests.runtime.inbox import deliver_now
 from tests.runtime.test_transport import bind, deliveries, register
 
@@ -30,7 +30,8 @@ def test_link_local_control_datagram_on_numbered_interfaces(numbered_v6):
     sim.run_until(0.125)
     entry = deliveries(sim)[0][2]
     assert entry.sender == c.Sender(
-        'b0', c.Endpoint(6, MacAddress(a['a0'].mac).link_local_int(), 179, 'b0')
+        'b0',
+        c.Endpoint(6, MacAddress(a.interface('a0').mac).link_local_int(), 179, 'b0'),
     )
     # The opt-in still honors both effective eligibility and the physical wire.
     next(iter(net.links.values())).fail()
@@ -41,8 +42,8 @@ def test_link_local_control_datagram_on_numbered_interfaces(numbered_v6):
 @pytest.mark.parametrize('numbered', [False, True])
 @pytest.mark.parametrize('families', [(4,), (6,), (4, 6)])
 def test_cold_start_oracle_twin(numbered, families):
-    from netlab_sim.agents.reference import Hello, LsUpdate
-    from netlab_sim.model.state import validate_immutable
+    from netlab_sim._agents.reference import Hello, LsUpdate
+    from netlab_sim._model.state import validate_immutable
     from tests.agents.fixtures import assert_equivalent, state, twins
 
     sim, oracle = twins(numbered=numbered, families=families)
@@ -70,19 +71,19 @@ def test_cold_start_oracle_twin(numbered, families):
 
 
 def test_rfc8950_ipv4_only_link_resolves_scoped_eui64():
-    from netlab_sim.model import forwarding as fw
-    from netlab_sim.model.routing import Nexthop
+    from netlab_sim._model import forwarding as fw
+    from netlab_sim._model.routing import Nexthop
 
     net = Network()
     a, b = net.add_device('a'), net.add_device('b')
     net.add_p2p(a, 'a0', b, 'b0', ipv4=('192.0.2.0/31', '192.0.2.1/31'))
-    ll = MacAddress(b['b0'].mac).link_local_int()
+    ll = MacAddress(b.interface('b0').mac).link_local_int()
     a.add_route('198.51.100.0/24', [Nexthop.via('a0', ll, 6)])
     a.add_route('203.0.113.0/24', [Nexthop.via('a0', ll + 1, 6)])
     net.converge()
     entry = a.fib(4).entries.get(0xC6336400, 24)
     assert entry is not None and entry.action == fw.FORWARD
-    assert a.fib(4).group(entry).adjacencies[0].mac == b['b0'].mac
+    assert a.fib(4).group(entry).adjacencies[0].mac == b.interface('b0').mac
     assert a.fib(4).entries.get(0xCB007100, 24) is None
 
 
@@ -115,7 +116,7 @@ def test_heartbeat_and_sequence_refresh_do_not_run_spf_fib_or_placement():
 
 
 def test_local_down_at_ten_is_immediate_and_floods_oracle_result():
-    from netlab_sim.agents import ReferenceConfig
+    from netlab_sim._agents import ReferenceConfig
     from tests.agents.fixtures import assert_equivalent, state, twins
 
     sim, oracle = twins(config=ReferenceConfig(run_delay=0))
@@ -133,12 +134,12 @@ def test_local_down_at_ten_is_immediate_and_floods_oracle_result():
 
 
 def test_muted_hello_channel_uses_hold_not_wire_or_session_rejection():
-    from netlab_sim.agents import ReferenceConfig
+    from netlab_sim._agents import ReferenceConfig
     from tests.agents.fixtures import state, twins
 
     sim, _ = twins(config=ReferenceConfig(run_delay=0))
     for name, iface in (('r0', 'e1'), ('r1', 'e0')):
-        sim.network.device(name)[iface].configure(carrier_delay_down=100)
+        sim.network.device(name).interface(iface).configure(carrier_delay_down=100)
     sim.run_until(9.5)
     key = ('e1', 2)
     sim.at(10, sim.network.links['r0:e1--r1:e0'].fail)
@@ -152,7 +153,7 @@ def test_muted_hello_channel_uses_hold_not_wire_or_session_rejection():
 
 
 def test_partition_expiry_and_heal_replace_finite_lsdb():
-    from netlab_sim.agents import ReferenceConfig
+    from netlab_sim._agents import ReferenceConfig
     from tests.agents.fixtures import assert_equivalent, state, twins
 
     config = ReferenceConfig(max_age=6, refresh_interval=2)
@@ -185,7 +186,7 @@ def test_restart_replaces_stale_lsa_and_resynchronizes():
         kind: lsa.seq for (origin, kind), lsa in state(sim).lsdb.items() if origin == 2
     }
     generation = sim.state.devices['r1'].agents['ref'].generation
-    sim.reset_agent('r1', 'ref')
+    sim.agents.reset_agent('r1', 'ref')
     sim.run_until(5)
     assert sim.state.devices['r1'].agents['ref'].generation != generation
     for name in sim.state.devices:
@@ -196,7 +197,7 @@ def test_restart_replaces_stale_lsa_and_resynchronizes():
 
 
 def inject(sim, name, lsas):
-    from netlab_sim.agents.reference import LsUpdate
+    from netlab_sim._agents.reference import LsUpdate
     from tests.agents.fixtures import state
 
     connection = next(iter(state(sim, name).sessions.values()))
@@ -245,7 +246,7 @@ def test_self_sequence_fightback_handles_same_time_restart_collision():
     inject(sim, 'r0', [injected])
     sim.run_until(2.5)
     assert state(sim).lsdb[1, 'PREFIX'].seq == injected.seq + 1
-    sim.reset_agent('r0', 'ref')
+    sim.agents.reset_agent('r0', 'ref')
     sim.run_until(4)
     assert all(
         state(sim, name).lsdb[1, 'PREFIX'].seq > injected.seq
@@ -261,8 +262,8 @@ def test_metric_change_has_no_adjacency_or_session_churn():
     sim.run_until(2)
     before = state(sim)
     spf = counter(sim, 'spf')
-    sim.network.device('r0')['e1'].configure(metric=7)
-    oracle.device('r0')['e1'].configure(metric=7)
+    sim.network.device('r0').interface('e1').configure(metric=7)
+    oracle.device('r0').interface('e1').configure(metric=7)
     oracle.converge()
     sim.run_until(2.5)
     after = state(sim)
@@ -289,7 +290,7 @@ def test_random_connected_graphs_match_oracle(seed, size):
             link = net.links[key]
             # Metrics, including ties, from stable link order.
             for device, iface in (link.node.a, link.node.b):
-                net.device(device)[iface].configure(metric=1 + i % 3)
+                net.device(device).interface(iface).configure(metric=1 + i % 3)
     oracle.converge()
     sim.run_until(3)
     assert_equivalent(sim, oracle)
@@ -319,7 +320,7 @@ def test_explicit_empty_body_purge_withdraws_on_every_router():
 
 
 def test_route_publication_initial_sync_small_diff_and_large_sync():
-    from netlab_sim.agents import ReferenceConfig
+    from netlab_sim._agents import ReferenceConfig
     from tests.agents.fixtures import twins
 
     sim, _ = twins(numbered=False, config=ReferenceConfig(delta_limit=4))
@@ -358,7 +359,7 @@ def test_route_publication_initial_sync_small_diff_and_large_sync():
 
 
 def test_agent_rounds_publish_one_delta_with_all_successful_receipts():
-    from netlab_sim.runtime.timeline import AgentRunEvent
+    from netlab_sim._runtime.timeline import AgentRunEvent
     from tests.agents.fixtures import twins
 
     sim, _ = twins()
@@ -388,7 +389,7 @@ def test_delayed_fib_exposes_pending_routes_and_transient_placement_drop():
 
     sim, oracle = twins()
     sim.run_until(2)
-    sim.network.device('r0').configure(fib_delay=0.5)
+    sim.network.device('r0').configure(fib_update_time=0.5)
     sim.run_until(3)
     sim.at(10, sim.network.links['r0:e1--r1:e0'].fail)
     oracle.links['r0:e1--r1:e0'].fail()
@@ -409,8 +410,8 @@ def test_delayed_fib_exposes_pending_routes_and_transient_placement_drop():
 
 
 def test_learned_sr_claims_and_literal_policy_follow_sid_advertisements():
-    from netlab_sim.model import srv6 as sr
-    from netlab_sim.model.addressing import to_int
+    from netlab_sim._model import srv6 as sr
+    from netlab_sim._model.addressing import to_int
     from tests.agents.fixtures import state, twins
 
     sim, oracle = twins(sr=True)
@@ -471,8 +472,8 @@ def test_learned_sr_claims_and_literal_policy_follow_sid_advertisements():
 
 
 def test_fresh_runtime_resynchronizes_reference_fork():
-    from netlab_sim import Environment
-    from netlab_sim.runtime import Simulation
+    from netlab_sim._core import Environment
+    from netlab_sim._runtime import Simulation
     from tests.agents.fixtures import assert_equivalent, twins
 
     sim, oracle = twins()
@@ -513,14 +514,14 @@ def test_64_router_ring_qualification():
     ],
 )
 def test_invalid_configuration(options):
-    from netlab_sim.agents import ReferenceConfig
+    from netlab_sim._agents import ReferenceConfig
 
     with pytest.raises(ValueError):
         ReferenceConfig(**options)
 
 
 def test_invalid_link_control_family_and_lsa_metadata():
-    from netlab_sim.agents.reference import Lsa
+    from netlab_sim._agents.reference import Lsa
 
     with pytest.raises(ValueError, match='af=6'):
         c.Datagram('e0', 'hello', af=4, link_local=True)
@@ -533,8 +534,8 @@ def test_invalid_link_control_family_and_lsa_metadata():
 def test_out_of_order_refresh_does_not_extend_absolute_expiry():
     from dataclasses import replace
 
-    from netlab_sim.agents import ReferenceConfig
-    from netlab_sim.agents.reference import Prefix
+    from netlab_sim._agents import ReferenceConfig
+    from netlab_sim._agents.reference import Prefix
     from tests.agents.fixtures import state, twins
 
     sim, _ = twins(config=ReferenceConfig(max_age=6, refresh_interval=2))
@@ -560,7 +561,7 @@ def test_out_of_order_refresh_does_not_extend_absolute_expiry():
 def test_three_way_discovery_requires_our_id_in_peer_hello():
     from dataclasses import replace
 
-    from netlab_sim.agents.reference import Hello
+    from netlab_sim._agents.reference import Hello
     from tests.agents.fixtures import state, twins
 
     sim, _ = twins(size=2, edges=((0, 1),), numbered=False)

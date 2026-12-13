@@ -1,12 +1,8 @@
-"""S0 W1 old/new/old benchmark; run sequentially on an otherwise idle machine.
+"""S0 W1 scale benchmark; run sequentially on an otherwise idle machine.
 
-    PYTHONHASHSEED=0 venv/bin/python -m benchmarks.s0_w1_scale --baseline 0e5b299
     PYTHONHASHSEED=0 venv/bin/python -m benchmarks.s0_w1_scale
-    PYTHONHASHSEED=0 venv/bin/python -m benchmarks.s0_w1_scale --baseline 0e5b299
 
-Baseline mode loads network.py and consumer_index from the given revision
-without touching the checkout. The comparison isolates these two changes only
-where every other module matches that revision, as on s0/locator-consumer.
+Compare revisions by running this script in each revision's own checkout.
 The build is N devices, one IPv4 loopback each, N-1 unnumbered links, in one
 batch. Tracing is off unless --tracemalloc is given. Consumer timings call the
 helper on a synthetic index of headend names, not a full SRv6 commit.
@@ -15,40 +11,19 @@ helper on a synthetic index of headend names, not a full SRv6 commit.
 from __future__ import annotations
 
 import argparse
-import ast
 import gc
 import hashlib
 import json
 import os
 import platform
 import statistics
-import subprocess
 import sys
 import time
 import tracemalloc
 from dataclasses import replace
 
-from netlab_sim.model import network as nw
-from netlab_sim.model import srv6
-
-
-def load_baseline(revision: str) -> str:
-    commit = subprocess.check_output(['git', 'rev-parse', revision], text=True).strip()
-    source = subprocess.check_output(
-        ['git', 'show', f'{commit}:netlab_sim/model/network.py'], text=True
-    )
-    exec(compile(source, f'{commit}:netlab_sim/model/network.py', 'exec'), nw.__dict__)
-    source = subprocess.check_output(
-        ['git', 'show', f'{commit}:netlab_sim/model/srv6.py'], text=True
-    )
-    function = next(
-        node
-        for node in ast.parse(source).body
-        if isinstance(node, ast.FunctionDef) and node.name == 'consumer_index'
-    )
-    module = ast.Module(body=[function], type_ignores=[])
-    exec(compile(module, f'{commit}:netlab_sim/model/srv6.py', 'exec'), srv6.__dict__)
-    return commit
+from netlab_sim._model import network as nw
+from netlab_sim._model import srv6
 
 
 def emit(**fields):
@@ -137,15 +112,12 @@ def consumers(count: int):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--baseline', help='Git revision to load before timing')
     parser.add_argument('--tracemalloc', action='store_true')
     parser.add_argument('--sizes', type=int, nargs='+', default=[2000, 8000])
     parser.add_argument('--consumers', type=int, nargs='+', default=[0, 10000, 100000])
     args = parser.parse_args()
-    baseline = load_baseline(args.baseline) if args.baseline else None
     emit(
         phase='environment',
-        baseline=baseline,
         python=sys.version,
         platform=platform.platform(),
         processor=platform.processor(),

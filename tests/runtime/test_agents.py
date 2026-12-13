@@ -4,12 +4,12 @@ from dataclasses import dataclass, replace
 
 import pytest
 
-from netlab_sim import Environment
-from netlab_sim.model import contracts as c
-from netlab_sim.model import routing
-from netlab_sim.model.network import Network
-from netlab_sim.model.routing import Nexthop, Route
-from netlab_sim.runtime.simulation import Simulation
+from netlab_sim._core import Environment
+from netlab_sim._model import contracts as c
+from netlab_sim._model import routing
+from netlab_sim._model.network import Network
+from netlab_sim._model.routing import Nexthop, Route
+from netlab_sim._runtime.simulation import Simulation
 from tests.runtime.inbox import deliver_now, stamped
 
 
@@ -64,8 +64,8 @@ def test_registration_after_binding_indexes_before_commit_dispatch():
 
 
 def test_partial_failure_retry_and_captured_prefix(monkeypatch):
-    from netlab_sim.runtime.agents import AgentBatchError
-    from netlab_sim.runtime.timeline import AgentRunEvent
+    from netlab_sim._runtime.agents import AgentBatchError
+    from netlab_sim._runtime.timeline import AgentRunEvent
 
     calls = []
     sent = []
@@ -113,7 +113,7 @@ def test_partial_failure_retry_and_captured_prefix(monkeypatch):
     sim.settle()
     assert len([call for call in calls if call[0] == 'b']) == 1
     bad[0] = False
-    sim.retry()
+    sim.pipeline.retry()
     sim.settle()
     retries = [call for call in calls if call[0] == 'b']
     assert retries[1][1] == (first,) and retries[1][2] == retries[0][2]
@@ -147,7 +147,7 @@ def test_observer_failure_consumes_receipt_and_outbox(monkeypatch):
     assert len(calls) == len(sent) == 1
     assert sim.agents.budget()['armed_timers'] == 1
     assert sim.agents.budget()['inbox_entries'] == 0
-    sim.retry()
+    sim.pipeline.retry()
     sim.settle()
     assert len(calls) == len(sent) == 1
 
@@ -172,8 +172,8 @@ def test_messages_only_output_is_published_and_transport_rejects_explicitly():
 def test_subscriptions_refine_fields_families_and_ancestors():
     from dataclasses import replace
 
-    from netlab_sim.model.state import StateDelta
-    from netlab_sim.runtime.subscriptions import SubscriptionIndex
+    from netlab_sim._model.state import StateDelta
+    from netlab_sim._runtime.subscriptions import SubscriptionIndex
 
     sim = fixture()
     r = sim.network.device('r')
@@ -188,7 +188,7 @@ def test_subscriptions_refine_fields_families_and_ancestors():
     ]:
         index.add('r', agent, (path,))
     before = sim.state.devices['r']
-    r['eth1'].configure(description='new')
+    r.interface('eth1').configure(description='new')
     after = sim.state.devices['r']
     assert set(index.affected('r', before, after)) == {'config', 'all'}
     iface = after.interfaces['eth1']
@@ -209,7 +209,7 @@ def test_subscriptions_refine_fields_families_and_ancestors():
     sim.network.add_agent('r', plugin)
     sim.settle()
     old = sim.state
-    r['eth1'].configure(description='again')
+    r.interface('eth1').configure(description='again')
     assert not sim.agents.affected(StateDelta(old, sim.state), sim.state)
 
 
@@ -217,9 +217,9 @@ def test_context_is_detached_read_only_and_immutable_projections():
     import dataclasses
     import random
 
-    from netlab_sim.model.entities import Device
-    from netlab_sim.model.network import _View
-    from netlab_sim.model.state import NetworkState, PMap, validate_immutable
+    from netlab_sim._model.entities import Device
+    from netlab_sim._model.network import _View
+    from netlab_sim._model.state import NetworkState, PMap, validate_immutable
 
     contexts = []
     sim = fixture(
@@ -279,7 +279,7 @@ def test_timers_reset_removal_and_stale_generation(monkeypatch):
     sim.settle()
     old = sim.agents.generation('r', 'test')
     sim.run_until(1)
-    sim.reset_agent('r', 'test')
+    sim.agents.reset_agent('r', 'test')
     new = sim.agents.generation('r', 'test')
     assert new != old and cancelled == [('r', 'test', old)]
     assert not sim.agents.deliver('r', 'test', c.TimerFired(1, 'stale', generation=old))
@@ -297,8 +297,8 @@ def test_timers_reset_removal_and_stale_generation(monkeypatch):
 
 
 def test_same_time_loop_and_positive_delay_event_budget():
-    from netlab_sim.runtime.pipeline import ConvergenceError
-    from netlab_sim.runtime.simulation import BudgetExceeded
+    from netlab_sim._runtime.pipeline import ConvergenceError
+    from netlab_sim._runtime.simulation import BudgetExceeded
 
     loop = Plugin(paths=(('agents', 'test', 'state'),))
     sim = fixture(loop, max_rounds_per_timestamp=3)
@@ -315,7 +315,7 @@ def test_same_time_loop_and_positive_delay_event_budget():
 
 
 def test_inbox_limit_and_float_deadlines():
-    from netlab_sim.runtime.agents import AgentBatchError, AgentInboxOverflow
+    from netlab_sim._runtime.agents import AgentBatchError, AgentInboxOverflow
 
     sim = fixture(Plugin(config=c.AgentConfig(run_delay=1, inbox_limit=1)))
     sim.settle()
@@ -407,8 +407,8 @@ def test_successor_round_order_and_one_delta_per_round():
     'bad', ['owner', 'family', 'mutable', 'callback', 'allocation']
 )
 def test_invalid_output_rolls_back_only_its_journal(bad, monkeypatch):
-    from netlab_sim.model import srv6
-    from netlab_sim.runtime.agents import AgentBatchError
+    from netlab_sim._model import srv6
+    from netlab_sim._runtime.agents import AgentBatchError
 
     def callback(ctx):
         ctx.rng.random()
@@ -469,8 +469,8 @@ def test_invalid_output_rolls_back_only_its_journal(bad, monkeypatch):
 
 
 def test_nht_sid_results_routes_causes_and_purge():
-    from netlab_sim.model import srv6
-    from netlab_sim.model.state import PMap
+    from netlab_sim._model import srv6
+    from netlab_sim._model.state import PMap
 
     contexts = []
 
@@ -513,9 +513,9 @@ def test_nht_sid_results_routes_causes_and_purge():
     assert contexts[-1].nht[key].cost == 5
     assert c.Cause(c.CAUSE_NHT) in contexts[-1].causes
     # Retain on reset, then purge all client-owned resources before on_init.
-    sim.reset_agent('r', 'test')
+    sim.agents.reset_agent('r', 'test')
     assert sim.state.devices['r'].nht.registrations
-    sim.reset_agent('r', 'test', purge=True)
+    sim.agents.reset_agent('r', 'test', purge=True)
     dev = sim.state.devices['r']
     assert not dev.ribs[4].rows_of(node.client) and not dev.ribs[6].rows_of(node.client)
     assert not dev.nht.registrations and not dev.srv6_sids.sids
@@ -594,8 +594,8 @@ def test_device_removal_cancels_registered_agents():
 
 
 def test_policy_ops_and_purge_keep_other_client():
-    from netlab_sim.model import srv6
-    from netlab_sim.model.srv6 import ipv6
+    from netlab_sim._model import srv6
+    from netlab_sim._model.srv6 import ipv6
 
     sim = fixture(Plugin())
     sim.settle()
@@ -619,7 +619,7 @@ def test_policy_ops_and_purge_keep_other_client():
             c.AgentOutput(policy_ops=(c.PolicyOp(c.ADD_POLICY, policy=peer),)),
         )
     )
-    sim.reset_agent('r', 'test', purge=True)
+    sim.agents.reset_agent('r', 'test', purge=True)
     table = sim.state.devices['r'].srv6_policies
     assert policy.key not in table.policies and peer.key in table.policies
     assert not table.steering
@@ -648,8 +648,8 @@ def test_policy_ops_and_purge_keep_other_client():
 
 
 def test_link_neighbor_and_connection_projections(monkeypatch):
-    from netlab_sim.model.addressing import MacAddress
-    from netlab_sim.model.state import PMap
+    from netlab_sim._model.addressing import MacAddress
+    from netlab_sim._model.state import PMap
 
     net = Network()
     a, b = net.add_device('a'), net.add_device('b')
@@ -698,7 +698,7 @@ def test_link_neighbor_and_connection_projections(monkeypatch):
         'connection_counters',
         # The transport reports one counter dict per direction (a->b, b->a);
         # side a of connection 1 sees its own sending direction.
-        lambda cid: ({'messages': 2, 'bytes': 50}, {'messages': 9, 'bytes': 99})
+        lambda cid: ({'messages': 2, 'size': 50}, {'messages': 9, 'size': 99})
         if cid == 1
         else ({}, {}),
         raising=False,
@@ -714,8 +714,7 @@ def test_link_neighbor_and_connection_projections(monkeypatch):
     assert ctx.lookup(4, 0x0A000001, scope='nope').adjacencies == ()
     assert set(ctx.connections) == {1, 3}
     assert (
-        ctx.connections[1].queued_messages == 2
-        and ctx.connections[1].queued_bytes == 50
+        ctx.connections[1].queued_messages == 2 and ctx.connections[1].queued_size == 50
     )
     assert ctx.connections[1].initiator and not ctx.connections[3].initiator
 
@@ -748,7 +747,7 @@ def test_outbox_error_is_published_continues_and_never_replays(monkeypatch):
         sim.settle()
     assert calls == ['datagram', 'bad', 'good', 'session']
     assert sim.state.devices['r'].agents['test'].runs == 1
-    sim.retry()
+    sim.pipeline.retry()
     sim.settle()
     assert len(calls) == 4
 
@@ -769,7 +768,7 @@ def test_remove_agent_and_device_in_aborted_batch_restore_registries():
 
 
 def test_retry_at_later_time_captures_same_prefix_with_fresh_due_work():
-    from netlab_sim.runtime.agents import AgentBatchError
+    from netlab_sim._runtime.agents import AgentBatchError
 
     seen = []
     bad = [True]
@@ -788,14 +787,14 @@ def test_retry_at_later_time_captures_same_prefix_with_fresh_due_work():
     sim.run_until(5)
     bad[0] = False
     sim.network.add_agent('r', Plugin(c.ClientId('b'), callback=callback))
-    sim.retry()
+    sim.pipeline.retry()
     sim.settle()
     assert seen == [('a', 0, (first,)), ('a', 5, (first,)), ('b', 5, ())]
 
 
 @pytest.mark.parametrize('method', ['settle', 'run_derivations', 'run'])
 def test_event_budget_all_drivers(method):
-    from netlab_sim.runtime.simulation import BudgetExceeded
+    from netlab_sim._runtime.simulation import BudgetExceeded
 
     sim = fixture(Plugin(), event_budget=0)
     with pytest.raises(BudgetExceeded):
@@ -804,7 +803,7 @@ def test_event_budget_all_drivers(method):
 
 
 def test_replacement_invalidates_descendant_subscription_even_equal_values():
-    from netlab_sim.runtime.subscriptions import SubscriptionIndex
+    from netlab_sim._runtime.subscriptions import SubscriptionIndex
 
     sim = fixture()
     sim.network.device('r').add_ethernet('eth')
@@ -842,7 +841,7 @@ def test_all_inbox_prefixes_are_captured_before_any_callback():
 
 
 def test_immediate_partial_retry_uses_successor_round():
-    from netlab_sim.runtime.agents import AgentBatchError
+    from netlab_sim._runtime.agents import AgentBatchError
 
     bad = [True]
 
@@ -858,7 +857,7 @@ def test_immediate_partial_retry_uses_successor_round():
     with pytest.raises(AgentBatchError):
         sim.settle()
     bad[0] = False
-    sim.retry()
+    sim.pipeline.retry()
     sim.settle()
     records = [rec for rec in sim.timeline.records if rec.origin.name == 'agent']
     assert len(records) == 2 and records[0].round < records[1].round

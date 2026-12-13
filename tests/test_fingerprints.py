@@ -6,18 +6,19 @@ from __future__ import annotations
 import hashlib
 import json
 
-from netlab_sim.model.igp import oracle_igp
-from netlab_sim.model.network import Network
+from netlab_sim._model.igp import oracle_igp
+from netlab_sim._model.network import Network
 from tests.model.clos import build_clos
 from tests.model.test_network import build_diamond
 
+# Installed FIBs are unchanged. Whole-unit ties change Clos and ring loads.
 EXPECTED = {
     'diamond': 'e9ab519d20540fc110ec13a6df47026fda244ee0803e0e2343b1c2370dd5297d',
     'diamond-fail': 'e818493f1894e836cf411eb64220916c3a4c6647c8f96951474ca25105bb3a63',
-    'clos8x4': 'b482ad7e1000a5262b7d8e1faa79580962add7a7e0693db150a71d2314e1e9f4',
-    'clos8x4-fail5': '1d19c5fb25dbc2ae1d485a10d37db2620c32f19aa159e51de3543d1458dce2b8',
-    'ring64': '4fcfa647bc95b8ceb8d6a468736b0496ef01ab6497d0a52b21f61edfb81c1661',
-    'ring64-fail': '2d58f2e94c61d0f998cf9cdab021a739d2bd0b5cb8b08f4cc622d8ec29a2cb90',
+    'clos8x4': '5599f5072b6a013bbd6dd9af0ab77876f0b22bf72924de2e561e8a90c4e191c1',
+    'clos8x4-fail5': 'a19a34544c9cf647e44be3246bbc50f2ef2bd5fa213fc487e63746a40c27d609',
+    'ring64': '65cd4ce39668fe466ae838afcc225a86597bf63f644f044233db1b5de57a0e77',
+    'ring64-fail': 'a238f1ef88f3c257c3e586e75b846e3dbb193c16e911205c4789aa03fd767a59',
 }
 
 
@@ -66,12 +67,13 @@ def fingerprint(net: Network) -> str:
                 obj.append((name, int(af), n_, p_, e.action, adj))
     rep = net.state.placement
     if rep is not None:
+        # The historical baseline fingerprint used wire rates.
         obj.append(
             (
                 'placement',
                 round(rep.delivered_total, 6),
-                [round(x, 6) for x in rep.offered],
-                [round(x, 6) for x in rep.carried],
+                [round(x, 6) for x in rep.wire_offered],
+                [round(x, 6) for x in rep.wire_carried],
                 sorted(rep.dropped_by_reason.items()),
             )
         )

@@ -4,10 +4,9 @@
 
 
 Companion to the network-layer design of record,
-`/Users/networmix/.claude/plans/hazy-foraging-cloud.md` (revision 17, Gates A,
+`docs/design/archive/network-layer-r17.md` (revision 17, Gates A,
 B and C implemented). This document plans the item "After Gate C: Open/R, BGP"
-of that design. Research reports, benchmarks and their citations live in
-`/Users/networmix/.claude/plans/netsim-protocols-research/`:
+of that design. Research reports, benchmarks and their citations:
 
 - `research-openr.md`: Open/R at `facebook/openr` commit `81dae4c` (MIT), cloned at `~/ws/openr`.
 - `research-frr-decision.md`: FRR bgpd and zebra decision process, multipath, NHT, next-hop rules, install, profiles, pipeline. Read at master `f1d7bec` (10.8.0-dev), cloned at `~/ws/frr`.

@@ -4,21 +4,21 @@ from dataclasses import replace
 
 import pytest
 
-import netlab_sim
-from netlab_sim.model import derive, srv6
-from netlab_sim.model.addressing import IPV4, IPV6
-from netlab_sim.model.contracts import SRV6_LOCAL, STATIC
-from netlab_sim.model.network import Network
-from netlab_sim.model.routing import SRV6_LOCAL_NH
-from netlab_sim.model.state import StateDelta
-from netlab_sim.runtime import Simulation
-from netlab_sim.runtime.pipeline import fib_affected, placement_affected
-from netlab_sim.runtime.timeline import LocatorEvent, PolicyEvent, SidEvent, Timeline
+from netlab_sim._core import Environment
+from netlab_sim._model import derive, srv6
+from netlab_sim._model.addressing import AddressFamily
+from netlab_sim._model.contracts import SRV6_LOCAL, STATIC
+from netlab_sim._model.network import Network
+from netlab_sim._model.routing import SRV6_LOCAL_NH
+from netlab_sim._model.state import StateDelta
+from netlab_sim._runtime import Simulation
+from netlab_sim._runtime.pipeline import fib_affected, placement_affected
+from netlab_sim._runtime.timeline import LocatorEvent, PolicyEvent, SidEvent, Timeline
 
 
 def topology():
     net = Network()
-    head = net.add_device('head', fib_delay=2)
+    head = net.add_device('head', fib_update_time=2)
     a, b = net.add_device('a'), net.add_device('b')
     link = net.add_p2p(a, 'p', b, 'p', unnumbered=True)
     a.add_locator('loc', structure=srv6.F3216_GIB)
@@ -35,7 +35,7 @@ def topology():
 def local_rows(device):
     return tuple(
         row
-        for row in device.rib(IPV6).rows_of(SRV6_LOCAL)
+        for row in device.rib(AddressFamily.IPV6).rows_of(SRV6_LOCAL)
         if row.nexthops[0].special == SRV6_LOCAL_NH
     )
 
@@ -51,7 +51,10 @@ def test_adjacency_withdrawal_persists_sid_and_invalidates_remote_consumer():
     assert not a.node.srv6_sids.sids[sid.sid].adjacency_up
     assert not local_rows(a)
     assert head.node.ribs is ribs
-    assert all(head.node.resolver_input_epoch[af] > before[af] for af in (IPV4, IPV6))
+    assert all(
+        head.node.resolver_input_epoch[af] > before[af]
+        for af in (AddressFamily.IPV4, AddressFamily.IPV6)
+    )
     link.restore()
     net.converge()
     assert a.node.srv6_sids.sids[sid.sid].adjacency_up
@@ -60,20 +63,20 @@ def test_adjacency_withdrawal_persists_sid_and_invalidates_remote_consumer():
 
 def test_timed_pipeline_schedules_both_families_and_honors_delay():
     net, head, a, _, link, sid = topology()
-    sim = Simulation(netlab_sim.Environment(), net)
+    sim = Simulation(Environment(), net)
     epochs = head.node.resolver_input_epoch
     sim.at(10, link.fail)
     sim.run_until(10.5)
     assert not a.node.srv6_sids.sids[sid.sid].adjacency_up
     assert not local_rows(a)
-    for af in (IPV4, IPV6):
+    for af in (AddressFamily.IPV4, AddressFamily.IPV6):
         assert head.node.resolver_input_epoch[af] > epochs[af]
         assert (
             head.node.resolver_outcomes[af].processed_epoch
             < head.node.resolver_input_epoch[af]
         )
     sim.run_until(13)
-    for af in (IPV4, IPV6):
+    for af in (AddressFamily.IPV4, AddressFamily.IPV6):
         assert (
             head.node.resolver_outcomes[af].processed_epoch
             == head.node.resolver_input_epoch[af]
@@ -103,9 +106,10 @@ def test_sr_config_is_both_family_fib_and_placement_input(field, value):
     before = net.state
     head.configure(**{field: value})
     delta = StateDelta(before, net.state)
-    assert {('head', IPV4), ('head', IPV6)} <= fib_affected(delta, net.state)
+    # One device deadline installs both address families together.
+    assert 'head' in fib_affected(delta, net.state)
     assert placement_affected(delta, net.state) == {'*'}
-    for af in (IPV4, IPV6):
+    for af in (AddressFamily.IPV4, AddressFamily.IPV6):
         assert (
             head.node.resolver_input_epoch[af]
             > before.devices['head'].resolver_input_epoch[af]
@@ -122,19 +126,17 @@ def test_missing_sid_appearance_deletion_and_batch_reversion_dirty_epochs():
         )
         a.remove_local_sid(sid.sid)
     assert a.node.srv6_sids == before.devices['a'].srv6_sids
-    assert {('head', IPV4), ('head', IPV6)} <= fib_affected(
-        StateDelta(before, net.state), net.state
-    )
+    assert 'head' in fib_affected(StateDelta(before, net.state), net.state)
     assert all(
         head.node.resolver_input_epoch[af]
         > before.devices['head'].resolver_input_epoch[af]
-        for af in (IPV4, IPV6)
+        for af in (AddressFamily.IPV4, AddressFamily.IPV6)
     )
     net.converge()
     assert all(
         head.node.resolver_input_epoch[af]
         == head.node.resolver_outcomes[af].processed_epoch
-        for af in (IPV4, IPV6)
+        for af in (AddressFamily.IPV4, AddressFamily.IPV6)
     )
 
 
@@ -210,7 +212,7 @@ def test_numbered_neighbor_required_and_scoped_l3():
     )
     net.converge()
     assert not a.node.srv6_sids.sids[sid.sid].adjacency_up
-    b['p'].configure(ipv6=['2001:db8::3/64'])
+    b.interface('p').configure(ipv6=['2001:db8::3/64'])
     state = derive.derive_l3(net.state, 0, [('a', frozenset({'p'}))])
     assert state.devices['a'].srv6_sids.sids[sid.sid].adjacency_up
     net.converge()
@@ -221,8 +223,8 @@ def test_numbered_neighbor_required_and_scoped_l3():
 
 
 def test_unknown_cover_returns_on_sid_withdrawal_and_yields_on_restore():
-    from netlab_sim.model import forwarding as fw
-    from netlab_sim.model import packets
+    from netlab_sim._model import forwarding as fw
+    from netlab_sim._model import packets
 
     net = Network()
     a, b = net.add_device('a'), net.add_device('b')
@@ -250,16 +252,16 @@ def test_unknown_cover_returns_on_sid_withdrawal_and_yields_on_restore():
         flow_label=0,
         transit=False,
     )
-    sim = Simulation(netlab_sim.Environment(), net)
+    sim = Simulation(Environment(), net)
     assert net.trace('a', packet).outcome == fw.DELIVER
-    assert a.fib(IPV6).lookup(adjacency.sid).action == fw.SRV6_LOCAL
+    assert a.fib(AddressFamily.IPV6).lookup(adjacency.sid).action == fw.SRV6_LOCAL
     sim.at(10, link.fail)
     sim.at(20, link.restore)
     sim.run_until(11)
     assert not a.node.srv6_sids.sids[adjacency.sid].adjacency_up
-    assert a.fib(IPV6).lookup(adjacency.sid).action == fw.DROP_UNREACHABLE
+    assert a.fib(AddressFamily.IPV6).lookup(adjacency.sid).action == fw.DROP_UNREACHABLE
     assert net.trace('a', packet).reason == srv6.SID_UNKNOWN
     sim.run_until(21)
     assert a.node.srv6_sids.sids[adjacency.sid].adjacency_up
-    assert a.fib(IPV6).lookup(adjacency.sid).action == fw.SRV6_LOCAL
+    assert a.fib(AddressFamily.IPV6).lookup(adjacency.sid).action == fw.SRV6_LOCAL
     assert net.trace('a', packet).outcome == fw.DELIVER

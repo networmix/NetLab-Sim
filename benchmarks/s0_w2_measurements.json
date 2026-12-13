@@ -12,14 +12,14 @@
         "  590  47.7 47-21:20:06 /System/Library/PrivateFrameworks/SkyLight.framework/Resources/WindowServer",
         "70968  31.3    18:07:47 /Applications/Superset.app/Contents/Frameworks/Superset Helper (Renderer).app/Contents/MacOS/Superset Helper (Renderer)",
         "70942  10.3    18:07:48 /Applications/Superset.app/Contents/Frameworks/Superset Helper.app/Contents/MacOS/Superset Helper",
-        "57287   6.4       28:55 /Users/networmix/.local/bin/codex",
+        "57287   6.4       28:55 codex",
         "99939   5.9       20:50 /Applications/Google Chrome.app/Contents/Frameworks/Google Chrome Framework.framework/Versions/153.0.8010.48/Helpers/Google Chrome Helper (Renderer).app/Contents/MacOS/Google Chrome Helper (Renderer)",
         "70969   3.8    18:07:47 /Applications/Superset.app/Contents/MacOS/Superset",
         "36870   3.0    01:39:01 /Applications/ChatGPT.app/Contents/Frameworks/Codex Framework.framework/Versions/154.0.8037.57/Helpers/Codex (Renderer).app/Contents/MacOS/Codex (Renderer)",
         "36779   2.0    01:39:03 /Applications/ChatGPT.app/Contents/Frameworks/Codex Framework.framework/Versions/154.0.8037.57/Helpers/Codex (Service).app/Contents/MacOS/Codex (Service)",
         "  652   1.7 47-21:20:05 /usr/libexec/syspolicyd",
         "95942   1.7 07-03:58:51 /Applications/Google Chrome.app/Contents/Frameworks/Google Chrome Framework.framework/Versions/153.0.8010.48/Helpers/Google Chrome Helper.app/Contents/MacOS/Google Chrome Helper",
-        "21666   1.7    16:57:21 /Users/networmix/.local/bin/claude"
+        "21666   1.7    16:57:21 claude"
       ],
       "processes_after": [
         " 2517  98.2       00:09 /opt/homebrew/Cellar/python@3.14/3.14.5/Frameworks/Python.framework/Versions/3.14/Resources/Python.app/Contents/MacOS/Python",
@@ -32,7 +32,7 @@
         "95916   6.1 07-03:58:57 /Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
         "36779   4.5    01:39:08 /Applications/ChatGPT.app/Contents/Frameworks/Codex Framework.framework/Versions/154.0.8037.57/Helpers/Codex (Service).app/Contents/MacOS/Codex (Service)",
         "99939   4.4       20:55 /Applications/Google Chrome.app/Contents/Frameworks/Google Chrome Framework.framework/Versions/153.0.8010.48/Helpers/Google Chrome Helper (Renderer).app/Contents/MacOS/Google Chrome Helper (Renderer)",
-        "21666   4.2    16:57:26 /Users/networmix/.local/bin/claude",
+        "21666   4.2    16:57:26 claude",
         "36870   2.7    01:39:06 /Applications/ChatGPT.app/Contents/Frameworks/Codex Framework.framework/Versions/154.0.8037.57/Helpers/Codex (Renderer).app/Contents/MacOS/Codex (Renderer)"
       ],
       "source": "/var/folders/8q/438f_q5s0ys8nlnvjqkf953m0000gn/T/netsim-s0-w2-s9w_p_vu/netsim/__init__.py",
@@ -311,7 +311,7 @@
         "95916   6.1 07-03:58:57 /Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
         "36779   4.5    01:39:08 /Applications/ChatGPT.app/Contents/Frameworks/Codex Framework.framework/Versions/154.0.8037.57/Helpers/Codex (Service).app/Contents/MacOS/Codex (Service)",
         "99939   4.4       20:55 /Applications/Google Chrome.app/Contents/Frameworks/Google Chrome Framework.framework/Versions/153.0.8010.48/Helpers/Google Chrome Helper (Renderer).app/Contents/MacOS/Google Chrome Helper (Renderer)",
-        "21666   4.2    16:57:26 /Users/networmix/.local/bin/claude",
+        "21666   4.2    16:57:26 claude",
         "36870   2.7    01:39:06 /Applications/ChatGPT.app/Contents/Frameworks/Codex Framework.framework/Versions/154.0.8037.57/Helpers/Codex (Renderer).app/Contents/MacOS/Codex (Renderer)"
       ],
       "processes_after": [
@@ -324,11 +324,11 @@
         "36779   2.8    01:39:13 /Applications/ChatGPT.app/Contents/Frameworks/Codex Framework.framework/Versions/154.0.8037.57/Helpers/Codex (Service).app/Contents/MacOS/Codex (Service)",
         "36870   2.4    01:39:11 /Applications/ChatGPT.app/Contents/Frameworks/Codex Framework.framework/Versions/154.0.8037.57/Helpers/Codex (Renderer).app/Contents/MacOS/Codex (Renderer)",
         "95942   1.8 07-03:59:01 /Applications/Google Chrome.app/Contents/Frameworks/Google Chrome Framework.framework/Versions/153.0.8010.48/Helpers/Google Chrome Helper.app/Contents/MacOS/Google Chrome Helper",
-        "21666   1.4    16:57:31 /Users/networmix/.local/bin/claude",
+        "21666   1.4    16:57:31 claude",
         "  705   1.1 47-21:20:14 /System/Library/DriverExtensions/com.apple.DriverKit-AppleBCMWLAN.dext/com.apple.DriverKit-AppleBCMWLAN",
-        "57287   1.0       29:05 /Users/networmix/.local/bin/codex"
+        "57287   1.0       29:05 codex"
       ],
-      "source": "/Users/networmix/.superset/worktrees/NetSim/s0/masks-retention/netsim/__init__.py",
+      "source": "netsim/__init__.py",
       "data": {
         "ipv4/host/lookup": {
           "median_ns": 131.61404418945312,
@@ -604,8 +604,8 @@
         "36870   2.4    01:39:11 /Applications/ChatGPT.app/Contents/Frameworks/Codex Framework.framework/Versions/154.0.8037.57/Helpers/Codex (Renderer).app/Contents/MacOS/Codex (Renderer)",
         "95942   1.8 07-03:59:01 /Applications/Google Chrome.app/Contents/Frameworks/Google Chrome Framework.framework/Versions/153.0.8010.48/Helpers/Google Chrome Helper.app/Contents/MacOS/Google Chrome Helper",
         "  705   1.1 47-21:20:14 /System/Library/DriverExtensions/com.apple.DriverKit-AppleBCMWLAN.dext/com.apple.DriverKit-AppleBCMWLAN",
-        "21666   1.0    16:57:31 /Users/networmix/.local/bin/claude",
-        "68572   1.0       28:24 /Users/networmix/.local/bin/codex"
+        "21666   1.0    16:57:31 claude",
+        "68572   1.0       28:24 codex"
       ],
       "processes_after": [
         " 3379  88.2       00:00 venv/bin/python",
@@ -617,7 +617,7 @@
         "36870   2.8    01:39:16 /Applications/ChatGPT.app/Contents/Frameworks/Codex Framework.framework/Versions/154.0.8037.57/Helpers/Codex (Renderer).app/Contents/MacOS/Codex (Renderer)",
         "  554   2.1 47-21:20:21 /usr/libexec/opendirectoryd",
         "36779   2.0    01:39:18 /Applications/ChatGPT.app/Contents/Frameworks/Codex Framework.framework/Versions/154.0.8037.57/Helpers/Codex (Service).app/Contents/MacOS/Codex (Service)",
-        "21666   2.0    16:57:36 /Users/networmix/.local/bin/claude",
+        "21666   2.0    16:57:36 claude",
         "95942   1.8 07-03:59:06 /Applications/Google Chrome.app/Contents/Frameworks/Google Chrome Framework.framework/Versions/153.0.8010.48/Helpers/Google Chrome Helper.app/Contents/MacOS/Google Chrome Helper",
         "70087   1.6    18:08:30 /Applications/iTerm.app/Contents/MacOS/iTerm2"
       ],
@@ -904,7 +904,7 @@
         "  590  47.0 47-21:20:53 /System/Library/PrivateFrameworks/SkyLight.framework/Resources/WindowServer",
         "70968  13.9    18:08:34 /Applications/Superset.app/Contents/Frameworks/Superset Helper (Renderer).app/Contents/MacOS/Superset Helper (Renderer)",
         "70942   8.7    18:08:35 /Applications/Superset.app/Contents/Frameworks/Superset Helper.app/Contents/MacOS/Superset Helper",
-        "21666   6.4    16:58:08 /Users/networmix/.local/bin/claude",
+        "21666   6.4    16:58:08 claude",
         "99939   5.8       21:37 /Applications/Google Chrome.app/Contents/Frameworks/Google Chrome Framework.framework/Versions/153.0.8010.48/Helpers/Google Chrome Helper (Renderer).app/Contents/MacOS/Google Chrome Helper (Renderer)",
         " 5838   2.7       00:00 (gh)",
         "36779   2.5    01:39:50 /Applications/ChatGPT.app/Contents/Frameworks/Codex Framework.framework/Versions/154.0.8037.57/Helpers/Codex (Service).app/Contents/MacOS/Codex (Service)",
@@ -956,13 +956,13 @@
         "70942   9.0    18:08:35 /Applications/Superset.app/Contents/Frameworks/Superset Helper.app/Contents/MacOS/Superset Helper",
         "99939   5.8       21:37 /Applications/Google Chrome.app/Contents/Frameworks/Google Chrome Framework.framework/Versions/153.0.8010.48/Helpers/Google Chrome Helper (Renderer).app/Contents/MacOS/Google Chrome Helper (Renderer)",
         "28991   4.8    17:38:59 /Applications/Muse.app/Contents/MacOS/Muse",
-        "21666   4.1    16:58:08 /Users/networmix/.local/bin/claude",
+        "21666   4.1    16:58:08 claude",
         "36870   3.7    01:39:48 /Applications/ChatGPT.app/Contents/Frameworks/Codex Framework.framework/Versions/154.0.8037.57/Helpers/Codex (Renderer).app/Contents/MacOS/Codex (Renderer)",
         "36779   3.3    01:39:50 /Applications/ChatGPT.app/Contents/Frameworks/Codex Framework.framework/Versions/154.0.8037.57/Helpers/Codex (Service).app/Contents/MacOS/Codex (Service)",
         "70969   1.9    18:08:34 /Applications/Superset.app/Contents/MacOS/Superset",
         "95942   1.8 07-03:59:38 /Applications/Google Chrome.app/Contents/Frameworks/Google Chrome Framework.framework/Versions/153.0.8010.48/Helpers/Google Chrome Helper.app/Contents/MacOS/Google Chrome Helper",
         "  705   1.5 47-21:20:51 /System/Library/DriverExtensions/com.apple.DriverKit-AppleBCMWLAN.dext/com.apple.DriverKit-AppleBCMWLAN",
-        "68572   1.3       29:01 /Users/networmix/.local/bin/codex"
+        "68572   1.3       29:01 codex"
       ],
       "processes_after": [
         "70968  34.1    18:08:51 /Applications/Superset.app/Contents/Frameworks/Superset Helper (Renderer).app/Contents/MacOS/Superset Helper (Renderer)",
@@ -970,34 +970,34 @@
         "70942   5.9    18:08:52 /Applications/Superset.app/Contents/Frameworks/Superset Helper.app/Contents/MacOS/Superset Helper",
         "99939   5.3       21:54 /Applications/Google Chrome.app/Contents/Frameworks/Google Chrome Framework.framework/Versions/153.0.8010.48/Helpers/Google Chrome Helper (Renderer).app/Contents/MacOS/Google Chrome Helper (Renderer)",
         "  593   4.6 47-21:21:10 /usr/sbin/coreaudiod",
-        "21666   4.3    16:58:25 /Users/networmix/.local/bin/claude",
+        "21666   4.3    16:58:25 claude",
         "70969   2.4    18:08:51 /Applications/Superset.app/Contents/MacOS/Superset",
         "36870   2.2    01:40:05 /Applications/ChatGPT.app/Contents/Frameworks/Codex Framework.framework/Versions/154.0.8037.57/Helpers/Codex (Renderer).app/Contents/MacOS/Codex (Renderer)",
         "36779   1.9    01:40:07 /Applications/ChatGPT.app/Contents/Frameworks/Codex Framework.framework/Versions/154.0.8037.57/Helpers/Codex (Service).app/Contents/MacOS/Codex (Service)",
-        "68572   1.9       29:18 /Users/networmix/.local/bin/codex",
+        "68572   1.9       29:18 codex",
         "70934   1.7    18:08:53 /Applications/Superset.app/Contents/MacOS/Superset",
         "95942   1.7 07-03:59:55 /Applications/Google Chrome.app/Contents/Frameworks/Google Chrome Framework.framework/Versions/153.0.8010.48/Helpers/Google Chrome Helper.app/Contents/MacOS/Google Chrome Helper"
       ],
-      "source": "/Users/networmix/.superset/worktrees/NetSim/s0/masks-retention/netsim/__init__.py",
+      "source": "netsim/__init__.py",
       "data": {
         "devices": 2000,
         "retained_bytes": 19205249,
         "bytes_per_device": 9602.6245,
         "top_allocations": [
-          "/Users/networmix/.superset/worktrees/NetSim/s0/masks-retention/netsim/model/state.py:93: size=2110 KiB (+2110 KiB), count=26006 (+26006), average=83 B",
-          "/Users/networmix/.superset/worktrees/NetSim/s0/masks-retention/netsim/model/state.py:403: size=1875 KiB (+1875 KiB), count=12000 (+12000), average=160 B",
-          "/Users/networmix/.superset/worktrees/NetSim/s0/masks-retention/netsim/model/state.py:104: size=1641 KiB (+1641 KiB), count=42000 (+42000), average=40 B",
-          "/Users/networmix/.superset/worktrees/NetSim/s0/masks-retention/netsim/model/state.py:236: size=1314 KiB (+1314 KiB), count=12016 (+12016), average=112 B",
-          "/Users/networmix/.superset/worktrees/NetSim/s0/masks-retention/netsim/model/state.py:375: size=1309 KiB (+1309 KiB), count=18567 (+18567), average=72 B",
-          "/Users/networmix/.superset/worktrees/NetSim/s0/masks-retention/netsim/model/lpm.py:233: size=1125 KiB (+1125 KiB), count=12000 (+12000), average=96 B",
+          "netsim/model/state.py:93: size=2110 KiB (+2110 KiB), count=26006 (+26006), average=83 B",
+          "netsim/model/state.py:403: size=1875 KiB (+1875 KiB), count=12000 (+12000), average=160 B",
+          "netsim/model/state.py:104: size=1641 KiB (+1641 KiB), count=42000 (+42000), average=40 B",
+          "netsim/model/state.py:236: size=1314 KiB (+1314 KiB), count=12016 (+12016), average=112 B",
+          "netsim/model/state.py:375: size=1309 KiB (+1309 KiB), count=18567 (+18567), average=72 B",
+          "netsim/model/lpm.py:233: size=1125 KiB (+1125 KiB), count=12000 (+12000), average=96 B",
           "/opt/homebrew/Cellar/python@3.14/3.14.5/Frameworks/Python.framework/Versions/3.14/lib/python3.14/dataclasses.py:1812: size=844 KiB (+844 KiB), count=8002 (+8002), average=108 B",
           "<string>:8: size=844 KiB (+844 KiB), count=4000 (+4000), average=216 B",
-          "/Users/networmix/.superset/worktrees/NetSim/s0/masks-retention/netsim/model/routing.py:150: size=625 KiB (+625 KiB), count=8000 (+8000), average=80 B",
-          "/Users/networmix/.superset/worktrees/NetSim/s0/masks-retention/netsim/model/lpm.py:76: size=562 KiB (+562 KiB), count=8000 (+8000), average=72 B",
-          "/Users/networmix/.superset/worktrees/NetSim/s0/masks-retention/netsim/model/derive.py:441: size=469 KiB (+469 KiB), count=7996 (+7996), average=60 B",
-          "/Users/networmix/.superset/worktrees/NetSim/s0/masks-retention/netsim/model/derive.py:561: size=375 KiB (+375 KiB), count=5998 (+5998), average=64 B",
-          "/Users/networmix/.superset/worktrees/NetSim/s0/masks-retention/netsim/model/routing.py:911: size=312 KiB (+312 KiB), count=4000 (+4000), average=80 B",
-          "/Users/networmix/.superset/worktrees/NetSim/s0/masks-retention/netsim/model/routing.py:335: size=312 KiB (+312 KiB), count=2000 (+2000), average=160 B"
+          "netsim/model/routing.py:150: size=625 KiB (+625 KiB), count=8000 (+8000), average=80 B",
+          "netsim/model/lpm.py:76: size=562 KiB (+562 KiB), count=8000 (+8000), average=72 B",
+          "netsim/model/derive.py:441: size=469 KiB (+469 KiB), count=7996 (+7996), average=60 B",
+          "netsim/model/derive.py:561: size=375 KiB (+375 KiB), count=5998 (+5998), average=64 B",
+          "netsim/model/routing.py:911: size=312 KiB (+312 KiB), count=4000 (+4000), average=80 B",
+          "netsim/model/routing.py:335: size=312 KiB (+312 KiB), count=2000 (+2000), average=160 B"
         ],
         "ribs": {
           "4": 1,
@@ -1021,11 +1021,11 @@
         "99939   5.4       21:54 /Applications/Google Chrome.app/Contents/Frameworks/Google Chrome Framework.framework/Versions/153.0.8010.48/Helpers/Google Chrome Helper (Renderer).app/Contents/MacOS/Google Chrome Helper (Renderer)",
         "  593   4.6 47-21:21:10 /usr/sbin/coreaudiod",
         " 1052   4.0 47-21:20:49 /System/Library/PrivateFrameworks/TCC.framework/Support/tccd",
-        "21666   2.7    16:58:25 /Users/networmix/.local/bin/claude",
+        "21666   2.7    16:58:25 claude",
         "70969   2.5    18:08:51 /Applications/Superset.app/Contents/MacOS/Superset",
         "36870   2.3    01:40:05 /Applications/ChatGPT.app/Contents/Frameworks/Codex Framework.framework/Versions/154.0.8037.57/Helpers/Codex (Renderer).app/Contents/MacOS/Codex (Renderer)",
         "36779   2.0    01:40:07 /Applications/ChatGPT.app/Contents/Frameworks/Codex Framework.framework/Versions/154.0.8037.57/Helpers/Codex (Service).app/Contents/MacOS/Codex (Service)",
-        "68572   2.0       29:18 /Users/networmix/.local/bin/codex",
+        "68572   2.0       29:18 codex",
         "95942   1.8 07-03:59:55 /Applications/Google Chrome.app/Contents/Frameworks/Google Chrome Framework.framework/Versions/153.0.8010.48/Helpers/Google Chrome Helper.app/Contents/MacOS/Google Chrome Helper"
       ],
       "processes_after": [
@@ -1040,7 +1040,7 @@
         "95942   1.8 07-04:00:27 /Applications/Google Chrome.app/Contents/Frameworks/Google Chrome Framework.framework/Versions/153.0.8010.48/Helpers/Google Chrome Helper.app/Contents/MacOS/Google Chrome Helper",
         "70969   1.7    18:09:23 /Applications/Superset.app/Contents/MacOS/Superset",
         "  842   1.4 47-21:21:25 /System/Library/Frameworks/CoreServices.framework/Versions/A/Frameworks/Metadata.framework/Versions/A/Support/mds_stores",
-        "68572   1.2       29:50 /Users/networmix/.local/bin/codex"
+        "68572   1.2       29:50 codex"
       ],
       "source": "/var/folders/8q/438f_q5s0ys8nlnvjqkf953m0000gn/T/netsim-s0-w2-s9w_p_vu/netsim/__init__.py",
       "data": {

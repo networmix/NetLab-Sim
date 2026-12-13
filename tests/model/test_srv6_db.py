@@ -5,14 +5,15 @@ from ipaddress import IPv6Address, IPv6Network
 
 import pytest
 
-from netlab_sim.model import derive, srv6
-from netlab_sim.model.addressing import IPV6
-from netlab_sim.model.contracts import SRV6_LOCAL, STATIC, ClientId, ClientProfile
-from netlab_sim.model.igp import oracle_igp
-from netlab_sim.model.network import Network
-from netlab_sim.model.routing import SRV6_LOCAL_NH, UNREACHABLE
-from netlab_sim.model.srv6 import END, END_X, F3216_GIB, F3216_LIB, NEXT_CSID
-from netlab_sim.model.state import PMap, validate_immutable
+from netlab_sim._model import derive, srv6
+from netlab_sim._model.addressing import AddressFamily
+from netlab_sim._model.contracts import SRV6_LOCAL, STATIC, ClientId, ClientProfile
+from netlab_sim._model.igp import oracle_igp
+from netlab_sim._model.interfaces import AdminState
+from netlab_sim._model.network import Network
+from netlab_sim._model.routing import SRV6_LOCAL_NH, UNREACHABLE
+from netlab_sim._model.srv6 import END, END_X, F3216_GIB, F3216_LIB, NEXT_CSID
+from netlab_sim._model.state import PMap, validate_immutable
 
 
 def test_allocator_is_atomic_and_fork_local():
@@ -151,9 +152,9 @@ def test_batch_rollback_and_failed_operation_inside_batch():
         dev.add_local_sid(END_X, structure=F3216_LIB, interface='p')
     assert len(dev.node.srv6_sids.sids) == 2
     clone = net.fork()
-    clone['r'].remove_local_sid(sid.sid)
+    clone.device('r').remove_local_sid(sid.sid)
     assert sid.sid in dev.node.srv6_sids.sids
-    assert sid.sid not in clone['r'].node.srv6_sids.sids
+    assert sid.sid not in clone.device('r').node.srv6_sids.sids
 
 
 @pytest.mark.parametrize(
@@ -166,7 +167,7 @@ def test_batch_rollback_and_failed_operation_inside_batch():
         (srv6.END_DT46, srv6.USD),
     ],
 )
-def test_gate_b_rejections_are_atomic(behavior, flavors):
+def test_unsupported_behaviour_rejections_are_atomic(behavior, flavors):
     net = Network()
     dev = f3216(net)
     old = net.state
@@ -288,7 +289,7 @@ def test_validation_ranges_functions_classic_and_interface_collisions():
     sid = other.add_local_sid(srv6.END_DT46, structure=srv6.UNCOMPRESSED)
     assert srv6.contains(classic.prefix, sid.sid)
     with pytest.raises(ValueError, match='covers interface'):
-        other['lo'].configure(ipv6=['2001:db8:200::1/128'])
+        other.interface('lo').configure(ipv6=['2001:db8:200::1/128'])
     assert net.validate() == []
 
 
@@ -329,8 +330,11 @@ def test_oracle_originates_locator_before_policies(numbered):
     net.add_source(oracle_igp)
     net.converge()
     prefix = b.node.srv6_sids.locators['loc'].prefix
-    assert any(row.prefix == prefix for row in a.rib(IPV6).rows_of(ClientId('igp')))
-    assert a.fib(IPV6).entries.lookup(prefix[0]) is not None
+    assert any(
+        row.prefix == prefix
+        for row in a.rib(AddressFamily.IPV6).rows_of(ClientId('igp'))
+    )
+    assert a.fib(AddressFamily.IPV6).entries.lookup(prefix[0]) is not None
     before = net.state
     net.converge()
     assert net.state is before
@@ -341,7 +345,7 @@ def test_unknown_ranges_are_exact_and_l3_canonical():
     dev = f3216(net)
     node = dev.add_local_sid(END, flavors=NEXT_CSID, structure=F3216_GIB)
     net.converge()
-    rows = dev.rib(IPV6).rows_of(SRV6_LOCAL)
+    rows = dev.rib(AddressFamily.IPV6).rows_of(SRV6_LOCAL)
     assert any(
         r.prefix == (node.sid, 48) and r.nexthops[0].special == SRV6_LOCAL_NH
         for r in rows
@@ -416,7 +420,7 @@ def test_explicit_reservation_collision_and_removed_link_cleanup():
     assert net.state is before
     a.remove_interface('p')
     assert not link.exists
-    assert b['p'].node.link is None
+    assert b.interface('p').node.link is None
     net.converge()
     assert net.validate() == []
 
@@ -429,7 +433,7 @@ def test_policy_index_tracks_fork_batch_and_device_deletion():
     assert net.state.srv6_consumers == frozenset({'r'})
     fork = net.fork()
     with fork.batch():
-        fork['r'].policy_client().delete(policy.key)
+        fork.device('r').policy_client().delete(policy.key)
     assert not fork.state.srv6_consumers
     assert net.state.srv6_consumers == frozenset({'r'})
     net.remove_device('r')
@@ -453,8 +457,8 @@ def test_policy_index_tracks_fork_batch_and_device_deletion():
 def test_active_sid_takes_precedence_over_unknown_cover(
     ranges, structure, sid_text, cover_length
 ):
-    from netlab_sim.model import forwarding as fw
-    from netlab_sim.model import packets
+    from netlab_sim._model import forwarding as fw
+    from netlab_sim._model import packets
 
     net = Network()
     dev = f3216(net, ranges=ranges)
@@ -475,14 +479,14 @@ def test_active_sid_takes_precedence_over_unknown_cover(
     )
     for _ in range(2):
         net.converge()
-        entry = dev.fib(IPV6).lookup(sid.sid)
+        entry = dev.fib(AddressFamily.IPV6).lookup(sid.sid)
         assert entry is not None and entry.action == fw.SRV6_LOCAL
         assert entry.sid == sid
         assert net.trace('r', packet).outcome == fw.DELIVER
         assert net.validate() == []
         active_prefix = IPv6Network((sid.sid, sid.length))
-        for row in dev.rib(IPV6).rows_of(SRV6_LOCAL):
-            assert dev.route_status(IPV6, row.key) == ('INSTALLED', None)
+        for row in dev.rib(AddressFamily.IPV6).rows_of(SRV6_LOCAL):
+            assert dev.route_status(AddressFamily.IPV6, row.key) == ('INSTALLED', None)
             if row.nexthops[0].special == UNREACHABLE:
                 assert not IPv6Network(row.prefix).overlaps(active_prefix)
         before = net.state
@@ -567,7 +571,7 @@ def test_unknown_cover_subtracts_overlapping_exclusions_across_blocks():
 
 
 def deletion_network(mode, dependent):
-    from netlab_sim.model.packets import PacketTemplate
+    from netlab_sim._model.packets import PacketTemplate
 
     net = Network()
     victim, peer = net.add_device('R1'), net.add_device('R2')
@@ -634,7 +638,7 @@ def test_device_deletion_rejects_dependent_demands_atomically(mode, dependent):
     with pytest.raises(ValueError, match='dependent demands.*dependent'):
         net.remove_device('R1')
     assert net.state is before and not deltas
-    assert victim.exists and victim['p'].node.link is not None
+    assert victim.exists and victim.interface('p').node.link is not None
     assert_demand_conservation(net)
 
 
@@ -687,7 +691,7 @@ def test_device_deletion_uses_configured_ownership_even_when_unreachable(
     net.remove_demand('dependent')
     victim.add_locator('loc', structure=F3216_GIB)
     if ownership == 'disabled-host':
-        victim['lo'].admin_down()
+        victim.interface('lo').configure(admin=AdminState.DOWN)
         dst = '2001:db8::1'
     elif ownership == 'local-sid':
         sid = victim.add_local_sid(srv6.END_DT46, structure=srv6.F3216_TERMINAL)
@@ -706,7 +710,7 @@ def test_device_deletion_uses_configured_ownership_even_when_unreachable(
 
 @pytest.mark.parametrize('mode', [1, 2], ids=['FLUID', 'HASH'])
 def test_deletion_does_not_claim_peer_subnet_or_overridden_destination(mode):
-    from netlab_sim.model.packets import PacketTemplate
+    from netlab_sim._model.packets import PacketTemplate
 
     net, victim = deletion_network(mode, 'destination-v4')
     net.remove_demand('dependent')
@@ -732,7 +736,7 @@ def test_device_deletion_checks_staged_demands_and_addresses(mode):
     with pytest.raises(ValueError, match='dependent demands.*new'):
         with net.batch():
             net.remove_demand('dependent')
-            victim['lo'].configure(ipv6=['2001:db8::99/128'])
+            victim.interface('lo').configure(ipv6=['2001:db8::99/128'])
             net.add_demand('new', 'R2', '2001:db8::99', 100, mode=mode)
             net.remove_device('R1')
     assert net.state is before

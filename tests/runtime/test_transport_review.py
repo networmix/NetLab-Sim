@@ -4,9 +4,9 @@ from dataclasses import replace
 
 import pytest
 
-from netlab_sim.model import contracts as c
-from netlab_sim.model.interfaces import OperState
-from netlab_sim.model.state import PMap, StateDelta
+from netlab_sim._model import contracts as c
+from netlab_sim._model.interfaces import OperState
+from netlab_sim._model.state import PMap, StateDelta
 from tests.runtime.inbox import deliver_now
 from tests.runtime.test_sessions import message, open_pair
 from tests.runtime.test_transport import pair, send
@@ -24,7 +24,7 @@ from tests.runtime.test_transport_integration import (
 def test_dead_wire_is_not_an_agent_observation_before_detection():
     net = wire_network()
     for device, iface in [('R1', 'e1'), ('R2', 'e2')]:
-        net.devices[device][iface].configure(carrier_delay_down=10)
+        net.devices[device].interface(iface).configure(carrier_delay_down=10)
     sim = session(
         net=net,
         actions=(
@@ -174,12 +174,12 @@ def test_owner_index_and_direction_counters_are_detached():
     assert sim.transport.connections_of('R1', 'wire', -1) == ()
     command(sim, 'send')
     counters = sim.transport.connection_counters(1)
-    assert counters == ({'messages': 1, 'bytes': 7}, {'messages': 0, 'bytes': 0})
+    assert counters == ({'messages': 1, 'size': 7}, {'messages': 0, 'size': 0})
     counters[0]['messages'] = 999
     assert sim.transport.connection_counters(1)[0]['messages'] == 1
     assert sim.transport.connection_counters(-1) == (
-        {'messages': 0, 'bytes': 0},
-        {'messages': 0, 'bytes': 0},
+        {'messages': 0, 'size': 0},
+        {'messages': 0, 'size': 0},
     )
 
 
@@ -400,7 +400,7 @@ def test_data_drop_is_counted_even_when_sender_control_allowance_is_exhausted():
 
 
 def test_listener_cleanup_uses_the_supplied_snapshot():
-    from netlab_sim.runtime.transport import _key
+    from netlab_sim._runtime.transport import _key
     from tests.runtime.test_transport_integration import local
 
     sim = session()

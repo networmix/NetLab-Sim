@@ -4,40 +4,44 @@ import csv
 import json
 from dataclasses import replace
 
-from netlab_sim.adapters.ngraph import from_scenario
-from netlab_sim.model import srv6 as sr
-from netlab_sim.runtime.failures import FailureSet
-from netlab_sim.study import Study, StudyResult, _policy_rows
-from tests.adapters.test_ngraph_srv6 import bundle_scenario
+from netlab_sim._model import srv6 as sr
+from netlab_sim._runtime.failures import FailureSet
+from netlab_sim._study import Study, StudyResult
+from tests.model.test_policies import diamond, policy
 
 
 def network():
-    net, ids, _ = from_scenario(bundle_scenario(), srv6=True, capacity_unit=1e6)
-    return net, ids[0]
+    net, routers = diamond()
+    pinned = policy(routers)
+    net.add_demand(
+        'd', 'R1', '10.0.0.4', 100e6, priority=2, steer=sr.PolicyRef(*pinned.key)
+    )
+    return net, 'd'
 
 
 def test_derived_validity_and_exports_are_detached(tmp_path):
     net, did = network()
+    assert net.validate() == []
     study = Study(net, keep={'timeline': True})
-    result = study.iterations([FailureSet(excluded_links=('R1|R2|0',))])
+    result = study.iterations([FailureSet(excluded_links=('R1:eth1--R2:eth1',))])
     row = result.rows()[0]
-    assert row['destination'] == 'R4' and row['priority'] == 2
-    assert row['demand'] == 100
+    assert row['destination'] == '10.0.0.4' and row['priority'] == 2
+    assert row['offered'] == 100e6
     assert row['policy_status'] == 'DOWN'
     assert row['policy_basic_valid'] is False and row['policy_strict_valid'] is False
     assert row['policy_active_path'] is None and row['policy_programmed_version'] > 0
     assert (
-        row['policy_delivered'] == row['placed']
+        row['policy_delivered'] == row['delivered']
     )  # observation only, no policy-delivery claim
     assert row['data']['demand_id'] == did
-    document = result.to_ngraph()
+    document = result.to_dict()
     json.dumps(document, allow_nan=False)
     assert (
         document['data']['sim']['policy_iterations'][0]['policies']
         == result.flow_results[0]['data']['sim']['policies']
     )
     document['data']['sim']['policy_iterations'][0]['policies'].clear()
-    assert result.to_ngraph()['data']['sim']['policy_iterations'][0]['policies']
+    assert result.to_dict()['data']['sim']['policy_iterations'][0]['policies']
     result.to_csv(tmp_path / 'flows.csv')
     with (tmp_path / 'flows.csv').open() as f:
         exported = next(csv.DictReader(f))
@@ -49,7 +53,7 @@ def test_derived_validity_and_exports_are_detached(tmp_path):
 
 def test_status_fields_are_read_from_committed_state_without_inference():
     net, _ = network()
-    dev = net['R1']
+    dev = net.device('R1')
     table = dev.node.srv6_policies
     key = next(iter(table.policies))
     # Synthetic producer output tests the exporter, not G5 derivation.
@@ -74,7 +78,7 @@ def test_status_fields_are_read_from_committed_state_without_inference():
         )
     )
     root = net.state
-    row = _policy_rows(net, 1e6)[0]
+    row = sr.policy_status(root)[0]
     assert row['basic_valid'] is True and row['strict_valid'] is False
     assert row['status'] == 'PENDING' and row['programmed_version'] == 17
     assert row['active_path'] == 0 and row['delivered'] is None
@@ -89,7 +93,7 @@ def test_policy_and_sid_event_rows_and_csv(tmp_path):
 
     def simulation(start=0.0):
         sim = original(start)
-        dev = sim.network['R1']
+        dev = sim.network.device('R1')
         policy = next(iter(dev.node.srv6_policies.policies.values()))
         sim.at(
             1.1, lambda: dev.policy_client().replace(replace(policy, name='changed'))
@@ -97,7 +101,7 @@ def test_policy_and_sid_event_rows_and_csv(tmp_path):
         return sim
 
     study._simulation = simulation
-    result = study.iterations([FailureSet(excluded_links=('R1|R2|0',))])
+    result = study.iterations([FailureSet(excluded_links=('R1:eth1--R2:eth1',))])
     rows = result.rows(events=True)
     assert {r['event'] for r in rows} == {'SidEvent', 'PolicyEvent'}
     assert any(r['event'] == 'SidEvent' and not r['adjacency_up'] for r in rows)
@@ -126,8 +130,10 @@ def test_failure_snapshot_is_not_replaced_by_recovery_snapshot():
     metrics = study._metrics
 
     def after_recovery(sim, registry, start, end):
-        policy = next(iter(sim.network['R1'].node.srv6_policies.policies.values()))
-        sim.network['R1'].policy_client().replace(
+        policy = next(
+            iter(sim.network.device('R1').node.srv6_policies.policies.values())
+        )
+        sim.network.device('R1').policy_client().replace(
             replace(policy, name='after-recovery')
         )
         return metrics(sim, registry, start, end)
@@ -144,7 +150,7 @@ def test_repeatable_study_and_empty_csv(tmp_path):
     net, _ = network()
     study = Study(net, keep={'timeline': True})
     draws = [FailureSet(excluded_nodes=('R2',)), FailureSet(excluded_nodes=('R2',))]
-    assert study.iterations(draws).to_ngraph() == study.iterations(draws).to_ngraph()
+    assert study.iterations(draws).to_dict() == study.iterations(draws).to_dict()
     empty = StudyResult({}, [])
     empty.to_csv(tmp_path / 'empty.csv')
     assert (tmp_path / 'empty.csv').read_text().strip() == ''
@@ -158,4 +164,4 @@ def test_study_policy_failover_and_delivered_status():
     assert row['policy_basic_valid'] is False
     assert row['policy_strict_valid'] is False
     assert row['policy_active_path'] is None
-    assert row['policy_delivered'] == row['placed'] == 0
+    assert row['policy_delivered'] == row['delivered'] == 0

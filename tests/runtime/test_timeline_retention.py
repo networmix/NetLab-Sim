@@ -4,12 +4,12 @@ import sys
 
 import pytest
 
-from netlab_sim import Environment
-from netlab_sim.model import contracts as c
-from netlab_sim.model.network import Network
-from netlab_sim.runtime import Simulation
-from netlab_sim.runtime.timeline import Timeline
-from netlab_sim.study import Study
+from netlab_sim._core import Environment
+from netlab_sim._model import contracts as c
+from netlab_sim._model.network import Network
+from netlab_sim._runtime import Simulation
+from netlab_sim._runtime.timeline import Timeline
+from netlab_sim._study import Study
 
 
 class _Ticker:

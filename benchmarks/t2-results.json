@@ -73,7 +73,7 @@
     {
       "label": "B",
       "python": "3.14.5 (main, May 10 2026, 10:21:34) [Clang 21.0.0 (clang-2100.0.123.102)]",
-      "network_source": "/Users/networmix/.superset/worktrees/NetSim/scale/t2-batch/netsim/model/network.py",
+      "network_source": "netsim/model/network.py",
       "platform": "macOS-26.6.1-arm64-arm-64bit-Mach-O",
       "workload": "devices",
       "samples_s": [
@@ -90,7 +90,7 @@
     {
       "label": "B",
       "python": "3.14.5 (main, May 10 2026, 10:21:34) [Clang 21.0.0 (clang-2100.0.123.102)]",
-      "network_source": "/Users/networmix/.superset/worktrees/NetSim/scale/t2-batch/netsim/model/network.py",
+      "network_source": "netsim/model/network.py",
       "platform": "macOS-26.6.1-arm64-arm-64bit-Mach-O",
       "workload": "devices",
       "samples_s": [
@@ -107,7 +107,7 @@
     {
       "label": "B",
       "python": "3.14.5 (main, May 10 2026, 10:21:34) [Clang 21.0.0 (clang-2100.0.123.102)]",
-      "network_source": "/Users/networmix/.superset/worktrees/NetSim/scale/t2-batch/netsim/model/network.py",
+      "network_source": "netsim/model/network.py",
       "platform": "macOS-26.6.1-arm64-arm-64bit-Mach-O",
       "workload": "devices",
       "samples_s": [
@@ -124,7 +124,7 @@
     {
       "label": "B",
       "python": "3.14.5 (main, May 10 2026, 10:21:34) [Clang 21.0.0 (clang-2100.0.123.102)]",
-      "network_source": "/Users/networmix/.superset/worktrees/NetSim/scale/t2-batch/netsim/model/network.py",
+      "network_source": "netsim/model/network.py",
       "platform": "macOS-26.6.1-arm64-arm-64bit-Mach-O",
       "workload": "scenario",
       "samples_s": [
@@ -229,7 +229,7 @@
     {
       "label": "new",
       "python": "3.14.5 (main, May 10 2026, 10:21:34) [Clang 21.0.0 (clang-2100.0.123.102)]",
-      "network_source": "/Users/networmix/.superset/worktrees/NetSim/scale/t2-batch/netsim/model/network.py",
+      "network_source": "netsim/model/network.py",
       "platform": "macOS-26.6.1-arm64-arm-64bit-Mach-O",
       "workload": "scenario",
       "samples_s": [

@@ -6,10 +6,11 @@ import csv
 
 import pytest
 
-import netlab_sim
-from netlab_sim.model.addressing import IPV4
-from netlab_sim.runtime import Simulation
-from netlab_sim.runtime.timeline import (
+from netlab_sim._core import Environment
+from netlab_sim._model.addressing import AddressFamily
+from netlab_sim._model.interfaces import AdminState
+from netlab_sim._runtime import Simulation
+from netlab_sim._runtime.timeline import (
     CarrierRawEvent,
     ConfigEvent,
     DemandEvent,
@@ -33,7 +34,7 @@ LINK = 'R1:eth1--R2:eth1'
 def flap(t_fail=10, t_restore=None, **sim_kw):
     net, R = build_diamond(min_links=2)
     net.add_demand('d1', 'R1', '10.0.0.4', 100e6)
-    env = netlab_sim.Environment()
+    env = Environment()
     sim = Simulation(env, net, **sim_kw)
     link = net.links[LINK]
     sim.at(t_fail, link.fail)
@@ -84,7 +85,7 @@ class TestEvents:
     def test_earlier_raising_hook_cannot_hide_committed_outage(self, batched):
         from contextlib import nullcontext
 
-        from netlab_sim.model.interfaces import OperState
+        from netlab_sim._model.interfaces import OperState
 
         net, devices = build_diamond()
         link = net.links[LINK]
@@ -95,7 +96,7 @@ class TestEvents:
                 raise error
 
         net.on_delta.append(fail_on_link_change)
-        sim = Simulation(netlab_sim.Environment(), net)
+        sim = Simulation(Environment(), net)
 
         def fail():
             with net.batch() if batched else nullcontext():
@@ -110,7 +111,7 @@ class TestEvents:
             (5, LINK, 'UP', 'FAILED')
         ]
         sim.run()
-        assert devices['R1']['eth1'].oper.oper == OperState.DOWN
+        assert devices['R1'].interface('eth1').oper.oper == OperState.DOWN
         assert 'carrier' in sim.timeline.stage_names(5)
 
     def test_link_failure_events(self):
@@ -147,7 +148,8 @@ class TestEvents:
         placements = [e for e in ev if isinstance(e, PlacementEvent)]
         assert len(placements) == 1
         assert placements[0].version == 2
-        assert placements[0].oversubscribed == 2
+        # Both carrying directions fit their payload capacity exactly.
+        assert placements[0].oversubscribed == 0
         assert placements[0].delivered == pytest.approx(100e6)
 
     def test_fib_events_only_when_forwarding_changes(self):
@@ -162,7 +164,7 @@ class TestEvents:
     def test_carrier_debounce_is_two_events(self):
         net, R = build_diamond(min_links=2)
         R['R1'].interface('eth1').configure(carrier_delay_down=0.5)
-        env = netlab_sim.Environment()
+        env = Environment()
         sim = Simulation(env, net)
         sim.at(10, net.links[LINK].fail)
         sim.run_until(20)
@@ -202,9 +204,9 @@ class TestSeries:
         edge = net.links['R1:eth3--R3:eth1'].edge('R1')
         series = tl.utilization_series(edge)
         assert [t for t, _ in series] == [0, 10, 30]
-        assert series[0][1] == pytest.approx(0.517, abs=1e-3)
-        assert series[1][1] == pytest.approx(1.034, abs=1e-3)
-        assert series[2][1] == pytest.approx(0.517, abs=1e-3)
+        assert series[0][1] == pytest.approx(0.5, abs=1e-3)
+        assert series[1][1] == pytest.approx(1.0, abs=1e-3)
+        assert series[2][1] == pytest.approx(0.5, abs=1e-3)
         assert tl.delivered_series() == [
             (0, pytest.approx(100e6)),
             (10, pytest.approx(100e6)),
@@ -225,7 +227,7 @@ class TestSeries:
         tl = Timeline(keep_reports=True)
         net, R = build_diamond(min_links=2)
         net.add_demand('d1', 'R1', '10.0.0.4', 100e6)
-        env = netlab_sim.Environment()
+        env = Environment()
         sim = Simulation(env, net)
         sim.timeline = tl
         sim.at(10, net.links[LINK].fail)
@@ -338,11 +340,11 @@ class TestPlacementCache:
         net, R = build_diamond(min_links=1)
         R['R1'].interface('eth3').configure(carrier_delay_down=5)
         net.add_demand('d1', 'R1', '10.0.0.3', 100e6)
-        env = netlab_sim.Environment()
+        env = Environment()
         sim = Simulation(env, net)
         before = net.state.placement
         key = next(iter(before.classes))
-        sim.at(10, R['R3'].interface('eth1').admin_down)
+        sim.at(10, lambda: R['R3'].interface('eth1').configure(admin=AdminState.DOWN))
         sim.run_until(11)
         after = net.state.placement
         assert after.classes[key] is not before.classes[key]
@@ -350,13 +352,16 @@ class TestPlacementCache:
         assert dict(after.dropped_by_reason) == {'RX_DOWN': pytest.approx(100e6)}
         assert not after.deps['R1'].same(before.deps['R1'])
 
-    def test_per_demand_edges_only_for_single_source_classes(self):
+    def test_per_demand_edges_include_shared_source_classes(self):
         net, R = build_diamond(min_links=2)
         net.add_demand('d1', 'R1', '10.0.0.4', 100e6)
         net.add_demand('d2', 'R3', '10.0.0.4', 10e6)
         net.converge()
         rep = net.state.placement
-        assert rep.demands['d1'].edges == () and rep.demands['d2'].edges == ()
+        # Each signed claim has its own directed attempts, even on a shared FIB.
+        shared = net.links['R3:eth2--R4:eth2'].edge('R3')
+        assert dict(rep.demands['d1'].edges)[shared] == 50e6
+        assert dict(rep.demands['d2'].edges) == {shared: 10e6}
         net.remove_demand('d2')
         net.converge()
         rep = net.state.placement
@@ -366,18 +371,18 @@ class TestPlacementCache:
 
 
 def test_ipv4_constant_smoke():
-    assert IPV4 == 4
+    assert AddressFamily.IPV4 == 4
 
 
 class TestReviewRegressions:
     """Defects found by the logging review, each pinned here."""
 
     def test_fib_event_when_only_group_weights_change(self):
-        from netlab_sim.model.addressing import to_int
-        from netlab_sim.model.routing import Nexthop
+        from netlab_sim._model.addressing import to_int
+        from netlab_sim._model.routing import Nexthop
 
         net, R = build_diamond(min_links=2)
-        env = netlab_sim.Environment()
+        env = Environment()
         sim = Simulation(env, net)
         h13, _ = to_int('10.1.13.1')
         h12, _ = to_int('10.1.12.1')
@@ -386,8 +391,12 @@ class TestReviewRegressions:
             lambda: R['R1'].add_route(
                 '10.0.0.4/32',
                 [
-                    Nexthop(interface='eth3', address=h13, af=IPV4, weight=3),
-                    Nexthop(interface='Po1', address=h12, af=IPV4, weight=1),
+                    Nexthop(
+                        interface='eth3', address=h13, af=AddressFamily.IPV4, weight=3
+                    ),
+                    Nexthop(
+                        interface='Po1', address=h12, af=AddressFamily.IPV4, weight=1
+                    ),
                 ],
             ),
         )
@@ -411,7 +420,7 @@ class TestReviewRegressions:
 
     def test_distinct_rows_have_distinct_route_events(self):
         net, R = build_diamond(min_links=2)
-        env = netlab_sim.Environment()
+        env = Environment()
         sim = Simulation(env, net)
         sim.at(
             5,
@@ -436,7 +445,7 @@ class TestReviewRegressions:
 
         net, R = build_diamond(min_links=2)
         net.add_device('R9')  # standalone: nothing references it
-        env = netlab_sim.Environment()
+        env = Environment()
         sim = Simulation(env, net)
         sim.at(5, lambda: net.links[LINK].configure(capacity=5e6, delay=0.001))
         sim.at(
@@ -463,7 +472,7 @@ class TestReviewRegressions:
 
     def test_config_events_carry_values(self):
         net, R = build_diamond(min_links=2)
-        env = netlab_sim.Environment()
+        env = Environment()
         sim = Simulation(env, net)
         sim.at(5, lambda: R['R1'].interface('eth3').configure(mtu=1400, metric=7))
         sim.run_until(6)
@@ -475,7 +484,7 @@ class TestReviewRegressions:
 
     def test_demand_events_carry_endpoints(self):
         net, R = build_diamond(min_links=2)
-        env = netlab_sim.Environment()
+        env = Environment()
         sim = Simulation(env, net)
         sim.at(5, lambda: net.add_demand('d9', 'R1', '10.0.0.4', 5e6))
         sim.run_until(6)
@@ -500,7 +509,7 @@ class TestReviewRegressions:
         net, R = build_diamond(min_links=2)
         net.add_demand('d1', 'R1', '10.0.0.4', 100e6)
         net.converge()
-        env = netlab_sim.Environment()
+        env = Environment()
         sim = Simulation(env, net)
         tl = sim.timeline
         assert [r.origin for r in tl.records] == [Origin('init', 'baseline')]
@@ -511,7 +520,7 @@ class TestReviewRegressions:
         net, R = build_diamond(min_links=2)
         net.add_demand('d1', 'R1', '10.0.0.4', 100e6)
         net.add_demand('d2', 'R3', '10.0.0.4', 10e6)
-        env = netlab_sim.Environment()
+        env = Environment()
         sim = Simulation(env, net)
         sim.at(5, lambda: net.remove_demand('d2'))
         sim.at(
@@ -534,7 +543,7 @@ class TestReviewRegressions:
 
     def test_settled_delivery_without_a_round(self):
         net, R = build_diamond(min_links=2)
-        env = netlab_sim.Environment()
+        env = Environment()
         sim = Simulation(env, net)
         seen = []
         sim.bus.subscribe(lambda t, o, d, root: seen.append((t, o)))
@@ -550,7 +559,7 @@ class TestReviewRegressions:
 
     def test_kind_generation_is_the_round(self):
         net, R = build_diamond(min_links=2)
-        env = netlab_sim.Environment()
+        env = Environment()
         sim = Simulation(env, net)
 
         # a settled delivery that writes opens a second round at the same time
@@ -568,7 +577,7 @@ class TestReviewRegressions:
 
 def test_event_and_record_budgets_bound_a_long_run():
     net, R = build_diamond(min_links=2)
-    env = netlab_sim.Environment()
+    env = Environment()
     sim = Simulation(
         env, net, keep_events=200, keep_records=50, keep_roots=1, keep_deltas=0
     )

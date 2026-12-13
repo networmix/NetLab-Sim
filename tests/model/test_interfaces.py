@@ -1,8 +1,8 @@
 import pytest
 
-from netlab_sim.model import interfaces as ifc
-from netlab_sim.model.addressing import IPV4, IPV6
-from netlab_sim.model.interfaces import (
+from netlab_sim._model import interfaces as ifc
+from netlab_sim._model.addressing import AddressFamily
+from netlab_sim._model.interfaces import (
     AdminState,
     BundleInput,
     EthernetConfig,
@@ -23,7 +23,7 @@ from netlab_sim.model.interfaces import (
     derive_loopback,
     l3_usable,
 )
-from netlab_sim.model.links import (
+from netlab_sim._model.links import (
     LINK_FAILED,
     LINK_UP,
     LinkConfig,
@@ -61,7 +61,9 @@ class TestLoopback:
         o3 = derive_loopback(LoopbackConfig(admin=AdminState.DOWN), True, o2, now=6.0)
         assert o3.reason == StateReason.ADMIN
         node = LoopbackNode('lo0', 1, 1, cfg, o1)
-        assert l3_usable(node, IPV4) and not l3_usable(node, IPV6)
+        assert l3_usable(node, AddressFamily.IPV4) and not l3_usable(
+            node, AddressFamily.IPV6
+        )
 
 
 def _eth(name='eth1', link='L', **cfg):
@@ -235,7 +237,7 @@ class TestEthernet:
         n = EthernetNode(
             'eth1', 1, 1, 1, EthernetConfig(ipv4=((0x0A010D00, 31),)), up, 'L'
         )
-        assert l3_usable(n, IPV4) and not l3_usable(n, IPV6)
+        assert l3_usable(n, AddressFamily.IPV4) and not l3_usable(n, AddressFamily.IPV6)
         n6 = EthernetNode(
             'eth1',
             1,
@@ -245,9 +247,11 @@ class TestEthernet:
             up,
             'L',
         )
-        assert l3_usable(n6, IPV6)
+        assert l3_usable(n6, AddressFamily.IPV6)
         unnum = EthernetNode('eth1', 1, 1, 1, EthernetConfig(unnumbered=True), up, 'L')
-        assert l3_usable(unnum, IPV4) and l3_usable(unnum, IPV6)
+        assert l3_usable(unnum, AddressFamily.IPV4) and l3_usable(
+            unnum, AddressFamily.IPV6
+        )
         member = EthernetNode(
             'eth1',
             1,
@@ -257,11 +261,11 @@ class TestEthernet:
             up,
             'L',
         )
-        assert not l3_usable(member, IPV4)
+        assert not l3_usable(member, AddressFamily.IPV4)
         down = EthernetNode(
             'eth1', 1, 1, 1, EthernetConfig(ipv4=((1, 32),)), EthernetOper(), 'L'
         )
-        assert not l3_usable(down, IPV4)
+        assert not l3_usable(down, AddressFamily.IPV4)
 
 
 def _bundle(key, members, min_links=1, enabled=True, admin=AdminState.UP, old=None):
@@ -417,3 +421,47 @@ def test_port_channel_node_kind():
     assert ifc.is_bundled(
         EthernetNode('e', 1, 1, 1, EthernetConfig(aggregate_id='Po1'))
     )
+
+
+@pytest.mark.parametrize('af', [9, 0, 5, 4.0, 6.0, True])
+def test_unknown_family_is_refused_not_read_as_ipv6(af):
+    # An IPv4-only interface has no IPv6 address; family 9 is neither.
+    cfg = EthernetConfig(ipv4=((0x0A000001, 31),))
+    message = f'address family must be 4 or 6, got {af!r}'
+    with pytest.raises(ValueError, match=message):
+        ifc.has_global_address(cfg, af)
+    with pytest.raises(ValueError, match=message):
+        ifc.forwarding_enabled(cfg, af)
+    # An explicit flag is read without the address check, so the family is
+    # checked before either flag is chosen.
+    flagged = EthernetConfig(forwarding_v4=True, forwarding_v6=True)
+    with pytest.raises(ValueError, match=message):
+        ifc.forwarding_enabled(flagged, af)
+    assert ifc.forwarding_enabled(cfg, AddressFamily.IPV4)
+    assert not ifc.forwarding_enabled(cfg, AddressFamily.IPV6)
+
+
+@pytest.mark.parametrize('af', [9, 4.0, 6.0])
+def test_packet_routing_and_hash_boundaries_refuse_an_unknown_family(af):
+    from netlab_sim._model.hashing import LoadBalancer
+    from netlab_sim._model.network import Network
+    from netlab_sim._model.packets import FlowKey, PacketTemplate
+    from netlab_sim._model.routing import RibState
+
+    message = f'address family must be 4 or 6, got {af!r}'
+    with pytest.raises(ValueError, match=f'^packet template: {message}'):
+        PacketTemplate(af, 1, 2)
+    with pytest.raises(ValueError, match=message):
+        RibState.empty(af)
+    device = Network().add_device('X')
+    for read in (
+        lambda: device.rib(af),
+        lambda: device.fib(af),
+        lambda: device.rib_client(af=af),
+    ):
+        with pytest.raises(ValueError, match=message):
+            read()
+    with pytest.raises(ValueError, match=f'^hash key: {message}'):
+        LoadBalancer().hash(FlowKey(af, 1, 2, 6, 0, 1, 0))
+    assert RibState.empty(4).af is AddressFamily.IPV4
+    assert LoadBalancer().hash(FlowKey(6, 1, 2, 6, 0, 1, 0)) >= 0

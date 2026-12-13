@@ -5,17 +5,17 @@ from dataclasses import fields, is_dataclass, replace
 
 import pytest
 
-from netlab_sim import Environment
-from netlab_sim.model import nht
-from netlab_sim.model import srv6 as sr
-from netlab_sim.model.addressing import MacAddress
-from netlab_sim.model.contracts import STATIC, NhtKey
-from netlab_sim.model.derive import DeviceContext
-from netlab_sim.model.entities import Device
-from netlab_sim.model.network import Network
-from netlab_sim.model.routing import Nexthop, ResolutionPolicy
-from netlab_sim.model.state import DeviceState, NetworkState, validate_immutable
-from netlab_sim.runtime import Simulation
+from netlab_sim._core import Environment
+from netlab_sim._model import nht
+from netlab_sim._model import srv6 as sr
+from netlab_sim._model.addressing import MacAddress
+from netlab_sim._model.contracts import STATIC, NhtKey
+from netlab_sim._model.derive import DeviceContext
+from netlab_sim._model.entities import Device
+from netlab_sim._model.network import Network
+from netlab_sim._model.routing import Nexthop, ResolutionPolicy
+from netlab_sim._model.state import DeviceState, NetworkState, validate_immutable
+from netlab_sim._runtime import Simulation
 from tests.model.test_network import A, build_diamond
 from tests.model.test_policies import diamond, policy
 
@@ -67,7 +67,7 @@ def test_detached_query_and_installed_match_device_context(af, address):
     net, routers = build_diamond()
     dev = routers['R1']
     if af == 6:
-        dev['Po1'].configure(forwarding_v6=True)
+        dev.interface('Po1').configure(forwarding_v6=True)
         dev.add_route(address + '/128', [('Po1', '10.1.12.1')])
     net.converge()
     local = nht.local_context(dev.node)
@@ -89,7 +89,7 @@ def test_detached_installed_retains_programmed_epoch_during_delay():
     net, routers = build_diamond()
     dev = routers['R1']
     sim = Simulation(Environment(), net)
-    dev.configure(fib_delay=2)
+    dev.configure(fib_update_time=2)
     sim.run_until(3)
     key = NhtKey(STATIC, 4, A('192.0.2.1'))
     dev.add_route('192.0.2.1/32', [('Po1', '10.1.12.1')])
@@ -150,7 +150,7 @@ def test_omitted_registration_generation_is_bound_until_explicit_replacement():
     net, dev, request = scoped_pair()
     client = dev.nht_client()
     bound = client.register(request)
-    assert bound == replace(request, interface_generation=dev['e'].generation)
+    assert bound == replace(request, interface_generation=dev.interface('e').generation)
     assert tuple(dev.node.nht.registrations) == (bound,)
     assert client.result(bound).eligible
     assert client.result(request) is None  # Only the canonical key is stored.
@@ -167,7 +167,7 @@ def test_omitted_registration_generation_is_bound_until_explicit_replacement():
     client.unregister(bound)
     assert client.result(bound) is None
     replacement = client.register(request)
-    assert replacement.interface_generation == dev['e'].generation
+    assert replacement.interface_generation == dev.interface('e').generation
     assert replacement != bound and client.result(replacement).eligible
 
 
@@ -175,7 +175,7 @@ def test_pure_register_binds_generation_and_unregister_uses_the_bound_key():
     net, dev, request = scoped_pair()
     root = nht.register(net.state, dev.name, request)
     (bound,) = root.devices[dev.name].nht.registrations
-    assert bound.interface_generation == dev['e'].generation
+    assert bound.interface_generation == dev.interface('e').generation
     assert nht.register(root, dev.name, request) is root
     without = replace(
         root.devices[dev.name], interfaces=dev.node.interfaces.remove('e')

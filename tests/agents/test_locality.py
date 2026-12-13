@@ -5,12 +5,12 @@ from pathlib import Path
 
 import pytest
 
-from netlab_sim import Environment
-from netlab_sim.agents import ReferenceAgent
-from netlab_sim.model import contracts as c
-from netlab_sim.model.network import Network
-from netlab_sim.runtime import Simulation
-from netlab_sim.runtime.agents import AgentBatchError
+from netlab_sim._agents import ReferenceAgent
+from netlab_sim._core import Environment
+from netlab_sim._model import contracts as c
+from netlab_sim._model.network import Network
+from netlab_sim._runtime import Simulation
+from netlab_sim._runtime.agents import AgentBatchError
 from tests.agents.fixtures import assert_equivalent, topology, twins
 
 
@@ -40,14 +40,14 @@ def guard(monkeypatch, sim):
 
 
 def test_no_oracle_imports_or_network_state_reads():
-    import netlab_sim.agents
+    import netlab_sim._agents
 
-    for path in Path(netlab_sim.agents.__file__).parent.glob('*.py'):
+    for path in Path(netlab_sim._agents.__file__).parent.glob('*.py'):
         tree = ast.parse(path.read_text())
         forbidden = (
-            'netlab_sim.model.igp',
-            'netlab_sim.model.network',
-            'netlab_sim.model.entities',
+            'netlab_sim._model.igp',
+            'netlab_sim._model.network',
+            'netlab_sim._model.entities',
         )
         for node in ast.walk(tree):
             if isinstance(node, ast.Import):
@@ -74,7 +74,7 @@ def test_reference_callbacks_are_local_on_discovery_failure_restart(monkeypatch)
     next(iter(oracle.links.values())).fail()
     oracle.converge()
     sim.run_until(4)
-    sim.reset_agent('r0', 'ref')
+    sim.agents.reset_agent('r0', 'ref')
     sim.run_until(6)
     assert sim.agents.active is None
     assert_equivalent(sim, oracle)
@@ -84,7 +84,7 @@ def test_reference_callbacks_are_local_on_discovery_failure_restart(monkeypatch)
 def test_cheating_plugin_fails_even_when_its_routes_match_oracle(monkeypatch, access):
     from dataclasses import replace
 
-    from netlab_sim.model.igp import shortest_path_routes
+    from netlab_sim._model.igp import shortest_path_routes
     from tests.agents.fixtures import normalized_rows
 
     net = topology(agent=False)
@@ -110,7 +110,7 @@ def test_cheating_plugin_fails_even_when_its_routes_match_oracle(monkeypatch, ac
     assert normalized_rows(net, 'r0', c.ClientId('ref')) == {
         row for row in normalized_rows(oracle, 'r0', c.IGP) if row[0] == 4
     }
-    sim.reset_agent('r0', 'ref')
+    sim.agents.reset_agent('r0', 'ref')
     guard(monkeypatch, sim)
     with pytest.raises(AgentBatchError, match='nonlocal model access'):
         sim.settle()

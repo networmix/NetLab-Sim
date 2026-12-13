@@ -5,9 +5,9 @@ from random import Random
 
 import pytest
 
-from netlab_sim.model import packets as pk
-from netlab_sim.model import srv6_compress as c
-from netlab_sim.model.srv6 import (
+from netlab_sim._model import packets as pk
+from netlab_sim._model import srv6_compress as c
+from netlab_sim._model.srv6 import (
     F3216_COMPOSITE,
     F3216_GIB,
     F3216_LIB,
@@ -53,7 +53,7 @@ def test_strict_bare_uas_and_terminal_one_container_no_srh():
     assert c.compress(original) == (expected,)
     outer = encapsulate(c.compress(original))
     assert outer.dst == expected and outer.srh is None and outer.next_header == 4
-    assert pk.frame_bytes(outer) == 1074
+    assert pk.frame_size(outer) == 1074
     # Before R1's own uA shift, Arg = A2 << 64 | D4 << 48 (80 bits).
     shifted, arg = c.shift_csid(outer.dst, F3216_LIB)
     assert arg == 0xE002E104000000000000
@@ -82,7 +82,7 @@ def test_seven_csid_loose_path_and_reduced_srh_boundary():
     assert packet.dst == expected[0]
     assert packet.srh.entries == (expected[1],)
     assert (packet.srh.segments_left, packet.srh.last_entry) == (1, 0)
-    assert pk.frame_bytes(packet) == 1098
+    assert pk.frame_size(packet) == 1098
     da = packet.dst
     # The sixth active C-SID is reached after five successful pre-steps.
     for _, structure, _ in original[:5]:

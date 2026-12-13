@@ -8,16 +8,16 @@ from dataclasses import dataclass, field, replace
 
 import pytest
 
-from netlab_sim import Environment
-from netlab_sim.model import contracts as c
-from netlab_sim.model import nht
-from netlab_sim.model.addressing import MacAddress
-from netlab_sim.model.network import published_failure
-from netlab_sim.model.routing import Nexthop, ResolutionPolicy, Route
-from netlab_sim.model.state import PMap, validate_immutable
-from netlab_sim.runtime.agents import AgentBatchError, AgentRuntime
-from netlab_sim.runtime.simulation import Simulation
-from netlab_sim.runtime.transport import TransportRuntime
+from netlab_sim._core import Environment
+from netlab_sim._model import contracts as c
+from netlab_sim._model import nht
+from netlab_sim._model.addressing import MacAddress
+from netlab_sim._model.network import published_failure
+from netlab_sim._model.routing import Nexthop, ResolutionPolicy, Route
+from netlab_sim._model.state import PMap, validate_immutable
+from netlab_sim._runtime.agents import AgentBatchError, AgentRuntime
+from netlab_sim._runtime.simulation import Simulation
+from netlab_sim._runtime.transport import TransportRuntime
 from tests.model.test_network import A, build_diamond
 from tests.runtime.inbox import deliver_now
 
@@ -167,7 +167,7 @@ def diamond(left=None, right=None):
         for link in net.links.values():
             link.configure(delay=1 / 8)
         for device in ('R1', 'R2'):
-            routers[device]['Po1'].configure(forwarding_v6=True)
+            routers[device].interface('Po1').configure(forwarding_v6=True)
         net.add_agent('R1', left or Probe('left'))
         net.add_agent('R2', right or Probe('right'))
     sim = Simulation(Environment(), net, event_budget=1000)
@@ -266,7 +266,7 @@ def test_discovered_session_sequence_directional_counters_and_drain_close():
             )
         )
         view = sample.connections[conn.id]
-        assert (view.queued_messages, view.queued_bytes) == (own_count, own_bytes)
+        assert (view.queued_messages, view.queued_size) == (own_count, own_bytes)
     sim.run_until(1)
     final = tuple(entry for entry in entries(sim, 'R2', c.Delivery) if entry.connection)
     assert [(entry.payload, entry.seq) for entry in final] == [
@@ -289,7 +289,7 @@ def test_discovered_session_sequence_directional_counters_and_drain_close():
     )
     assert (
         sim.transport.budget()['queued_messages']
-        == sim.transport.budget()['queued_bytes']
+        == sim.transport.budget()['queued_size']
         == 0
     )
     validate_immutable(sim.state)
@@ -395,7 +395,7 @@ def test_observer_failure_does_not_replay_real_published_outboxes():
     assert len(sim.state.transport.listeners) == 2
     assert sim.transport.budget()['inflight_datagrams'] == 2
     sim.network.on_delta.remove(observer)
-    sim.retry()
+    sim.pipeline.retry()
     sim.settle()
     assert node(sim, 'R1').runs == node(sim, 'R2').runs == 1
     assert sim.transport.budget()['inflight_datagrams'] == 2
@@ -422,7 +422,7 @@ def test_agent_lifecycle_mid_session_cleans_old_incarnation(device, operation):
     previous = node(sim, device)
     peer = 'R2' if device == 'R1' else 'R1'
     if operation == 'reset':
-        sim.reset_agent(device, 'integration')
+        sim.agents.reset_agent(device, 'integration')
         assert node(sim, device).generation != previous.generation
         assert (
             node(sim, device).receipt
@@ -478,7 +478,7 @@ def test_reset_on_init_can_rebind_its_listener():
     )
     sim.run_until(3 / 8)
     old_generation = node(sim, 'R2').generation
-    sim.reset_agent('R2', 'integration')
+    sim.agents.reset_agent('R2', 'integration')
     sim.run_until(1)
     new_generation = node(sim, 'R2').generation
     assert new_generation != old_generation

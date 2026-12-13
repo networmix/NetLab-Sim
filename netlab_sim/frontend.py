@@ -1,0 +1,488 @@
+"""Answer model time questions with the native simulator."""
+
+from __future__ import annotations
+
+from collections.abc import Sequence
+from dataclasses import dataclass
+from fractions import Fraction
+from hashlib import sha256
+from math import isfinite
+from typing import Literal, cast
+
+import netlab_model as nm  # pyright: ignore[reportMissingImports]
+
+from netlab_sim._adapter import (
+    Event,
+    Gate,
+    GateCallbackError,
+    GateRequest,
+    GateStopped,
+    ModelNetwork,
+    capture_record,
+    require_gate,
+)
+from netlab_sim._core import Environment, SimTime
+from netlab_sim._model import derive
+from netlab_sim._model import forwarding as fw
+from netlab_sim._model.flows import (
+    AmbiguousLoopShares,
+    ControlledAdmissionBinds,
+    SharingDidNotSettle,
+)
+from netlab_sim._runtime import Simulation
+from netlab_sim._runtime.simulation import BudgetExceeded
+from netlab_sim._runtime.timeline import FibEvent
+
+__all__ = ['GateRequest', 'Outputs', 'run']
+
+
+@dataclass(frozen=True, slots=True)
+class Outputs:
+    """Optional delivery rows and post-event table captures, in model time units."""
+
+    delivery: bool = False
+    tables_at: tuple[nm.Number, ...] = ()
+
+    def __post_init__(self) -> None:
+        if type(self.delivery) is not bool:
+            raise ValueError(
+                f'outputs.delivery: expected True or False, got {self.delivery!r}'
+            )
+        tables = self.tables_at
+        if not isinstance(tables, Sequence) or isinstance(
+            tables, (str, bytes, bytearray)
+        ):
+            raise ValueError(
+                f'outputs.tables_at: expected a sequence of offsets, got {tables!r}'
+            )
+        for i, instant in enumerate(tables):
+            if type(instant) not in (int, float, Fraction) or (
+                type(instant) is float and not isfinite(instant)
+            ):
+                raise ValueError(
+                    f'outputs.tables_at[{i}]: expected a finite number, got {instant!r}'
+                )
+        object.__setattr__(self, 'tables_at', tuple(tables))
+
+
+_Status = Literal[
+    'converged',
+    'deadline_exceeded',
+    'incomplete_baseline',
+    'budget_exceeded',
+    'gate_refused',
+]
+_Direction = tuple[str, str, str]
+
+
+def run(
+    request: nm.Request,
+    *,
+    outputs: Outputs | None = None,
+    gate: Gate | None = None,
+    event_budget: int | None = None,
+    baseline_iterations: int = derive.DEFAULT_CONVERGENCE_ITERATIONS,
+) -> nm.Result[nm.TimeStudy]:
+    """Run a bound time question and return the module's attachable result."""
+    if request.solver != 'netlab-sim' or request.time is None:
+        raise ValueError('run expects a NetLab-Sim time request')
+    if outputs is None:
+        outputs = Outputs()
+    elif not isinstance(outputs, Outputs):
+        raise ValueError(f'outputs: expected Outputs, got {outputs!r}')
+    if type(baseline_iterations) is not int or baseline_iterations < 1:
+        raise ValueError('baseline_iterations must be a positive integer')
+    require_gate(request, gate)
+    adapter = ModelNetwork(request)
+    time = request.time
+    digest = nm.view_digest(request.model)
+    document = 'sha256:' + sha256(nm.write_model(request.model).encode()).hexdigest()
+    horizon = adapter.seconds(time.horizon)
+    captures: dict[Fraction, Fraction] = {}
+    for i, instant in enumerate(outputs.tables_at):
+        at = adapter.seconds(instant)
+        if not 0 <= instant < time.horizon or at in captures:
+            raise ValueError(
+                f'outputs.tables_at[{i}]: expected a distinct offset in [0, horizon)'
+            )
+        captures[at] = adapter.offset(at)
+    try:
+        studies: list[nm.TimeStudy] = []
+        terminal_loads = []
+        for study_index, study in enumerate(request.studies):
+            records: dict[str, nm.RecordValue] = {}
+            runs = []
+            loads = []
+            for run_index, timed in enumerate(study.time_runs):
+                context: dict[str, nm.RecordValue] = {
+                    'model': {'digest': digest, 'document_digest': document},
+                    'question': request.question,
+                    'case': timed.case,
+                }
+                if study.name is not None:
+                    context['study'] = study.name
+                if timed.occurrence is not None:
+                    context['occurrence'] = timed.occurrence
+                if time.task_alone:
+                    context['task'] = cast(
+                        nm.RecordValue, request.states[study.state].tasks[0]
+                    )
+                if timed.control:
+                    context['control'] = True
+                row, carried = _run_one(
+                    adapter,
+                    timed,
+                    context,
+                    digest,
+                    f'study-{study_index}-run-{run_index}',
+                    records,
+                    horizon,
+                    captures,
+                    outputs,
+                    study.state,
+                    gate,
+                    event_budget,
+                    baseline_iterations,
+                )
+                runs.append(row)
+                loads.append(carried)
+            studies.append(nm.TimeStudy(tuple(runs), records=records))
+            terminal_loads.append(tuple(loads))
+    except GateCallbackError as error:
+        callback_error = error.original
+    except ControlledAdmissionBinds as error:
+        adapter.binding_refusal(error)
+    except AmbiguousLoopShares as error:
+        adapter.loop_refusal(error)
+    except SharingDidNotSettle as error:
+        adapter.sharing_refusal(error)
+    else:
+        return nm.Result(
+            request.token, adapter.q, tuple(studies), native=tuple(terminal_loads)
+        )
+    raise callback_error
+
+
+def _number(value: nm.Number) -> nm.RecordValue:
+    # Integers are already exact. Do not pass fractional reductions through
+    # binary64 at the result boundary.
+    if not isinstance(value, Fraction):
+        return value
+    return value.numerator if value.denominator == 1 else cast(nm.RecordValue, value)
+
+
+def _period(start: nm.Number, end: nm.Number) -> tuple[nm.RecordValue, ...]:
+    return _number(start), _number(end)
+
+
+def _event_rows(events: tuple[Event, ...]) -> tuple[dict[str, nm.RecordValue], ...]:
+    rows: list[dict[str, nm.RecordValue]] = []
+    for event in events:
+        row: dict[str, nm.RecordValue] = {
+            'instant': _number(event.instant),
+            'position': event.position,
+            'element': cast(nm.RecordValue, event.element),
+            'kind': event.kind,
+            'cause': event.cause,
+        }
+        if event.batch is not None:
+            row['batch'] = event.batch
+        elif event.change is not None:
+            row['change'] = cast(nm.RecordValue, event.change)
+        if event.reason is not None:
+            row['reason'] = event.reason
+        rows.append(row)
+    return tuple(rows)
+
+
+_DOWN = {fw.LINK_DOWN, fw.RX_DOWN, fw.EGRESS_DOWN, fw.IFACE_DOWN}
+_REASON = {
+    **dict.fromkeys(_DOWN, 'down'),
+    fw.ELEMENT_DROP: 'drop',
+    fw.CONGESTION: 'capacity',
+    fw.HARD_DRAIN: 'hard_drain',
+    fw.LOOP: 'loop',
+    fw.NO_ROUTE: 'no_route',
+}
+
+
+def _run_one(
+    model: ModelNetwork,
+    timed: nm.TimedRun,
+    context: dict[str, nm.RecordValue],
+    digest: str,
+    name: str,
+    records: dict[str, nm.RecordValue],
+    horizon: Fraction,
+    captures: dict[Fraction, Fraction],
+    outputs: Outputs,
+    state: int,
+    gate: Gate | None,
+    event_budget: int | None,
+    baseline_iterations: int,
+) -> tuple[nm.TimeRunResult, tuple[tuple[_Direction, nm.RecordValue], ...]]:
+    """Return one run's time tables and the last covered interval's loads."""
+    stop_reason: nm.RecordValue | None = None
+    taken: dict[Fraction, tuple[dict[str, object] | None, str | None]] = {}
+
+    def result(
+        status: _Status,
+        covered: Fraction,
+        *,
+        loss: tuple[dict[str, nm.RecordValue], ...] = (),
+        downtime: tuple[dict[str, nm.RecordValue], ...] = (),
+        peak: dict[str, nm.RecordValue] | None = None,
+        convergence: dict[str, nm.RecordValue] | None = None,
+        events: tuple[Event, ...] = (),
+        delivery: tuple[dict[str, nm.RecordValue], ...] = (),
+    ) -> nm.TimeRunResult:
+        coverage: dict[str, nm.RecordValue] = {
+            'status': status,
+            'horizon': _number(model.offset(horizon)),
+            'covered': _period(0, covered),
+            'rate_unit': model.request.network.units.rate,
+            'time_unit': model.time.unit,
+            'precision': model.request.network.units.precision,
+            'quiet_time': model.time.quiet_time,
+        }
+        if stop_reason is not None:
+            coverage['reason'] = stop_reason
+        tables = None
+        if captures:
+            coverage['requested_tables'] = tuple(map(_number, captures.values()))
+            missing = status if stop_reason is None else stop_reason
+            tables = []
+            for i, (at, instant) in enumerate(captures.items()):
+                record, reason = taken.get(at, (None, missing))
+                if record is None:
+                    tables.append({'instant': _number(instant), 'reason': reason})
+                else:
+                    key = f'{name}-table-{i}'
+                    records[key] = cast(nm.RecordValue, record)
+                    tables.append({'instant': _number(instant), 'table': key})
+        return nm.TimeRunResult(
+            context=context,
+            run=coverage,
+            loss=loss,
+            downtime=downtime,
+            peak=peak,
+            convergence={} if convergence is None else convergence,
+            events=_event_rows(events),
+            delivery=delivery if outputs.delivery else None,
+            tables_at=None if tables is None else tuple(tables),
+        )
+
+    try:
+        sim = Simulation(
+            Environment(),
+            model.network.fork(),
+            settle_delay=0,
+            event_budget=event_budget,
+            baseline_iterations=baseline_iterations,
+            keep_roots=1,
+            keep_records=0,
+            keep_events=0,
+            keep_arrays=False,
+        )
+    except derive.ConvergenceLimit as error:
+        stop_reason = str(error)
+        return result('incomplete_baseline', Fraction(0)), ()
+    model.require_routing_timers(sim)
+    scheduler = model.schedule(sim, timed, state, gate)
+    leaves = tuple((flow.demand, flow.expansion) for flow in model.flows)
+    loss = [Fraction(0) for _ in leaves]
+    downtime = dict.fromkeys(model.demands, Fraction(0))
+    deliveries: list[dict[str, nm.RecordValue]] = []
+    peak: tuple[Fraction, Fraction, list[_Direction]] | None = None
+    last_fib: SimTime | None = None
+    stable: SimTime = 0
+    q = model.q
+
+    def track_fib(record, events):
+        nonlocal last_fib
+        if any(isinstance(event, FibEvent) for event in events):
+            last_fib = record.time
+
+    sim.timeline.on_record.append(track_fib)
+
+    def amounts(report):
+        return tuple(report.demands[flow.id] for flow in model.flows)
+
+    def measure(start: SimTime, end: SimTime) -> None:
+        nonlocal peak
+        if end <= start:
+            return
+        assert report is not None
+        a = model.offset(start)
+        b = model.offset(end)
+        dt = b - a
+        offered: dict[str, int] = {}
+        delivered: dict[str, int] = {}
+        for i, ((demand, expansion), value) in enumerate(
+            zip(leaves, amounts(report), strict=True)
+        ):
+            ask, got = int(value.offered), int(value.delivered)
+            loss[i] += q * (ask - got) * dt
+            offered[demand] = offered.get(demand, 0) + ask
+            delivered[demand] = delivered.get(demand, 0) + got
+            if outputs.delivery:
+                reasons: dict[str, int] = {}
+                for reason, _, dropped in value.drops:
+                    key = _REASON.get(reason) or reason.lower()
+                    reasons[key] = reasons.get(key, 0) + int(dropped)
+                deliveries.append(
+                    {
+                        'interval': _period(a, b),
+                        'leaf': {'demand': demand, 'expansion': expansion},
+                        'offered': _number(ask * q),
+                        'delivered': _number(got * q),
+                        'excused': _number(int(value.excused) * q),
+                        'loss': {
+                            key: _number(amount * q)
+                            for key, amount in sorted(reasons.items())
+                        },
+                    }
+                )
+        for demand, ask in offered.items():
+            if delivered[demand] < ask:
+                downtime[demand] += dt
+        best: Fraction | None = None
+        tied: list[_Direction] = []
+        for edge, direction in model.directions(interval_state):
+            if report.capacity[edge] <= 0:
+                continue
+            utilization = Fraction(
+                int(report.carried[edge]), int(report.capacity[edge])
+            )
+            if best is None or utilization > best:
+                best, tied = utilization, []
+            if best == utilization:
+                tied.append(direction)
+        if best is not None and (peak is None or best > peak[0]):
+            peak = best, a, tied
+
+    def capture(at: Fraction) -> None:
+        taken[at] = capture_record(model, sim, scheduler.case, at, digest)
+
+    start: SimTime = 0
+    interval_state = sim.state
+    report = interval_state.placement
+    remaining = iter(sorted(captures))
+    next_capture = next(remaining, None)
+    end = horizon
+    stopped: _Status | None = None
+    while (
+        instant := min(
+            sim.env.peek(), horizon if next_capture is None else next_capture
+        )
+    ) < horizon:
+        changed = False
+        previous = interval_state
+        covered_fib = last_fib
+        try:
+            while sim.env.peek() == instant:
+                sim._step()
+                changed = True
+        except BudgetExceeded:
+            stopped = 'budget_exceeded'
+        except GateStopped as error:
+            stopped, stop_reason = 'gate_refused', error.reason
+        if stopped is not None:
+            end = Fraction(instant)
+            last_fib = covered_fib
+            break
+        if changed:
+            current_report = sim.state.placement
+            assert report is not None and current_report is not None
+            model.check_repair(sim.state, current_report)
+            if current_report is not report or scheduler.changed_at == instant:
+                measure(start, instant)
+                start, report, interval_state = instant, current_report, sim.state
+            if last_fib == instant or (
+                previous.placement is not current_report
+                and (
+                    previous.placement is None
+                    or amounts(previous.placement) != amounts(current_report)
+                )
+            ):
+                stable = instant
+        if next_capture is not None and next_capture == instant:
+            capture(next_capture)
+            next_capture = next(remaining, None)
+    measure(start, end)
+    covered = model.offset(end)
+    pending = any(
+        sim.pipeline.by_offset[kind].pending
+        for kind in (derive.CARRIER, derive.LAG, derive.IGP, derive.FIB)
+    )
+    convergence: dict[str, nm.RecordValue] = {}
+    # The quiet interval starts at the later of the last recorded event and the
+    # last forwarding change within coverage, or at zero. An event that leaves
+    # forwarding unchanged, such as a backup link coming back, still restarts
+    # it; the reports at the end of coverage are no events. It settles the run
+    # once it has positive length and lasts the question's quiet time.
+    quiet_start = max(
+        (event.instant for event in scheduler.events if event.instant < covered),
+        default=Fraction(0),
+    )
+    quiet_start = max(quiet_start, model.offset(stable))
+    if (
+        stopped is None
+        and not pending
+        and quiet_start < covered
+        and covered - quiet_start >= model.time.quiet_time
+    ):
+        convergence['start'] = _number(quiet_start)
+    if last_fib is not None:
+        convergence['last_fib_update'] = _number(model.offset(last_fib))
+    status = stopped or ('converged' if 'start' in convergence else 'deadline_exceeded')
+    peak_row = None
+    if peak is not None:
+        utilization, at, directions = peak
+        peak_row = {
+            'utilization': _number(utilization),
+            'start': _number(at),
+            'directions': tuple(
+                {
+                    'link': link,
+                    'from': sender,
+                    **({'to': receiver} if model.multiple[link] else {}),
+                }
+                for link, sender, receiver in sorted(
+                    directions, key=lambda names: tuple(map(nm.address_order, names))
+                )
+            ),
+        }
+    period = _period(0, covered)
+    loads = (
+        tuple(
+            (direction, _number(int(report.carried[edge]) * q))
+            for edge, direction in model.directions(interval_state, all_wires=True)
+        )
+        if covered
+        else ()
+    )
+    return result(
+        status,
+        covered,
+        loss=tuple(
+            {
+                'period': period,
+                'leaf': {'demand': demand, 'expansion': expansion},
+                'volume': _number(volume),
+            }
+            for (demand, expansion), volume in zip(leaves, loss, strict=True)
+        )
+        if covered
+        else (),
+        downtime=tuple(
+            {'period': period, 'demand': demand, 'duration': _number(duration)}
+            for demand, duration in downtime.items()
+        )
+        if covered
+        else (),
+        peak=peak_row,
+        convergence=convergence,
+        events=scheduler.visible_events(covered, complete=stopped is None),
+        delivery=tuple(deliveries),
+    ), loads

@@ -16,9 +16,9 @@ import sys
 from dataclasses import replace
 from time import perf_counter
 
-from netlab_sim.model import routing
-from netlab_sim.model.addressing import IPV4
-from netlab_sim.model.network import Network
+from netlab_sim._model import routing
+from netlab_sim._model.addressing import AddressFamily
+from netlab_sim._model.network import Network
 
 
 def main() -> None:
@@ -53,7 +53,7 @@ def main() -> None:
     digests = []
     for _ in range(args.repeat):
         net = baseline.fork()
-        a, b = net['A'].rib_client(), net['B'].rib_client()
+        a, b = net.device('A').rib_client(), net.device('B').rib_client()
         counts[:] = [0, 0, 0]
         gc.collect()
         start = perf_counter()
@@ -71,7 +71,7 @@ def main() -> None:
                 name,
                 tuple(
                     (r.key, r.metric)
-                    for shard in dev.ribs[IPV4].shards.values()
+                    for shard in dev.ribs[AddressFamily.IPV4].shards.values()
                     for r in shard.values()
                 ),
             )

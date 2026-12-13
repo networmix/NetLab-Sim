@@ -1,4 +1,4 @@
-"""Hand-computed Gate B forwarding vectors; networks use the public API."""
+"""Hand-computed SRv6 forwarding vectors; networks use the public API."""
 
 from dataclasses import replace
 from ipaddress import IPv6Address
@@ -6,12 +6,12 @@ from random import Random
 
 import pytest
 
-from netlab_sim import Environment
-from netlab_sim.model import forwarding as fw
-from netlab_sim.model.addressing import to_int
-from netlab_sim.model.hashing import flow_label_for
-from netlab_sim.model.network import Network
-from netlab_sim.model.packets import (
+from netlab_sim._core import Environment
+from netlab_sim._model import forwarding as fw
+from netlab_sim._model.addressing import to_int
+from netlab_sim._model.hashing import flow_label_for
+from netlab_sim._model.network import Network
+from netlab_sim._model.packets import (
     AFTER_ENCAP,
     ETHERTYPE_IPV4,
     ETHERTYPE_IPV6,
@@ -28,10 +28,10 @@ from netlab_sim.model.packets import (
     L4Header,
     PacketTemplate,
     encapsulate,
-    ip_bytes,
+    ip_size,
 )
-from netlab_sim.model.routing import SRV6_LOCAL_NH, Nexthop
-from netlab_sim.model.srv6 import (
+from netlab_sim._model.routing import SRV6_LOCAL_NH, Nexthop
+from netlab_sim._model.srv6 import (
     END,
     END_B6_ENCAPS,
     END_DT4,
@@ -56,7 +56,7 @@ from netlab_sim.model.srv6 import (
     LocalSid,
     Srv6Encap,
 )
-from netlab_sim.runtime import Simulation
+from netlab_sim._runtime import Simulation
 
 
 def address(text):
@@ -313,8 +313,8 @@ def test_hop_limit_expiry_inside_container_and_classic_end():
 def test_mtu_measures_entire_transmitted_stack(compressed, size):
     net, routers, _ = path_network(compressed=compressed, mtu=size)
     t = net.trace('R1', inner_packet(payload_size=1400))
-    assert t.outcome == fw.DELIVER and ip_bytes(t.hops[0].packet) == size
-    routers['R1']['toR2'].configure(mtu=size - 1)
+    assert t.outcome == fw.DELIVER and ip_size(t.hops[0].packet) == size
+    routers['R1'].interface('toR2').configure(mtu=size - 1)
     assert net.trace('R1', inner_packet(payload_size=1400)).reason == fw.MTU_EXCEEDED
 
 
@@ -447,7 +447,7 @@ def interpreted_trace(net, inner, encap):
         behavior=encap.behavior,
         source=encap.source or address('2001:db8::1'),
         hop_limit=64,
-        flow_label=flow_label_for(FlowKey.from_packet(inner), 0),
+        flow_label=flow_label_for(FlowKey.from_packet(inner)),
         transit=False,
     )
     res = fw.forward_ip(net.view('R1'), outer, None, AFTER_ENCAP)
@@ -508,7 +508,7 @@ def test_timed_send_and_trace_share_interpreter(compressed):
 
 
 def test_invalid_csid_structure_becomes_modeled_drop():
-    from netlab_sim.model.srv6 import SidStructure
+    from netlab_sim._model.srv6 import SidStructure
 
     net, routers, _ = path_network(compressed=True)
     install_sid(
@@ -537,7 +537,7 @@ def test_invalid_csid_structure_becomes_modeled_drop():
     ],
 )
 def test_next_csid_uses_matched_sid_width(structure, da, shifted):
-    from netlab_sim.model import srv6
+    from netlab_sim._model import srv6
 
     net, routers, _ = path_network(compressed=True)
     layout = getattr(srv6, structure)
@@ -587,7 +587,7 @@ def test_headend_source_hop_limit_flow_label_and_dscp():
     inner = inner_packet(dscp=46)
     p = net.trace('R1', inner).hops[0].packet
     assert (p.src, p.hop_limit, p.dscp) == (address('2001:db8::abcd'), 99, 46)
-    assert p.flow_label == flow_label_for(FlowKey.from_packet(inner), 0)
+    assert p.flow_label == flow_label_for(FlowKey.from_packet(inner))
     encap = replace(encap, source=address('2001:db8::1234'))
     res = fw.forward_ip(net.view('R1'), inner, None, ORIGINATED, encap=encap)
     assert res.packet.src == encap.source
@@ -595,18 +595,18 @@ def test_headend_source_hop_limit_flow_label_and_dscp():
 
 def test_no_ipv6_loopback_and_no_explicit_source():
     net, routers, _ = path_network()
-    routers['R1']['lo'].configure(ipv6=())
+    routers['R1'].interface('lo').configure(ipv6=())
     assert net.trace('R1', inner_packet()).reason == fw.NO_SOURCE
 
 
 def test_cross_connect_checks_l3_and_neighbor():
     net, routers, _ = path_network(compressed=True)
-    routers['R2']['toR4'].configure(forwarding_v6=False)
+    routers['R2'].interface('toR4').configure(forwarding_v6=False)
     assert (
         net.trace('R2', outer_packet(da='5f00:0:e002:e004::', srh=False)).reason
         == fw.EGRESS_DOWN
     )
-    routers['R2']['toR4'].configure(forwarding_v6=True)
+    routers['R2'].interface('toR4').configure(forwarding_v6=True)
     install_sid(
         routers['R2'],
         LocalSid(
@@ -627,7 +627,7 @@ def test_cross_connect_checks_l3_and_neighbor():
 
 
 def test_headend_local_cross_connect_over_bundle_hashes_shifted_outer():
-    from netlab_sim.model.hashing import BalancerKind
+    from netlab_sim._model.hashing import BalancerKind
 
     net, routers, _ = path_network(compressed=True)
     net.add_lag(
@@ -718,7 +718,7 @@ def test_sr_member_unavailable_precedes_mtu_without_changing_plain_ip(monkeypatc
 
 def srdb_path_network(*, compressed):
     """Use G1's public SR-DB API to produce the same acceptance path."""
-    from netlab_sim.model.contracts import STATIC
+    from netlab_sim._model.contracts import STATIC
 
     net, routers, encap = path_network(compressed=compressed)
     for name, router in routers.items():
@@ -754,7 +754,7 @@ def srdb_path_network(*, compressed):
 @pytest.mark.parametrize('compressed', [False, True])
 @pytest.mark.parametrize('af', [4, 6])
 def test_public_srdb_rows_drive_trace_and_timed_send(compressed, af):
-    from netlab_sim.model.contracts import SRV6_LOCAL
+    from netlab_sim._model.contracts import SRV6_LOCAL
 
     net, routers, encap = srdb_path_network(compressed=compressed)
     assert net.validate() == []
@@ -799,7 +799,7 @@ def test_public_srdb_withdrawal_keeps_unknown_cover_and_restore_recovers():
 
 @pytest.mark.parametrize('compressed,wire', [(False, 109.8e6), (True, 107.4e6)])
 def test_public_srdb_hash_placement_uses_actual_transmitted_headers(compressed, wire):
-    from netlab_sim.model import flows
+    from netlab_sim._model import flows
 
     net, _, _ = srdb_path_network(compressed=compressed)
     net.add_demand(
@@ -816,8 +816,8 @@ def test_public_srdb_hash_placement_uses_actual_transmitted_headers(compressed, 
     assert report.delivered_total == pytest.approx(100e6)
     for link_id, device in (('R1:toR2--R2:toR1', 'R1'), ('R2:toR4--R4:toR2', 'R2')):
         edge = net.links[link_id].edge(device)
-        assert report.offered[edge] == pytest.approx(wire)
-        assert report.carried[edge] == pytest.approx(wire)
+        assert report.wire_offered[edge] == pytest.approx(wire)
+        assert report.wire_carried[edge] == pytest.approx(wire)
     assert not report.dropped_by_reason
 
 
@@ -835,7 +835,10 @@ def test_receive_interface_requires_consumed_srh(af, sl, da):
         assert result.hops[0].packet is packet
     # Received frames and the timed driver must execute the same delivery check.
     frame = EthernetFrame(
-        routers['R4']['toR2'].mac, routers['R2']['toR4'].mac, ETHERTYPE_IPV6, packet
+        routers['R4'].interface('toR2').mac,
+        routers['R2'].interface('toR4').mac,
+        ETHERTYPE_IPV6,
+        packet,
     )
     received = fw.receive_frame(net.view('R4'), 'toR2', frame)
     assert (received.outcome, received.reason) == expected
@@ -867,13 +870,13 @@ def test_terminal_decap_egress_checks_the_inner_family(af, behavior):
     expected_inner = packet.payload
     # Disable the other family: decapsulation must still deliver this family.
     other_family = 'forwarding_v6' if af == 4 else 'forwarding_v4'
-    routers['R2']['toR4'].configure(**{other_family: False})
+    routers['R2'].interface('toR4').configure(**{other_family: False})
     result = net.trace('R2', packet)
     assert result.outcome == fw.DELIVER
     assert result.hops[0].packet is expected_inner
     # Stale FIB / SID, newly disabled egress: the interpreter checks the inner.
     this_family = 'forwarding_v4' if af == 4 else 'forwarding_v6'
-    routers['R2']['toR4'].configure(**{this_family: False})
+    routers['R2'].interface('toR4').configure(**{this_family: False})
     assert net.trace('R2', packet).reason == fw.EGRESS_DOWN
 
 
@@ -889,3 +892,50 @@ def test_receive_validates_chain_before_accepting_zero_sl(malformation):
         packet = replace(packet, srh=None)  # Next Header still identifies an SRH.
     result = net.trace('R4', packet)
     assert (result.outcome, result.reason) == (fw.DROP, SRH_MALFORMED)
+
+
+class _DeclaredOnly:
+    """A view that answers only what the ``DeviceView`` protocol declares."""
+
+    def __init__(self, view):
+        self._view = view
+
+    def __getattr__(self, name):
+        declared = {
+            n
+            for n in vars(fw.DeviceView)
+            if not n.startswith('_') or n == '__annotations__'
+        } | set(fw.DeviceView.__annotations__)
+        if name not in declared:
+            raise AttributeError(name)
+        return getattr(self._view, name)
+
+
+@pytest.mark.parametrize('configured', [False, True])
+def test_encapsulation_reads_only_the_declared_view(configured):
+    # Without a configured source the headend takes its lowest loopback.
+    net, routers, _ = path_network()
+    if configured:
+        routers['R1'].configure(srv6_source=address('2001:db8::abcd'), srv6_hop_limit=9)
+    net.converge()
+    inner = inner_packet()
+    full = fw.forward_ip(net.view('R1'), inner, None, ORIGINATED)
+    declared = fw.forward_ip(_DeclaredOnly(net.view('R1')), inner, None, ORIGINATED)
+    assert declared == full and declared.outcome == fw.TRANSMIT
+    assert (declared.packet.src, declared.packet.hop_limit) == (
+        (address('2001:db8::abcd'), 9)
+        if configured
+        else (routers['R1'].interface('lo').node.config.ipv6[0][0], 64)
+    )
+    assert declared.mac_dst == net.view('R1').peer_mac('toR2') is not None
+
+
+def test_flow_label_seed_is_one_domain_independent_of_device_seeds():
+    inner = inner_packet()
+    labels = set()
+    for seed in (0, 41):
+        net, routers, _ = path_network()
+        routers['R1'].configure(seed=seed)
+        net.converge()
+        labels.add(net.trace('R1', inner).hops[0].packet.flow_label)
+    assert labels == {flow_label_for(FlowKey.from_packet(inner))}

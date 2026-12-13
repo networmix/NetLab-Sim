@@ -1,12 +1,12 @@
 import hashlib
-import json
 import random
+from fractions import Fraction
 
 import pytest
 
-from netlab_sim import Environment
-from netlab_sim.model.network import Network
-from netlab_sim.runtime import (
+from netlab_sim._core import Environment
+from netlab_sim._model.network import Network
+from netlab_sim._runtime import (
     Distribution,
     Draws,
     FailureSet,
@@ -15,7 +15,7 @@ from netlab_sim.runtime import (
     Schedule,
     Simulation,
 )
-from netlab_sim.runtime.failures import derive_seed, resolve_groups
+from netlab_sim._runtime.failures import derive_seed, resolve_groups
 from tests.model.test_network import build_diamond
 
 
@@ -66,11 +66,9 @@ def test_groups_nested_overlaps_and_already_disabled_restore():
         'inner': (('link', lid),),
     }
     first = sim.failures(
-        Schedule([((('risk_group', 'outer'),), 1, 2)]), risk_groups=groups
+        Schedule([FaultEvent((('risk_group', 'outer'),), 1, 2)]), risk_groups=groups
     )
-    second = sim.failures(
-        Schedule([{'entities': [('link', lid)], 'start': 2, 'duration': 5}])
-    )
+    second = sim.failures(Schedule([FaultEvent((('link', lid),), 2, 5)]))
     assert first is second
     sim.run_until(7)
     assert not net.device('a').enabled
@@ -92,7 +90,7 @@ def test_canonical_noop_leases_and_zero_duration():
     reg.release(first)
     assert net.state is failed
     reg.release(second)
-    sim.failures(Schedule([((('link', lid),), 1, 0)]))
+    sim.failures(Schedule([FaultEvent((('link', lid),), 1, 0)]))
     sim.run_until(1)
     assert net.link(lid).state == 1
     assert not reg.counts
@@ -103,28 +101,43 @@ def test_bad_schedule_is_validated_before_enqueue():
     sim = Simulation(Environment(), net)
     with pytest.raises(KeyError):
         sim.failures(
-            Schedule([((('link', lid),), 1, 1), ((('device', 'unknown'),), 2, 1)])
+            Schedule(
+                [
+                    FaultEvent((('link', lid),), 1, 1),
+                    FaultEvent((('device', 'unknown'),), 2, 1),
+                ]
+            )
         )
     assert sim.env.peek() == float('inf')
     sim.run_until(3)
     with pytest.raises(ValueError, match='past'):
-        sim.failures(Schedule([((('link', lid),), 1, 1)]))
+        sim.failures(Schedule([FaultEvent((('link', lid),), 1, 1)]))
     with pytest.raises(ValueError, match='horizon'):
         sim.failures(Process({}))
     with pytest.raises(ValueError, match='unknown risk group'):
-        sim.failures(Schedule([((('risk_group', 'missing'),), 4, 1)]))
+        sim.failures(Schedule([FaultEvent((('risk_group', 'missing'),), 4, 1)]))
 
 
 @pytest.mark.parametrize('kind', ['exponential', 'lognormal', 'weibull', 'constant'])
 def test_renewal_unavailability_and_seed(kind):
+    extra = {'weibull': 'shape', 'lognormal': 'sigma'}.get(kind)
+
+    def duration(mean, parameter):
+        return {
+            'mean': mean,
+            'distribution': kind,
+            **({extra: parameter} if extra else {}),
+        }
+
     params = {
         ('link', 'first'): {
-            'mtbf': 10,
-            'mttr': 2,
-            'ttf': {'kind': kind, 'shape': 1.5, 'sigma': 0.7},
-            'ttr': {'kind': kind, 'shape': 2, 'sigma': 0.5},
+            'time_to_failure': duration(10, 1.5 if kind == 'weibull' else 0.7),
+            'time_to_repair': duration(2, 2 if kind == 'weibull' else 0.5),
         },
-        ('device', 'second'): {'mtbf': 5, 'mttr': 5, 'ttf': kind, 'ttr': kind},
+        ('device', 'second'): {
+            'time_to_failure': duration(5, 1),
+            'time_to_repair': duration(5, 1),
+        },
     }
     process = Process(params, seed=7)
     horizon = 100_000
@@ -157,9 +170,6 @@ def test_distribution_means_and_seed_formula():
             4, rel=0.025
         )
     assert Distribution(0).sample(rng) == 0
-    assert Distribution.from_spec(2) == Distribution(2, 'constant')
-    dist = Distribution(3)
-    assert Distribution.from_spec(dist) is dist
 
 
 @pytest.mark.parametrize(
@@ -171,9 +181,14 @@ def test_distribution_means_and_seed_formula():
         lambda: Distribution(-1),
         lambda: Distribution(1, 'other'),
         lambda: Distribution(1, shape=0),
-        lambda: Distribution.from_spec('constant'),
-        lambda: Distribution.from_spec(None),
-        lambda: Process({('link', 'x'): {'mtbf': 0, 'mttr': 1}}),
+        lambda: Process(
+            {
+                ('link', 'x'): {
+                    'time_to_failure': {'mean': 0},
+                    'time_to_repair': {'mean': 1},
+                }
+            }
+        ),
         lambda: Process({}).events(float('inf')),
         lambda: FailureSet(occurrence_count=0),
         lambda: FailureSet(excluded_nodes=(1,)),
@@ -209,33 +224,38 @@ def test_enumeration_and_group_ids():
     assert FailureSet(('z', 'a', 'z')).excluded_nodes == ('a', 'z')
 
 
-def test_replay_selects_ids_preserves_weights_and_applies(tmp_path):
+def test_fork_keeps_its_own_native_risk_groups():
+    net, lid = small_net()
+    members = [('link', lid)]
+    net.netlab_sim_risk_groups = {'g': members}
+    fork = net.fork()
+    members.clear()
+    sim = Simulation(Environment(), fork)
+    sim.failures(Schedule([FaultEvent((('risk_group', 'g'),), 1, 4)]))
+    sim.failures(Schedule([FaultEvent((('link', lid),), 2, 4)]))
+    sim.run_until(1)
+    assert (fork.link(lid).state, net.link(lid).state) == (0, 1)
+    sim.run_until(5.5)
+    assert (fork.link(lid).state, net.link(lid).state) == (0, 1)
+    sim.run_until(6)
+    assert (fork.link(lid).state, net.link(lid).state) == (1, 1)
+
+
+def test_explicit_case_preserves_weight_and_schedules_native_link():
+    from netlab_sim._study import Study
+
     net, lid = small_net()
     failure = FailureSet(excluded_links=(lid,), occurrence_count=3)
-    row = {
-        'failure_id': failure.failure_id,
-        'failure_state': {'excluded_nodes': [], 'excluded_links': [lid]},
-        'occurrence_count': 3,
-    }
-    doc = {'steps': {'mc': {'data': {'flow_results': [row]}}}}
-    path = tmp_path / 'results.json'
-    path.write_text(json.dumps(doc))
-    assert tuple(Draws.replay(path, 'mc', failure.failure_id)) == (failure,)
-    schedule = Schedule.replay(path, 'mc', [failure.failure_id], start=2, dwell=4)
+    result = Study(net).iterations(Draws([failure]))
+    (row,) = result.flow_results
+    assert row['occurrence_count'] == 3
+    assert row['failure_state'] == {'excluded_nodes': [], 'excluded_links': [lid]}
     sim = Simulation(Environment(), net)
-    sim.failures(schedule)
+    sim.failures(Schedule([FaultEvent(failure.entities, 2, 4)]))
     sim.run_until(2)
     assert net.link(lid).state == 0
     sim.run_until(6)
     assert net.link(lid).state == 1
-    with pytest.raises(ValueError, match='unknown failure_ids'):
-        Draws.replay(doc, 'mc', ['missing'])
-    row['failure_id'] = 'bad'
-    with pytest.raises(ValueError, match='does not match'):
-        Draws.replay(doc, 'mc')
-    row['failure_state'] = None
-    with pytest.raises(ValueError, match='failure_state'):
-        Draws.replay(doc, 'mc')
 
 
 def _raising_observer(*_):
@@ -276,7 +296,7 @@ def test_lease_post_commit_observer_error_preserves_consistency(operation):
 
 @pytest.mark.parametrize('operation', ['acquire', 'release'])
 def test_lease_pre_commit_validation_error_aborts_all_entities(monkeypatch, operation):
-    import netlab_sim.model.network as network_module
+    import netlab_sim._model.network as network_module
 
     net, lid = small_net()
     sim = Simulation(Environment(), net)
@@ -313,7 +333,7 @@ def test_lease_pre_commit_validation_error_aborts_all_entities(monkeypatch, oper
 def test_scheduled_committed_fault_arms_repair_even_when_observer_raises():
     net, lid = small_net()
     sim = Simulation(Environment(), net)
-    registry = sim.failures(Schedule([((('link', lid),), 1, 3)]))
+    registry = sim.failures(Schedule([FaultEvent((('link', lid),), 1, 3)]))
     net.on_delta.append(_raising_observer)
     with pytest.raises(ValueError, match='observer failed'):
         sim.run_until(1)
@@ -324,11 +344,11 @@ def test_scheduled_committed_fault_arms_repair_even_when_observer_raises():
 
 
 def test_scheduled_pre_commit_abort_does_not_arm_repair(monkeypatch):
-    import netlab_sim.model.network as network_module
+    import netlab_sim._model.network as network_module
 
     net, lid = small_net()
     sim = Simulation(Environment(), net)
-    registry = sim.failures(Schedule([((('link', lid),), 1, 3)]))
+    registry = sim.failures(Schedule([FaultEvent((('link', lid),), 1, 3)]))
     net.debug_validate = True
     with monkeypatch.context() as patch:
         patch.setattr(
@@ -382,7 +402,7 @@ def test_lease_change_inside_existing_batch_is_rejected_without_registry_mutatio
 
 @pytest.mark.parametrize('failure', ['abort', 'observer'])
 def test_failed_acquire_preserves_preexisting_overlap(monkeypatch, failure):
-    import netlab_sim.model.network as network_module
+    import netlab_sim._model.network as network_module
 
     net, lid = small_net()
     sim = Simulation(Environment(), net)
@@ -406,3 +426,120 @@ def test_failed_acquire_preserves_preexisting_overlap(monkeypatch, failure):
     assert net.device('a').enabled and net.link(lid).state == 0
     registry.release(first)
     assert net.link(lid).state == 1
+
+
+@pytest.mark.parametrize(
+    'settings, message',
+    [
+        # One mean per duration: the old spellings are unknown settings.
+        (
+            {
+                'mtbf': 100,
+                'time_to_failure': {'mean': 1},
+                'time_to_repair': {'mean': 1},
+            },
+            r"\('link', 'x'\): unknown setting 'mtbf'",
+        ),
+        (
+            {
+                'tff': {'mean': 1},
+                'time_to_failure': {'mean': 1},
+                'time_to_repair': {'mean': 1},
+            },
+            r"\('link', 'x'\): unknown setting 'tff'",
+        ),
+        ({'time_to_failure': {'mean': 1}}, r"\('link', 'x'\): write time_to_repair"),
+        (
+            {'time_to_failure': 1, 'time_to_repair': {'mean': 1}},
+            r'time_to_failure: expected a mapping with mean and distribution',
+        ),
+        (
+            {'time_to_failure': True, 'time_to_repair': {'mean': 1}},
+            r'time_to_failure: expected a mapping',
+        ),
+        (
+            {
+                'time_to_failure': {'mean': 1, 'kind': 'constant'},
+                'time_to_repair': {'mean': 1},
+            },
+            r"time_to_failure: unknown setting 'kind'",
+        ),
+        (
+            {
+                'time_to_failure': {'distribution': 'constant'},
+                'time_to_repair': {'mean': 1},
+            },
+            r'time_to_failure: write mean',
+        ),
+        (
+            {'time_to_failure': {'mean': True}, 'time_to_repair': {'mean': 1}},
+            r'time_to_failure\.mean: expected a number, got True',
+        ),
+        (
+            {
+                'time_to_failure': {'mean': 1, 'distribution': 'gamma'},
+                'time_to_repair': {'mean': 1},
+            },
+            r"time_to_failure: unknown distribution 'gamma'",
+        ),
+        (
+            {
+                'time_to_failure': {'mean': 1},
+                'time_to_repair': {'mean': 1, 'distribution': []},
+            },
+            r"^\('link', 'x'\): time_to_repair: distribution must be a name, got \[\]",
+        ),
+        (
+            {
+                'time_to_failure': {'mean': 1, 'distribution': {}},
+                'time_to_repair': {'mean': 1},
+            },
+            r"^\('link', 'x'\): time_to_failure: distribution must be a name, got \{\}",
+        ),
+        (
+            {
+                'time_to_failure': {'mean': 1, 'distribution': 'weibull'},
+                'time_to_repair': {'mean': 1},
+            },
+            r'time_to_failure: write shape for weibull',
+        ),
+        (
+            {
+                'time_to_failure': {'mean': 1},
+                'time_to_repair': {'mean': 1, 'distribution': 'constant', 'sigma': 1},
+            },
+            r'time_to_repair: sigma is only for lognormal, not constant',
+        ),
+        (
+            {'time_to_failure': {'mean': 1}, 'time_to_repair': {'mean': -1}},
+            r'time_to_repair: mean must be',
+        ),
+    ],
+)
+def test_process_refuses_unknown_or_contradictory_duration_settings(settings, message):
+    with pytest.raises(ValueError, match=message):
+        Process({('link', 'x'): settings})
+
+
+def test_process_draws_each_duration_from_its_one_mean_and_distribution():
+    process = Process(
+        {
+            ('link', 'x'): {
+                'time_to_failure': {'mean': 3, 'distribution': 'constant'},
+                'time_to_repair': {'mean': Fraction(1, 2), 'distribution': 'constant'},
+            }
+        }
+    )
+    assert [(e.start, e.duration) for e in process.events(8)] == [
+        (3, 0.5),
+        (6.5, 0.5),
+    ]
+
+
+@pytest.mark.parametrize(
+    'event',
+    [((('link', 'x'),), 1, 2), {'entities': [('link', 'x')], 'start': 1}],
+)
+def test_schedule_takes_fault_events_only(event):
+    with pytest.raises(ValueError, match=r'events\[1\]: expected a FaultEvent'):
+        Schedule([FaultEvent((('link', 'x'),), 0, 1), event])

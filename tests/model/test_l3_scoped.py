@@ -5,15 +5,15 @@ import random
 
 import pytest
 
-from netlab_sim import Environment
-from netlab_sim.model import derive
-from netlab_sim.model.addressing import IPV4, IPV6, to_int
-from netlab_sim.model.contracts import CONNECTED, LOCAL
-from netlab_sim.model.interfaces import AdminState, OperState
-from netlab_sim.model.network import Network
-from netlab_sim.model.state import PMap, StateDelta, tree_equal, validate_immutable
-from netlab_sim.runtime import Simulation
-from netlab_sim.runtime.pipeline import carrier_affected, l3_affected, lag_affected
+from netlab_sim._core import Environment
+from netlab_sim._model import derive
+from netlab_sim._model.addressing import AddressFamily, to_int
+from netlab_sim._model.contracts import CONNECTED, LOCAL
+from netlab_sim._model.interfaces import AdminState, OperState
+from netlab_sim._model.network import Network
+from netlab_sim._model.state import PMap, StateDelta, tree_equal, validate_immutable
+from netlab_sim._runtime import Simulation
+from netlab_sim._runtime.pipeline import carrier_affected, l3_affected, lag_affected
 from tests.model.test_network import build_diamond
 
 
@@ -23,10 +23,10 @@ def network(n=50):
         a, b = net.add_device('A'), net.add_device('B')
         for i in range(n):
             net.add_p2p(a, f'e{i}', b, f'e{i}', speed=1e9)
-            a[f'e{i}'].configure(
+            a.interface(f'e{i}').configure(
                 ipv4=[f'10.0.{i}.0/31'], ipv6=[f'2001:db8:{i:x}::/127']
             )
-            b[f'e{i}'].configure(
+            b.interface(f'e{i}').configure(
                 ipv4=[f'10.0.{i}.1/31'], ipv6=[f'2001:db8:{i:x}::1/127']
             )
         a.add_loopback('lo', ipv4=['192.0.2.1/32'])
@@ -82,18 +82,18 @@ def test_scoped_matches_full_for_seeded_interface_changes(seed):
 
 def test_row_ownership_survives_overlapping_prefix_and_address_changes():
     net = network(2)
-    net.devices['A']['e1'].configure(ipv4=['10.0.0.1/31'])
+    net.devices['A'].interface('e1').configure(ipv4=['10.0.0.1/31'])
     net.converge()
-    old = net.state.devices['A'].ribs[IPV4]
+    old = net.state.devices['A'].ribs[AddressFamily.IPV4]
     untouched = {
         r.key: r
         for client in (CONNECTED, LOCAL)
         for r in old.rows_of(client)
         if r.distinguisher == ('e1',)
     }
-    net.devices['A']['e0'].configure(ipv4=['203.0.113.1/24'])
+    net.devices['A'].interface('e0').configure(ipv4=['203.0.113.1/24'])
     result = scoped(net.state, 1, 'A', 'e0')
-    rib = result.devices['A'].ribs[IPV4]
+    rib = result.devices['A'].ribs[AddressFamily.IPV4]
     for key, row in untouched.items():
         assert rib.shards[key[1]][key] is row
     own = [
@@ -111,7 +111,7 @@ def test_row_ownership_survives_overlapping_prefix_and_address_changes():
 def test_neighbor_replacement_is_scoped_to_changed_interface():
     net = network(2)
     before = net.state.devices['A'].neighbors
-    net.devices['B']['e0'].configure(
+    net.devices['B'].interface('e0').configure(
         ipv4=['10.0.0.8/31'], ipv6=['2001:db8:ffff::1/127']
     )
     result = scoped(net.state, 1, 'A', 'e0')
@@ -156,7 +156,7 @@ def test_loopback_add_remove_and_router_id():
     assert result.devices['A'].oper.router_id == to_int('192.0.2.1')[0]
     assert all(
         r.distinguisher != ('new',)
-        for r in result.devices['A'].ribs[IPV4].rows_of(LOCAL)
+        for r in result.devices['A'].ribs[AddressFamily.IPV4].rows_of(LOCAL)
     )
 
 
@@ -168,7 +168,7 @@ def test_device_disable_requests_full_l3():
     assert 'A' in affected
     state = derive.derive_carrier(net.state, 1)
     state = derive.derive_l3(state, 1, ['A'])
-    for af in (IPV4, IPV6):
+    for af in (AddressFamily.IPV4, AddressFamily.IPV6):
         assert not state.devices['A'].ribs[af].rows_of(CONNECTED)
         assert not state.devices['A'].ribs[af].rows_of(LOCAL)
 
@@ -176,7 +176,7 @@ def test_device_disable_requests_full_l3():
 def test_l3_invalidation_names_only_changed_interface_and_its_peer():
     net = network(2)
     before = net.state
-    net.devices['A']['e0'].configure(ipv4=[])
+    net.devices['A'].interface('e0').configure(ipv4=[])
     assert l3_affected(StateDelta(before, net.state), net.state) == {
         ('A', 'e0'),
         ('B', 'e0'),
@@ -191,7 +191,7 @@ def test_scoped_noop_preserves_all_identities():
 def test_scoped_work_does_not_visit_untouched_interfaces(monkeypatch):
     net = network()
     previous = net.state.devices['A'].l3_interfaces
-    net.devices['A']['e0'].configure(ipv4=[])
+    net.devices['A'].interface('e0').configure(ipv4=[])
     visited = []
     original = derive._interface_neighbors
 
@@ -212,8 +212,8 @@ def test_scoped_work_does_not_visit_untouched_interfaces(monkeypatch):
 
 def test_mixed_and_overlapping_scopes_merge_with_full_device_causes():
     net = network(3)
-    net.devices['A']['e0'].configure(ipv4=[])
-    net.devices['A']['e1'].configure(ipv6=[])
+    net.devices['A'].interface('e0').configure(ipv4=[])
+    net.devices['A'].interface('e1').configure(ipv6=[])
     scopes = [('A', frozenset({'e0'})), ('A', frozenset({'e0', 'e1'}))]
     partial = derive.derive_l3(net.state, 1, scopes)
     full = derive.derive_l3(net.state, 1, ['A'])
@@ -242,28 +242,45 @@ def test_runtime_scopes_stay_at_the_full_l3_fixed_point():
 
         def action(device=device, name=name, now=now, choice=choice):
             if choice == 0:
-                net.devices[device][name].configure(ipv4=[f'172.16.{now}.1/24'])
+                net.devices[device].interface(name).configure(
+                    ipv4=[f'172.16.{now}.1/24']
+                )
             elif choice == 1:
-                net.devices[device][name].configure(admin=rng.choice(list(AdminState)))
+                net.devices[device].interface(name).configure(
+                    admin=rng.choice(list(AdminState))
+                )
             elif choice == 2:
                 net.link(f'A:{name}--B:{name}').fail()
             else:
                 net.devices[device].configure(enabled=bool(now % 2))
 
+        before = net.state
         sim.at(now, action)
         sim.run_until(now)
-        assert derive.derive_l3(net.state, now) is net.state
+        active = []
+        for name, dev in net.state.devices.items():
+            if dev.config.enabled or dev.oper.failure_reported:
+                active.append(name)
+            else:
+                # The full synchronous derivation ignores detection. An
+                # unreported timed outage keeps the last ready L3 state.
+                prior = before.devices[name]
+                assert dev.l3_interfaces is prior.l3_interfaces
+                assert dev.neighbors is prior.neighbors
+                assert dev.ribs is prior.ribs
+                assert dev.fibs is prior.fibs
+        assert derive.derive_l3(net.state, now, active) is net.state
 
 
 def test_bundle_peer_address_changes_and_member_moves_reach_l3_owners():
     net, devices = build_diamond(min_links=1)
     sim = Simulation(Environment(), net)
-    devices['R2']['Po1'].configure(ipv4=['10.1.12.3/31'])
+    devices['R2'].interface('Po1').configure(ipv4=['10.1.12.3/31'])
     sim.settle()
     assert derive.derive_l3(net.state, 0) is net.state
     assert net.state.devices['R1'].neighbors.mac('Po1', to_int('10.1.12.1')[0]) is None
-    devices['R1']['eth1'].configure(aggregate_id=None)
-    devices['R2']['eth1'].configure(aggregate_id=None)
+    devices['R1'].interface('eth1').configure(aggregate_id=None)
+    devices['R2'].interface('eth1').configure(aggregate_id=None)
     sim.settle()
     assert derive.derive_l3(net.state, 0) is net.state
     assert derive.derive_lag(net.state, 0) is net.state
@@ -275,14 +292,14 @@ def test_carrier_and_lag_invalidation_do_not_enumerate_unrelated_interfaces(
     net, devices = build_diamond(min_links=1)
     net.converge()
     before = net.state
-    devices['R1']['eth1'].configure(admin=AdminState.DOWN)
+    devices['R1'].interface('eth1').configure(admin=AdminState.DOWN)
     delta = StateDelta(before, net.state)
 
     def no_scan(*args):
         pytest.fail('an interface change must use its direct bundle/peer lookup')
 
-    monkeypatch.setattr('netlab_sim.runtime.pipeline._ethernets_of', no_scan)
-    monkeypatch.setattr('netlab_sim.runtime.pipeline._bundles_of', no_scan)
+    monkeypatch.setattr('netlab_sim._runtime.pipeline._ethernets_of', no_scan)
+    monkeypatch.setattr('netlab_sim._runtime.pipeline._bundles_of', no_scan)
     assert carrier_affected(delta, net.state) == {('R1', 'eth1'), ('R2', 'eth1')}
     assert lag_affected(delta, net.state) == {('R1', 'Po1'), ('R2', 'Po1')}
 

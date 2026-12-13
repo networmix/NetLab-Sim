@@ -2,12 +2,12 @@
 
 import pytest
 
-from netlab_sim import Environment
-from netlab_sim.model import contracts as c
-from netlab_sim.model import derive
-from netlab_sim.model.network import Network
-from netlab_sim.runtime import Simulation, pipeline
-from netlab_sim.runtime.agents import AgentBatchError
+from netlab_sim._core import Environment
+from netlab_sim._model import contracts as c
+from netlab_sim._model import derive
+from netlab_sim._model.network import Network
+from netlab_sim._runtime import Simulation, pipeline
+from netlab_sim._runtime.agents import AgentBatchError
 from tests.runtime.inbox import deliver_now, stamped
 from tests.runtime.test_agents import Plugin, fixture
 
@@ -72,12 +72,12 @@ def test_retry_does_not_resurrect_parked_generation(action):
         sim.settle()
     bad[0] = False
     if action == 'reset':
-        sim.reset_agent('r', 'test')
+        sim.agents.reset_agent('r', 'test')
     else:
         sim.network.remove_agent('r', 'test')
         if action == 'replace':
             sim.network.add_agent('r', Plugin(callback=callback))
-    sim.retry()
+    sim.pipeline.retry()
     sim.settle()
     if action != 'remove':
         assert len(seen) == 2
@@ -115,7 +115,7 @@ def test_retry_keeps_initialized_state_rng_and_later_arrivals(delay):
     sim.run_until(5)
     assert len(seen) == 2
     bad[0] = False
-    sim.retry()
+    sim.pipeline.retry()
     sim.settle()
     assert seen[2] == seen[1]  # pre-run state, captured prefix and RNG
     sim.run_until(6)
@@ -155,7 +155,7 @@ def test_unpublished_batch_parks_until_retry(monkeypatch):
     assert sim.state.devices['r'].agents['test'].runs == 0
     assert sim.agents.budget()['parked_runs'] == 1
     assert sim.agents.kind()._heap == []
-    sim.retry()
+    sim.pipeline.retry()
     sim.settle()
     assert seen[0] == seen[1]
     assert seen[2][0] == (later,)
@@ -181,7 +181,7 @@ def test_retry_from_later_band_uses_successor_round(monkeypatch):
 
     def retry_from_fib(state, now, due):
         rounds.append(sim.pipeline.round_of(now))
-        sim.retry()
+        sim.pipeline.retry()
         return run(state, now, due)
 
     monkeypatch.setattr(fib_kind, 'run', retry_from_fib)

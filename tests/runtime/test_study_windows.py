@@ -2,13 +2,13 @@
 
 import pytest
 
-from netlab_sim.runtime import FailureSet, Schedule
-from netlab_sim.study import Study
+from netlab_sim._runtime import Draws, FailureSet, FaultEvent, Schedule
+from netlab_sim._study import Study
 from tests.runtime.test_study import diamond, two_rate_network
 
 
 def test_horizon_is_a_deadline_for_delayed_fib():
-    net, _ = diamond(fib_delay=0.5)
+    net, _ = diamond(fib_update_time=0.5)
     result = Study(net).iterations(
         [FailureSet(excluded_links=('R1:eth1--R2:eth1',))],
         horizon=0.125,
@@ -24,7 +24,7 @@ def test_horizon_is_a_deadline_for_delayed_fib():
 
 def test_streaming_event_counts_survive_eviction():
     net = two_rate_network()
-    events = Schedule([((('device', 'a'),), 1 + i * 2, 1) for i in range(40)])
+    events = Schedule([FaultEvent((('device', 'a'),), 1 + i * 2, 1) for i in range(40)])
     full = Study(net).process(events, 82)
     bounded = Study(net, keep={'events': 0, 'records': 0}).process(events, 82)
     assert bounded.sim['event_counts'] == full.sim['event_counts']
@@ -77,10 +77,10 @@ def test_periodic_normal_timers_do_not_prevent_convergence(selected):
     assert row['rounds'] == 0
 
 
-def test_quiet_begins_on_output_change_and_includes_deadline_events():
-    from netlab_sim.study import Stability
+def test_quiet_begins_on_output_change():
+    from netlab_sim._study import Stability
 
-    net, _ = diamond(fib_delay=0.25)
+    net, _ = diamond(fib_update_time=0.25)
     draws = [FailureSet(excluded_links=('R1:eth1--R2:eth1',))]
     good = metrics(
         Study(net).iterations(
@@ -94,8 +94,8 @@ def test_quiet_begins_on_output_change_and_includes_deadline_events():
     assert good['status'] == 'converged'
     assert good['converged_at'] == 1.25
     assert good['convergence_time'] == 0.25
-    assert good['bits_lost_transient'] == 50e6 * 0.25
-    assert sum(good['bits_lost_by_reason'].values()) == 50e6 * 0.25
+    assert good['transient_loss'] == 50e6 * 0.25
+    assert sum(good['lost_by_reason'].values()) == 50e6 * 0.25
     short = metrics(
         Study(net).iterations(draws, horizon=0.375, quiet=0.25, restore=False)
     )
@@ -104,7 +104,7 @@ def test_quiet_begins_on_output_change_and_includes_deadline_events():
 
 
 def test_horizon_is_a_hard_bound_with_or_without_window_options():
-    net, _ = diamond(fib_delay=0.5)
+    net, _ = diamond(fib_update_time=0.5)
     draws = [FailureSet(excluded_links=('R1:eth1--R2:eth1',))]
     study = Study(net)
     for options in ({}, {'stability': 'all'}):
@@ -152,35 +152,36 @@ def test_budget_applies_to_warmup_and_process_faults_are_counted_on_dispatch():
     study = Study(two_rate_network())
     with_timer(study, period=0.125)
     result = study.process(
-        Schedule([((('device', 'a'),), 0, 1)]), 2, warmup=1, event_budget=3
+        Schedule([FaultEvent((('device', 'a'),), 0, 1)]), 2, warmup=1, event_budget=3
     )
     assert result.sim['status'] == 'budget_exceeded'
     assert result.sim['warmup_events'] == result.costs['warmup_events'] == 3
     assert result.sim['fault_events'] == 0
     assert result.sim['loss_integral'] == 0
     assert result.sim['per_demand']['d0000']['downtime'] == 0
-    assert result.costs['warmup_seconds'] > 0
+    assert result.costs['warmup_time'] > 0
     assert result.sim['observation_end'] == -0.625
 
 
 def test_process_window_after_warmup_uses_same_failure_clock():
     study = Study(two_rate_network())
     ticks, _ = with_timer(study, period=0.125)
-    events = Schedule([((('device', 'a'),), 0.25, 0.25)])
+    events = Schedule([FaultEvent((('device', 'a'),), 0.25, 0.25)])
     result = study.process(events, 1, warmup=0.5, quiet=0.25)
     assert result.sim['status'] == 'converged'
     assert result.sim['converged_at'] == 0.5
     assert result.sim['warmup_events'] == 4
-    assert result.sim['per_demand']['d0000']['downtime'] == 0.25
+    # The source outage is timed normally but excuses the offered traffic.
+    assert result.sim['per_demand']['d0000']['downtime'] == 0
     assert min(ticks) == -0.375
-    assert max(ticks) == 1
+    assert max(ticks) == 0.875  # The tick at the horizon is outside coverage.
 
 
 def test_fresh_agent_runtime_uses_configuration_and_warms_every_iteration(monkeypatch):
     from dataclasses import replace
 
-    from netlab_sim.model.contracts import TransportState
-    from netlab_sim.runtime.agents import AgentRuntime
+    from netlab_sim._model.contracts import TransportState
+    from netlab_sim._runtime.agents import AgentRuntime
     from tests.model.test_agent_contract import Minimal
 
     net = two_rate_network()
@@ -235,7 +236,7 @@ def test_fresh_agent_runtime_uses_configuration_and_warms_every_iteration(monkey
     ]
     assert result.baseline['data']['sim']['warmup_events'] == 4
     assert result.costs['warmup_events'] == 12
-    assert result.costs['warmup_seconds'] > 0
+    assert result.costs['warmup_time'] > 0
     assert [time for i, time in ticks if i == 2] == [
         time for i, time in ticks if i == 3
     ]
@@ -243,7 +244,7 @@ def test_fresh_agent_runtime_uses_configuration_and_warms_every_iteration(monkey
 
 
 def test_all_streamed_metrics_equal_with_tiny_retention():
-    events = Schedule([((('device', 'a'),), 1 + i * 2, 1) for i in range(80)])
+    events = Schedule([FaultEvent((('device', 'a'),), 1 + i * 2, 1) for i in range(80)])
     full = Study(two_rate_network()).process(events, 162, quiet=1)
     study = Study(two_rate_network(), keep={'events': 1, 'records': 1})
     _, sims = with_timer(study, period=1)
@@ -301,32 +302,40 @@ def test_invalid_windows(options):
         Study(two_rate_network()).iterations([], **options)
 
 
-def test_enumerate_and_replay_forward_window_options():
+def test_enumerate_and_explicit_cases_use_same_window_options():
     study = Study(two_rate_network())
-    result = study.enumerate('devices', t0=0, horizon=0.5, quiet=0.25, warmup=0.125)
-    replay = study.replay(
-        {'steps': {'s': result.to_ngraph()}},
-        's',
-        t0=0,
-        horizon=0.5,
-        quiet=0.25,
-        warmup=0.125,
+    options = dict(t0=0, horizon=0.5, quiet=0.25, warmup=0.125)
+    result = study.iterations(
+        Draws.enumerate(study.network, 'devices', risk_groups=study.risk_groups),
+        **options,
     )
-    assert result.flow_results == replay.flow_results
-    assert all(
-        row['data']['sim']['status'] == 'converged' for row in result.flow_results
+    explicit = study.iterations(
+        [FailureSet(excluded_nodes=(name,)) for name in ('a', 'b')], **options
     )
+    assert result.flow_results == explicit.flow_results
+    assert [row['data']['sim']['status'] for row in result.flow_results] == [
+        'converged',
+        'converged',
+    ]
 
 
 def test_repeatability_fingerprint():
     import hashlib
     import json
 
-    from netlab_sim.runtime import Process
+    from netlab_sim._runtime import Process
 
     def run():
         return Study(two_rate_network(), keep={'events': 1, 'records': 1}).process(
-            Process({('device', 'a'): {'mtbf': 0.5, 'mttr': 0.125}}, seed=42),
+            Process(
+                {
+                    ('device', 'a'): {
+                        'time_to_failure': {'mean': 0.5},
+                        'time_to_repair': {'mean': 0.125},
+                    }
+                },
+                seed=42,
+            ),
             4,
             warmup=0.25,
             quiet=0.125,
@@ -334,11 +343,14 @@ def test_repeatability_fingerprint():
 
     first, second = run(), run()
     assert first.rows() == second.rows()
-    assert first.to_ngraph() == second.to_ngraph()
-    document = json.dumps(first.to_ngraph(), sort_keys=True, allow_nan=False)
+    assert first.to_dict() == second.to_dict()
+    assert first.to_dict()['units'] == {'rate': 'bit/s', 'volume': 'bit', 'time': 's'}
+    document = json.dumps(first.to_dict(), sort_keys=True, allow_nan=False)
+    # The seven outages excuse both claims. The export keeps coverage and
+    # the peak on a→b at 0, with 22 bit/s of payload on a 1 Gbit/s link.
     assert (
         hashlib.sha256(document.encode()).hexdigest()
-        == 'a07257d5a7bae85af753638d6b62581415d1659a5eb7e1fd0ce3ba4c414b2cdf'
+        == '3a128cea4288a7310938b196d339b6ebde94f6b2c8bca0b6ced538fb904c611b'
     )
 
 
@@ -381,11 +393,12 @@ def test_no_premature_convergence_at_earlier_quiet_period():
     )
     assert row['status'] == 'deadline_exceeded'
     assert row['converged_at'] is None
-    assert row['per_demand']['d0000']['downtime'] == 0.125
+    # Loss stays zero during the failed source's final, uncertified interval.
+    assert row['per_demand']['d0000']['downtime'] == 0
 
 
 def test_selected_delivery_and_routing_are_independent():
-    net, _ = diamond(fib_delay=1)
+    net, _ = diamond(fib_update_time=1)
     draw = [FailureSet(excluded_links=('R1:eth1--R2:eth1',))]
     # FIBs stay unchanged while programming is pending. Selection is explicit;
     # routing/delivery alone do not promise that programming has caught up.
@@ -408,8 +421,8 @@ def test_selected_delivery_and_routing_are_independent():
 def test_programming_requires_installed_policies():
     from dataclasses import replace
 
-    from netlab_sim.model import srv6
-    from netlab_sim.study import Stability, _StabilityWindow
+    from netlab_sim._model import srv6
+    from netlab_sim._study import Stability, _StabilityWindow
     from tests.runtime.test_study_srv6 import network
 
     net, _ = network()
@@ -437,7 +450,9 @@ def test_programming_requires_installed_policies():
 def test_transient_loss_stops_at_start_of_confirmed_quiet_interval():
     row = metrics(
         Study(two_rate_network()).iterations(
-            [FailureSet(excluded_nodes=('a',))],
+            [
+                FailureSet(excluded_links=('a:e--b:e',))
+            ],  # A cut does not excuse either end.
             horizon=1,
             quiet=0.5,
             restore=False,
@@ -446,66 +461,31 @@ def test_transient_loss_stops_at_start_of_confirmed_quiet_interval():
     assert row['status'] == 'converged'
     assert row['converged_at'] == 1
     assert row['loss_integral'] == 22
-    assert sum(row['bits_lost_by_reason'].values()) == 22
-    assert row['bits_lost_transient'] == 0
-    assert sum(row['bits_lost_transient_by_reason'].values()) == 0
+    assert sum(row['lost_by_reason'].values()) == 22
+    assert row['transient_loss'] == 0
+    assert sum(row['transient_loss_by_reason'].values()) == 0
 
 
-def test_actual_ngraph_workflow_forwards_windows():
-    pytest.importorskip('ngraph', reason='optional actual NetGraph workflow')
-    from tests.adapters.test_study_ngraph import scenario_doc, scenario_from
-
-    doc = scenario_doc()
-    doc['workflow'] = [
-        {
-            'type': 'SimStudy',
-            'name': 'windows',
-            'demand_set': 'traffic',
-            'failure_policy': 'single_link_failure',
-            'iterations': 2,
-            'warmup': 0.25,
-            'horizon': 0.5,
-            'quiet': 0.125,
-            'stability': 'delivery',
-            'event_budget': 1000,
-            'restore': False,
-        },
-        {
-            'type': 'SimStudy',
-            'name': 'replay',
-            'mode': 'replay',
-            'step': 'windows',
-            'demand_set': 'traffic',
-            'warmup': 0.25,
-            'horizon': 0.5,
-            'quiet': 0.125,
-            'stability': 'delivery',
-            'event_budget': 1000,
-            'restore': False,
-        },
-        {
-            'type': 'SimStudy',
-            'name': 'process',
-            'mode': 'process',
-            'demand_set': 'traffic',
-            'horizon': 0.5,
-            'warmup': 0.25,
-            'quiet': 0.125,
-            'stability': 'routing',
-            'event_budget': 0,
-        },
-    ]
-    scenario = scenario_from(doc)
-    scenario.run()
-    steps = scenario.results.to_dict()['steps']
-    assert (
-        steps['windows']['data']['flow_results']
-        == steps['replay']['data']['flow_results']
+def test_explicit_cases_and_process_have_separate_windows():
+    study = Study(two_rate_network())
+    result = study.iterations(
+        [FailureSet(excluded_nodes=('b',))],
+        t0=1,
+        horizon=0.5,
+        warmup=0.25,
+        quiet=0.125,
+        stability='delivery',
+        event_budget=1000,
+        restore=False,
     )
-    row = steps['windows']['data']['flow_results'][0]['data']['sim']
-    assert row['status'] == 'converged'
-    assert row['end'] == 1.5
-    assert steps['process']['data']['sim']['end'] == 0.5
+    (flow_result,) = result.flow_results
+    row = flow_result['data']['sim']
+    assert (row['status'], row['start'], row['end']) == ('converged', 1, 1.5)
+    assert row['recovery_convergence_time'] is None
+    process = study.process(
+        Schedule(()), 0.5, warmup=0.25, stability='routing', event_budget=0
+    )
+    assert (process.sim['start'], process.sim['end']) == (0, 0.5)
 
 
 def test_warmup_changes_are_excluded_from_observation_metrics():
@@ -542,7 +522,7 @@ def test_real_initialized_agents_restart_and_warm_repeatably():
     options = dict(t0=0, warmup=0.5, horizon=0.25, quiet=0.125, restore=False)
     first = study.iterations([FailureSet()], **options)
     second = study.iterations([FailureSet()], **options)
-    assert first.to_ngraph() == second.to_ngraph()
+    assert first.to_dict() == second.to_dict()
     assert metrics(first)['warmup_events'] > 4  # agent initialization + NORMAL timer
     assert metrics(first)['status'] == 'converged'
     for sim in simulations:
@@ -560,7 +540,7 @@ def test_real_initialized_agents_restart_and_warm_repeatably():
 
 
 def test_default_processing_delay_delivers_during_real_agent_warmup():
-    from netlab_sim.model import contracts as c
+    from netlab_sim._model import contracts as c
     from tests.model.test_agent_contract import Minimal
 
     class Hello(Minimal):
@@ -604,8 +584,8 @@ def test_default_processing_delay_delivers_during_real_agent_warmup():
 def test_reference_baseline_matches_prepared_no_fault_iteration(
     mode, initialized_until
 ):
-    from netlab_sim import Environment
-    from netlab_sim.runtime import Simulation
+    from netlab_sim._core import Environment
+    from netlab_sim._runtime import Simulation
     from tests.agents.fixtures import topology
 
     network = topology(numbered=False)
@@ -626,7 +606,7 @@ def test_reference_baseline_matches_prepared_no_fault_iteration(
         return study.process(Schedule([]), 1, warmup=2, quiet=0.25)
 
     result = run()
-    assert result.baseline['summary']['total_placed'] == 2000
+    assert result.baseline['summary']['total_delivered'] == 2000
     assert result.baseline['summary'] == result.flow_results[0]['summary']
     baseline = result.baseline['data']['sim']
     assert baseline['baseline_complete'] is True
@@ -640,9 +620,9 @@ def test_reference_baseline_matches_prepared_no_fault_iteration(
     assert result.costs['warmup_events'] == (
         baseline['warmup_events'] + metrics(result)['warmup_events']
     )
-    assert result.costs['warmup_seconds'] > 0
+    assert result.costs['warmup_time'] > 0
     assert metrics(result)['status'] == 'converged'
-    assert result.to_ngraph() == run().to_ngraph()
+    assert result.to_dict() == run().to_dict()
     assert network.state is root
     if initialized_until is not None:
         assert runtime.env.now == initialized_until
@@ -653,7 +633,7 @@ def test_agent_baseline_runs_to_t0_even_without_warmup_or_draws():
 
     study = Study(topology(numbered=False))
     result = study.iterations([], t0=0.5)
-    assert result.baseline['summary']['total_placed'] == 2000
+    assert result.baseline['summary']['total_delivered'] == 2000
     baseline = result.baseline['data']['sim']
     assert baseline['baseline_complete'] is True
     assert baseline['preparation_end'] == 0.5
@@ -686,14 +666,14 @@ def test_agent_baseline_has_independent_budget_and_its_wall_cost_is_included(
     # even when subsequent observation needs another event and exhausts its budget.
     budget = run().baseline['data']['sim']['engine_events']
     times = iter((10.0, 13.0, 20.0, 25.0))
-    monkeypatch.setattr('netlab_sim.study.perf_counter', lambda: next(times))
+    monkeypatch.setattr('netlab_sim._study.perf_counter', lambda: next(times))
     result = run(budget)
     baseline = result.baseline['data']['sim']
     assert baseline['baseline_complete'] is True
     assert baseline['engine_events'] == budget
     assert metrics(result)['status'] == 'budget_exceeded'
     assert metrics(result)['engine_events'] == budget
-    assert result.costs == {'warmup_seconds': 8.0, 'warmup_events': 2 * budget}
+    assert result.costs == {'warmup_time': 8.0, 'warmup_events': 2 * budget}
 
 
 @pytest.mark.parametrize('mode', ['iterations', 'process'])
@@ -705,8 +685,8 @@ def test_agent_baseline_does_not_include_later_observation(mode):
         result = study.iterations([FailureSet()], t0=0, horizon=1, restore=False)
     else:
         result = study.process(Schedule([]), 1)
-    assert result.baseline['summary']['total_placed'] == 0
-    assert result.flow_results[0]['summary']['total_placed'] == 2000
+    assert result.baseline['summary']['total_delivered'] == 0
+    assert result.flow_results[0]['summary']['total_delivered'] == 2000
     baseline = result.baseline['data']['sim']
     assert baseline['preparation_end'] == 0
     assert baseline['baseline_complete'] is True  # requested zero-time preparation
@@ -726,9 +706,11 @@ def test_agent_baseline_is_captured_before_faults(mode):
             restore=False,
         )
     else:
-        result = study.process(Schedule([((('device', 'r0'),), 0, 2)]), 1, warmup=2)
-    assert result.baseline['summary']['total_placed'] == 2000
-    assert result.flow_results[0]['summary']['total_placed'] == 0
+        result = study.process(
+            Schedule([FaultEvent((('device', 'r0'),), 0, 2)]), 1, warmup=2
+        )
+    assert result.baseline['summary']['total_delivered'] == 2000
+    assert result.flow_results[0]['summary']['total_delivered'] == 0
 
 
 @pytest.mark.parametrize('mode', ['iterations', 'process'])
@@ -752,7 +734,7 @@ def test_agent_baseline_marks_incomplete_preparation(mode, warmup, budget):
     assert result.costs['warmup_events'] == (
         baseline['warmup_events'] + metrics(result)['warmup_events']
     )
-    assert result.to_ngraph()['data']['baseline']['data']['sim'] == baseline
+    assert result.to_dict()['data']['baseline']['data']['sim'] == baseline
 
 
 @pytest.mark.parametrize('mode', ['iterations', 'process'])

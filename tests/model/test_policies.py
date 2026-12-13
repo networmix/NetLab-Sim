@@ -1,19 +1,19 @@
-"""Gate B2 policy validity, programmed actions and steering regressions."""
+"""SR policy validity, programmed actions and steering regressions."""
 
 from dataclasses import replace
 from ipaddress import IPv6Address
 
 import pytest
 
-from netlab_sim.model import flows
-from netlab_sim.model import forwarding as fw
-from netlab_sim.model import srv6 as sr
-from netlab_sim.model.contracts import STATIC
-from netlab_sim.model.igp import oracle_igp
-from netlab_sim.model.interfaces import EthernetNode, PortChannelNode
-from netlab_sim.model.network import Network
-from netlab_sim.model.packets import IPv4Packet
-from netlab_sim.model.routing import Nexthop, ResolutionPolicy
+from netlab_sim._model import flows
+from netlab_sim._model import forwarding as fw
+from netlab_sim._model import srv6 as sr
+from netlab_sim._model.contracts import STATIC
+from netlab_sim._model.igp import oracle_igp
+from netlab_sim._model.interfaces import EthernetNode, PortChannelNode
+from netlab_sim._model.network import Network
+from netlab_sim._model.packets import IPv4Packet
+from netlab_sim._model.routing import Nexthop, ResolutionPolicy
 from tests.model.test_network import A, build_diamond
 
 
@@ -22,7 +22,7 @@ def diamond(*, compressed=True, **kw):
     for i, dev in enumerate(routers.values(), 1):
         for name, node in dev.node.interfaces.sorted_items():
             if isinstance(node, (EthernetNode, PortChannelNode)):
-                dev[name].configure(forwarding_v6=True)
+                dev.interface(name).configure(forwarding_v6=True)
         dev.add_locator(
             'sr', structure=sr.F3216_GIB
         ) if compressed else dev.add_locator('sr', prefix=f'2001:db8:{i}::/64')
@@ -180,13 +180,13 @@ def test_fluid_fanin_shares_source_independent_tail(
     report = flows.derive_placement(replace(net.state, placement=None)).placement
     assert report.delivered_total == sources * 1e6
     factor = (1000 + 14 + (20 if af == 4 else 40) + (40 if encap else 0)) / 1000
-    assert [report.offered[e] for e in ingress] == pytest.approx(
+    assert [report.wire_offered[e] for e in ingress] == pytest.approx(
         [1e6 * factor] * sources
     )
-    assert [report.offered[e] for e in shared] == pytest.approx(
+    assert [report.wire_offered[e] for e in shared] == pytest.approx(
         [sources * 1e6 * factor] * (length - 1)
     )
-    assert report.offered == report.carried
+    assert report.wire_offered == report.wire_carried
     assert len(expanded) == sources + length
     result = next(iter(report.classes.values()))
     assert len(result.transmissions) == sources + length - 1
@@ -200,18 +200,18 @@ def test_unmatched_steering_preserves_plain_loop_placement(device, af):
         net.add_device(name).add_loopback(
             'lo', ipv4=[f'10.0.0.{i}/32'], ipv6=[f'2001:db8::{i}/128']
         )
-    net.add_p2p(net['A'], 'b', net['B'], 'a', unnumbered=True)
-    net.add_p2p(net['A'], 'd', net['D'], 'a', unnumbered=True)
+    net.add_p2p(net.device('A'), 'b', net.device('B'), 'a', unnumbered=True)
+    net.add_p2p(net.device('A'), 'd', net.device('D'), 'a', unnumbered=True)
     dst = '10.0.0.3' if af == 4 else '2001:db8::3'
     prefix = f'{dst}/{32 if af == 4 else 128}'
-    net['A'].add_route(prefix, [Nexthop.via('b'), Nexthop.via('d')])
-    net['B'].add_route(prefix, [Nexthop.via('a')])
+    net.device('A').add_route(prefix, [Nexthop.via('b'), Nexthop.via('d')])
+    net.device('B').add_route(prefix, [Nexthop.via('a')])
     net.add_demand('d', 'A', dst, 100e6)
     net.converge()
     before = net.placement
     assert before.delivered_total == 50e6
     assert dict(before.dropped_by_reason) == {fw.LOOP: 50e6}
-    unmatched_steering(net[device])
+    unmatched_steering(net.device(device))
     net.converge()
     after = net.placement
     assert after.demands == before.demands
@@ -303,7 +303,9 @@ def test_strict_validation_rejects_malformed_terminal_csid_argument():
     assert status.strict_valid == ()
     assert status.status == sr.POLICY_DOWN
     assert (0, 0, sr.SRH_MALFORMED) in status.reasons
-    net['R1'].configure(resolution_policy=ResolutionPolicy(validate_all_sids=False))
+    net.device('R1').configure(
+        resolution_policy=ResolutionPolicy(validate_all_sids=False)
+    )
     net.converge()
     assert dict(net.placement.dropped_by_reason) == {fw.SRH_MALFORMED: 100e6}
 
@@ -346,7 +348,7 @@ def test_strict_validation_queries_the_encoded_address_at_intermediate_owners():
     assert net.placement.delivered_total == 100e6
     status = state_of(routers, p)
     container = status.valid_lists[0][2][0]
-    from netlab_sim.model.srv6_compress import shift_csid
+    from netlab_sim._model.srv6_compress import shift_csid
 
     head = next(
         s for s in routers['R1'].node.srv6_sids.sids.values() if s.interface == 'Po1'
@@ -380,7 +382,7 @@ def test_policy_derivation_and_demand_steering():
     assert status.status == sr.POLICY_UP and status.active_path == 0
     assert net.placement.delivered_total == 100e6
     edge = net.links['R1:eth1--R2:eth1'].edge('R1')
-    assert net.placement.offered[edge] == pytest.approx(53.7e6)
+    assert net.placement.wire_offered[edge] == pytest.approx(53.7e6)
 
 
 @pytest.mark.parametrize('compressed,wire', [(True, 107.4e6), (False, 109.8e6)])
@@ -407,13 +409,13 @@ def test_weighted_lists_steering_and_wire(compressed, wire, mode):
     net.converge()
     assert net.placement.delivered_total == pytest.approx(100e6)
     left = sum(
-        net.placement.offered[net.links[f'R1:eth{i}--R2:eth{i}'].edge('R1')]
+        net.placement.wire_offered[net.links[f'R1:eth{i}--R2:eth{i}'].edge('R1')]
         for i in (1, 2)
     )
-    right = net.placement.offered[net.links['R1:eth3--R3:eth1'].edge('R1')]
+    right = net.placement.wire_offered[net.links['R1:eth3--R3:eth1'].edge('R1')]
     assert left / (left + right) == pytest.approx(0.75, abs=0 if mode == 1 else 0.035)
     assert left + right == pytest.approx(wire)
-    assert net.placement.offered[final.edge('R4')] == pytest.approx(103.4e6)
+    assert net.placement.wire_offered[final.edge('R4')] == pytest.approx(103.4e6)
 
 
 @pytest.mark.parametrize('form', ['destination', 'bsid', 'flow', 'demand'])
@@ -602,11 +604,11 @@ def test_candidate_ties_and_opt_in_installed_preference():
 
 @pytest.mark.parametrize('size', [1000, 1220])
 def test_production_fluid_encap_mtu_matches_hash(size):
-    from netlab_sim.model import flows
+    from netlab_sim._model import flows
     from tests.model.test_forwarding_srv6 import path_network
 
     net, routers, _ = path_network()
-    routers['R1']['toR2'].configure(mtu=1280)
+    routers['R1'].interface('toR2').configure(mtu=1280)
     for mode in (flows.FLUID, flows.HASH):
         net.add_demand(str(mode), 'R1', '10.0.0.4', 100e6, mode=mode, payload_size=size)
     net.converge()
@@ -618,11 +620,11 @@ def test_production_fluid_encap_mtu_matches_hash(size):
             assert result.delivered == 100e6
     if size == 1000:
         edge = net.links['R1:toR2--R2:toR1'].edge('R1')
-        assert net.placement.offered[edge] == pytest.approx(2 * 109.8e6)
+        assert net.placement.wire_offered[edge] == pytest.approx(2 * 109.8e6)
 
 
 def test_fluid_class_sorting_optional_srh_and_inner_records():
-    from netlab_sim.model.packets import SRH, PacketTemplate
+    from netlab_sim._model.packets import SRH, PacketTemplate
 
     net, _ = diamond()
     base = PacketTemplate(6, A('2001:db8::1'), A('2001:db8::4'))
@@ -638,19 +640,16 @@ def test_fluid_class_sorting_optional_srh_and_inner_records():
 
 
 @pytest.mark.parametrize('mode', [1, 2])
-@pytest.mark.parametrize('lossy', [False, True])
-def test_nested_template_uses_innermost_payload_for_rate(mode, lossy):
-    from netlab_sim.model import flows
-    from netlab_sim.model.network import Network
-    from netlab_sim.model.packets import SRH, PacketTemplate
+@pytest.mark.parametrize('admission', ['none', 'controlled'])
+def test_nested_template_uses_innermost_payload_for_rate(mode, admission):
+    from netlab_sim._model.network import Network
+    from netlab_sim._model.packets import SRH, PacketTemplate
 
-    net = Network()
+    net = Network(admission=admission)
     a, b = net.add_device('a'), net.add_device('b')
     link = net.add_p2p(a, 'p', b, 'p', unnumbered=True, speed=150e6, mtu=3000)
     b.add_loopback('lo', ipv6=['2001:db8::2/128'])
     net.add_source(oracle_igp)
-    if lossy:
-        net.capacity_model = flows.LOSSY
     template = PacketTemplate(
         6,
         A('2001:db8::1'),
@@ -660,13 +659,13 @@ def test_nested_template_uses_innermost_payload_for_rate(mode, lossy):
     )
     net.add_demand('d', 'a', '2001:db8::2', 100e6, template=template, mode=mode)
     net.converge()
-    assert net.placement.offered[link.edge('a')] == pytest.approx(104.9e6)
+    assert net.placement.wire_offered[link.edge('a')] == pytest.approx(104.9e6)
     assert net.placement.delivered_total == 100e6
 
 
 def test_nested_template_validates_innermost_payload_only():
-    from netlab_sim.model.flows import Demand
-    from netlab_sim.model.packets import PacketTemplate
+    from netlab_sim._model.flows import Demand
+    from netlab_sim._model.packets import PacketTemplate
 
     outer = PacketTemplate(
         6, 1, 2, payload_size=0, inner=PacketTemplate(4, 1, 2, payload_size=2000)
@@ -686,8 +685,8 @@ def test_nested_template_validates_innermost_payload_only():
 
 
 def test_steering_precedence_and_demand_override():
-    from netlab_sim.model.network import _View
-    from netlab_sim.model.packets import L4Header
+    from netlab_sim._model.network import _View
+    from netlab_sim._model.packets import L4Header
 
     net, routers = diamond()
     p = policy(routers)
@@ -794,3 +793,27 @@ def test_candidate_protocol_origin_discriminator_and_reorder():
     routers['R1'].policy_client().replace(replace(p, candidate_paths=(c, b, a)))
     net.converge()
     assert state_of(routers, p).active_path == 0
+
+
+@pytest.mark.parametrize('weight', [True, 1.0, -1])
+def test_a_segment_list_weight_is_refused_by_index_when_the_policy_is_formed(weight):
+    # Selection uses these weights per packet, so their type is checked once here.
+    _, routers = diamond()
+    lists = (path(), path('R3', weight=weight))
+    with pytest.raises(
+        ValueError,
+        match=rf'^candidate_paths\[0\]\.segment_lists\[1\]\.weight: expected a '
+        rf'nonnegative whole number, got {weight!r}$',
+    ):
+        policy(routers, lists=lists)
+    table = routers['R1'].node.srv6_policies
+    assert table is None or not table.policies
+
+
+@pytest.mark.parametrize('weight', [True, 2.0, 0])
+def test_a_next_hop_weight_is_refused_when_the_next_hop_is_formed(weight):
+    with pytest.raises(
+        ValueError,
+        match=rf'^next-hop weight must be a whole number >= 1, got {weight!r}',
+    ):
+        Nexthop.via('eth0', weight=weight)

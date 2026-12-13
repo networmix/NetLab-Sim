@@ -1,9 +1,8 @@
 """T2 A/B/A payload: run with the same interpreter and PYTHONPATH per revision.
 
     PYTHONPATH=<revision> <python> benchmarks/batch.py devices --count 10000
-    PYTHONPATH=<revision> <NetGraph-python> benchmarks/batch.py scenario
 
-Imports/YAML expansion are outside the timed region; each sample builds a fresh
+Imports are outside the timed region; each sample builds a fresh
 network. This script works on the pre-batch revision as well as the new code.
 """
 
@@ -12,7 +11,6 @@ from __future__ import annotations
 import argparse
 import gc
 import hashlib
-import importlib
 import json
 import platform
 import statistics
@@ -20,13 +18,12 @@ import sys
 from contextlib import nullcontext
 from dataclasses import fields, is_dataclass
 from fractions import Fraction
-from pathlib import Path
 from time import perf_counter
 from typing import Any
 
-from netlab_sim.model.lpm import FrozenPrefixTable
-from netlab_sim.model.network import Network
-from netlab_sim.model.state import FloatArray, PMap, _is_ignored_field
+from netlab_sim._model.lpm import FrozenPrefixTable
+from netlab_sim._model.network import Network
+from netlab_sim._model.state import FloatArray, PMap, _is_ignored_field
 
 
 def normalized(value: Any) -> Any:
@@ -61,35 +58,21 @@ def fingerprint(value: Any) -> str:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('workload', choices=('devices', 'scenario'))
+    parser.add_argument('workload', choices=('devices',))
     parser.add_argument('--fingerprint', action='store_true')
     parser.add_argument('--count', type=int, default=10000)
     parser.add_argument('--repeat', type=int, default=3)
-    parser.add_argument(
-        '--scenario',
-        default='/Users/networmix/ws/NetGraph/scenarios/backbone_clos.yml',
-    )
     args = parser.parse_args()
-    scenario = None
-    adapter = None
-    if args.workload == 'scenario':
-        adapter = importlib.import_module('netlab_sim.adapters.ngraph')
-        Scenario = importlib.import_module('ngraph.scenario').Scenario
-        scenario = Scenario.from_yaml(Path(args.scenario).read_text())
     timings = []
-    sizes = {}
+    sizes: dict[str, int | str] = {}
     for _ in range(args.repeat):
         gc.collect()
         start = perf_counter()
-        if scenario is None:
-            net = Network()
-            batch = getattr(net, 'batch', None)
-            with batch() if batch is not None else nullcontext():
-                for i in range(args.count):
-                    net.add_device(f'd{i}')
-        else:
-            assert adapter is not None
-            net, _, _ = adapter.from_scenario(scenario)
+        net = Network()
+        batch = getattr(net, 'batch', None)
+        with batch() if batch is not None else nullcontext():
+            for i in range(args.count):
+                net.add_device(f'd{i}')
         timings.append(perf_counter() - start)
         sizes = {
             'devices': len(net.state.devices),

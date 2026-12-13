@@ -3,7 +3,7 @@
     "label": "A1",
     "python": "3.14.5",
     "gil": true,
-    "source": "/Users/networmix/.superset/worktrees/NetSim/scale/t3-rib-index/build/t3b-baseline/netsim/__init__.py",
+    "source": "netsim/__init__.py",
     "measurements": {
       "add_one": {
         "median_us": 1517.702501732856,
@@ -83,7 +83,7 @@
     "label": "B",
     "python": "3.14.5",
     "gil": true,
-    "source": "/Users/networmix/.superset/worktrees/NetSim/scale/t3-rib-index/netsim/__init__.py",
+    "source": "netsim/__init__.py",
     "measurements": {
       "add_one": {
         "median_us": 16.78125001490116,
@@ -163,7 +163,7 @@
     "label": "A2",
     "python": "3.14.5",
     "gil": true,
-    "source": "/Users/networmix/.superset/worktrees/NetSim/scale/t3-rib-index/build/t3b-baseline/netsim/__init__.py",
+    "source": "netsim/__init__.py",
     "measurements": {
       "add_one": {
         "median_us": 1515.1025005616248,

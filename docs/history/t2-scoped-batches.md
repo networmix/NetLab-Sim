@@ -76,12 +76,14 @@ excludes package imports, YAML expansion and convergence. The scenario runs used
 an interpreter with NetGraph installed.
 
 Reproduce each A/B/A leg using the same interpreter and the desired revision's
-absolute path (the script prints the actual imported Network source):
+absolute path (the script prints the actual imported Network source). For
+the historical scenario workload, use the benchmark script from the
+revision that recorded these measurements:
 
 ```sh
 PYTHONPATH=<revision> <repo>/venv/bin/python <repo>/benchmarks/batch.py devices --count 10000 --repeat 3
-PYTHONPATH=<revision> <netgraph-venv>/bin/python <repo>/benchmarks/batch.py scenario --repeat 3
-PYTHONPATH=<revision> <netgraph-venv>/bin/python <repo>/benchmarks/batch.py scenario --repeat 1 --fingerprint
+PYTHONPATH=<revision> <netgraph-venv>/bin/python <historical-repo>/benchmarks/batch.py scenario --repeat 3
+PYTHONPATH=<revision> <netgraph-venv>/bin/python <historical-repo>/benchmarks/batch.py scenario --repeat 1 --fingerprint
 ```
 
 The real scenario's construction tree, converged FIBs and full placement report

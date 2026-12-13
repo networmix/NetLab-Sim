@@ -2,12 +2,12 @@
 
 import pytest
 
-import netlab_sim
-from netlab_sim.model import contracts as c
-from netlab_sim.model.addressing import MacAddress
-from netlab_sim.model.interfaces import OperState
-from netlab_sim.model.network import Network
-from netlab_sim.runtime import Simulation
+from netlab_sim._core import Environment
+from netlab_sim._model import contracts as c
+from netlab_sim._model.addressing import MacAddress
+from netlab_sim._model.interfaces import AdminState, OperState
+from netlab_sim._model.network import Network
+from netlab_sim._runtime import Simulation
 from tests.model.test_agent_contract import Minimal
 from tests.model.test_network import build_diamond
 
@@ -47,7 +47,7 @@ def register(net, device, name='ref', **kwargs):
 
 
 def bind(net):
-    sim = Simulation(netlab_sim.Environment(), net)
+    sim = Simulation(Environment(), net)
     sim.agents = Fake(sim)
     return sim
 
@@ -93,7 +93,7 @@ def test_cold_start_scoped_identity_and_port_fanout():
 def test_failed_wire_during_carrier_delay_and_inflight_drop():
     sim, ga, _ = pair(delay=1)
     for device, iface in [('R1', 'e1'), ('R2', 'e2')]:
-        sim.network.devices[device][iface].configure(carrier_delay_down=1)
+        sim.network.devices[device].interface(iface).configure(carrier_delay_down=1)
     sim.settle()
     link = next(iter(sim.network.links.values()))
     sim.at(9.5, lambda: send(sim, ga, 'inflight'))
@@ -172,7 +172,7 @@ def test_old_datagram_incarnations_are_never_delivered(change):
 
 def test_receiver_physical_down_before_derived_oper_is_silent_loss():
     sim, ga, _ = pair()
-    sim.network.devices['R2']['e2'].admin_down()
+    sim.network.devices['R2'].interface('e2').configure(admin=AdminState.DOWN)
     assert sim.state.devices['R1'].interfaces['e1'].oper.oper == OperState.UP
     assert send(sim, ga, 'no') is None
     assert sim.transport.budget()['datagrams_lost_physical'] == 1

@@ -7,26 +7,28 @@ as a smoke test.
 
 import pytest
 
-import netlab_sim
+from netlab_sim._core import Environment, Process, Timeout
+from netlab_sim._exceptions import Interrupt
+from netlab_sim._resources import Resource, Store
 
 pytestmark = pytest.mark.benchmark
 
 
 def _timeout_loop(n):
-    env = netlab_sim.Environment()
+    env = Environment()
 
     def p(env):
         for _ in range(n):
-            yield env.timeout(1)
+            yield Timeout(env, 1)
 
-    env.process(p(env))
+    Process(env, p(env))
     env.run()
     return env.now
 
 
 def _store_pingpong(n):
-    env = netlab_sim.Environment()
-    st = netlab_sim.Store(env, capacity=1)
+    env = Environment()
+    st = Store(env, capacity=1)
 
     def prod(env):
         for i in range(n):
@@ -36,60 +38,60 @@ def _store_pingpong(n):
         for _ in range(n):
             yield st.get()
 
-    env.process(prod(env))
-    env.process(cons(env))
+    Process(env, prod(env))
+    Process(env, cons(env))
     env.run()
     return len(st.items)
 
 
 def _resource_backlog(n):
-    env = netlab_sim.Environment()
-    res = netlab_sim.Resource(env, capacity=1)
+    env = Environment()
+    res = Resource(env, capacity=1)
 
     def u(env):
         with res.request() as r:
             yield r
-            yield env.timeout(1)
+            yield Timeout(env, 1)
 
     for _ in range(n):
-        env.process(u(env))
+        Process(env, u(env))
     env.run()
     return env.now
 
 
 def _anyof_timeout(n):
-    env = netlab_sim.Environment()
-    st = netlab_sim.Store(env)
+    env = Environment()
+    st = Store(env)
 
     def p(env):
         for _ in range(n):
             g = st.get()
-            r = yield g | env.timeout(1)
+            r = yield g | Timeout(env, 1)
             if g not in r:
                 g.cancel()
 
-    env.process(p(env))
+    Process(env, p(env))
     env.run()
     return env.now
 
 
 def _interrupts(n):
-    env = netlab_sim.Environment()
+    env = Environment()
 
     def victim(env):
         while True:
             try:
-                yield env.timeout(1000)
-            except netlab_sim.Interrupt:
+                yield Timeout(env, 1000)
+            except Interrupt:
                 pass
 
     def attacker(env, v):
         for _ in range(n):
-            yield env.timeout(1)
+            yield Timeout(env, 1)
             v.interrupt()
 
-    v = env.process(victim(env))
-    env.process(attacker(env, v))
+    v = Process(env, victim(env))
+    Process(env, attacker(env, v))
     env.run(until=n + 1)
     return env.now
 
@@ -128,12 +130,11 @@ def _clos_converge(leaves, spines):
 
 
 def _clos_failure_cascade(leaves, spines):
-    import netlab_sim
-    from netlab_sim.runtime import Simulation
+    from netlab_sim._runtime import Simulation
     from tests.model.clos import build_clos
 
     net = build_clos(leaves, spines)
-    env = netlab_sim.Environment()
+    env = Environment()
     sim = Simulation(env, net)
     links = list(net.links.values())
     for i, link in enumerate(links[:spines]):
@@ -145,7 +146,7 @@ def _clos_failure_cascade(leaves, spines):
 def _lpm_lookups(n):
     import random
 
-    from netlab_sim.model.lpm import PrefixTable
+    from netlab_sim._model.lpm import PrefixTable
 
     rng = random.Random(1)
     t = PrefixTable(32)
@@ -185,8 +186,8 @@ def test_study_windows(benchmark, fixture):
         pytest.skip('study qualification requires --benchmark-enable')
     from dataclasses import asdict
 
-    from netlab_sim.runtime import FailureSet
-    from netlab_sim.study import Study
+    from netlab_sim._runtime import FailureSet
+    from netlab_sim._study import Study
     from tests.model.clos import build_clos
     from tests.runtime.test_study import diamond
 
@@ -205,3 +206,36 @@ def test_study_windows(benchmark, fixture):
     assert all(
         row['data']['sim']['status'] == 'converged' for row in result.flow_results
     )
+
+
+def test_benchmark_imports_resolve_in_this_tree():
+    """The Sim and test imports named by the benchmark scripts resolve in this tree.
+
+    For older packages, use each revision's own driver.
+    """
+    import ast
+    import importlib
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[1]
+    scripts = sorted((root / 'benchmarks').glob('*.py'))
+    assert scripts
+    for script in scripts:
+        source = script.read_text()
+        assert 'git show' not in source and "'show'" not in source, script.name
+        assert "'archive'" not in source, script.name
+        for node in ast.walk(ast.parse(source)):
+            if (
+                isinstance(node, ast.ImportFrom)
+                and node.module
+                and (node.module.split('.')[0] in ('netlab_sim', 'tests'))
+            ):
+                module = importlib.import_module(node.module)
+                for alias in node.names:
+                    assert hasattr(module, alias.name) or importlib.import_module(
+                        f'{node.module}.{alias.name}'
+                    ), (script.name, node.module, alias.name)
+            elif isinstance(node, ast.Import):
+                for alias in node.names:
+                    if alias.name.split('.')[0] == 'netlab_sim':
+                        importlib.import_module(alias.name)

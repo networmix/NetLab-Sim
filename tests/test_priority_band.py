@@ -2,8 +2,8 @@
 work at the same simulation time, including ``NORMAL`` events scheduled
 while that time is being processed."""
 
-import netlab_sim
-from netlab_sim import core
+from netlab_sim import _core as core
+from netlab_sim._core import DEFERRED, Environment, Timeout
 
 
 def _deferred_event(env, callback, priority=core.DEFERRED, delay=0):
@@ -20,10 +20,10 @@ def _deferred_event(env, callback, priority=core.DEFERRED, delay=0):
 class TestPriorityBand:
     def test_band_constants_are_ordered(self):
         assert core.URGENT < core.NORMAL < core.DEFERRED
-        assert netlab_sim.DEFERRED is core.DEFERRED
+        assert DEFERRED is core.DEFERRED
 
     def test_deferred_runs_after_normal_scheduled_during_processing(self):
-        env = netlab_sim.Environment()
+        env = Environment()
         order = []
 
         def normal_second(ev):
@@ -33,15 +33,15 @@ class TestPriorityBand:
             order.append('normal-1')
             # A NORMAL event scheduled *while* time 0 is being processed
             # still precedes the deferred event already in the heap.
-            env.timeout(0).callbacks.append(normal_second)
+            Timeout(env, 0).callbacks.append(normal_second)
 
         _deferred_event(env, lambda ev: order.append('deferred'))
-        env.timeout(0).callbacks.append(normal_first)
+        Timeout(env, 0).callbacks.append(normal_first)
         env.run()
         assert order == ['normal-1', 'normal-2', 'deferred']
 
     def test_deferred_band_is_fifo_by_priority_then_eid(self):
-        env = netlab_sim.Environment()
+        env = Environment()
         order = []
         _deferred_event(env, lambda ev: order.append('b+1'), core.DEFERRED + 1)
         _deferred_event(env, lambda ev: order.append('b+0 first'), core.DEFERRED)
@@ -50,17 +50,17 @@ class TestPriorityBand:
         assert order == ['b+0 first', 'b+0 second', 'b+1']
 
     def test_deferred_at_later_time_does_not_preempt_earlier_normal(self):
-        env = netlab_sim.Environment()
+        env = Environment()
         order = []
         _deferred_event(env, lambda ev: order.append(('deferred', env.now)), delay=1)
-        env.timeout(2).callbacks.append(lambda ev: order.append(('normal', env.now)))
+        Timeout(env, 2).callbacks.append(lambda ev: order.append(('normal', env.now)))
         env.run()
         assert order == [('deferred', 1), ('normal', 2)]
 
     def test_run_until_time_stops_before_deferred_work_at_that_time(self):
         """``run(until=t)`` inserts an URGENT stop event, so deferred work at
         exactly ``t`` has not run when ``run`` returns."""
-        env = netlab_sim.Environment()
+        env = Environment()
         ran = []
         _deferred_event(env, lambda ev: ran.append(env.now), delay=5)
         env.run(until=5)

@@ -1,0 +1,3267 @@
+"""Time questions on the installed model contract."""
+
+import json
+import multiprocessing
+import os
+import subprocess
+import sys
+from dataclasses import replace
+from fractions import Fraction
+from importlib.metadata import version
+from importlib.util import find_spec
+
+import pytest
+
+if os.environ.get('NETLAB_SIM_REQUIRE_MODEL'):
+    import netlab_model as n
+else:
+    n = pytest.importorskip('netlab_model')
+
+from netlab_sim.frontend import Outputs, run  # noqa: E402
+
+DIAMOND = ('A-B', 'A-C', 'B-D', 'C-D')
+requires_netgraph = pytest.mark.skipif(
+    find_spec('ngraph') is None, reason='recorded-table replay requires NetGraph'
+)
+
+
+def targets(*, nodes=(), links=(), edges=()):
+    return {
+        'nodes': nodes,
+        'links': tuple({'link': link} for link in links),
+        'edges': edges,
+    }
+
+
+def hard_drain(*nodes):
+    return {'drained': {'hard': targets(nodes=nodes), 'soft': targets()}}
+
+
+def source_case(*, links=(), causes=(), **weight):
+    """A published source case that takes only whole links down."""
+    return {
+        'down': {'nodes': [], 'links': [{'link': link} for link in links], 'edges': []},
+        'drop': {'nodes': [], 'links': [], 'edges': []},
+        'circuits': [],
+        'causes': list(causes),
+        **weight,
+    }
+
+
+def projected_studies(model, answer):
+    (published,) = n.project_answers(
+        model, (answer,), versions={'netlab-sim': version('netlab-sim')}
+    )['answers']
+    return published['result']['studies']
+
+
+def _document_value(value):
+    return str(value) if isinstance(value, Fraction) else dict(value)
+
+
+def time_runs(request, **options):
+    """Every run of a time request, in study and run order."""
+    return tuple(row for study in run(request, **options).studies for row in study.runs)
+
+
+def terminal_loads(request, **options):
+    """Each run's last covered loads by ``(link, from, to)``, in study and run order."""
+    return tuple(
+        dict(loads) for study in run(request, **options).native for loads in study
+    )
+
+
+def leaf(demand, expansion=0):
+    return {'demand': demand, 'expansion': expansion}
+
+
+def model_document(
+    links=DIAMOND,
+    *,
+    demands=None,
+    capacity=11,
+    time='s',
+    horizon=0.1,
+    fib=0.05,
+    detection=0,
+    repair=False,
+    resolution=1,
+):
+    nodes = set(node for link in links for node in link.split('-')[:2])
+    return {
+        'units': {'resolution': resolution, 'time': time},
+        'network': {
+            'nodes': {
+                node: {
+                    'detection_time': detection,
+                    'fib_update_time': fib,
+                    'local_repair': repair,
+                }
+                for node in sorted(nodes)
+            },
+            'links': {
+                link: {'ends': link.split('-')[:2], 'capacity': capacity, 'metric': 1}
+                for link in links
+            },
+        },
+        'domains': {
+            'net': {
+                'nodes': '**',
+                'spf_delay': 0,
+                'forwarding': {'routing': 'shortest_paths', 'admission': 'none'},
+            },
+        },
+        'demands': demands
+        if demands is not None
+        else {
+            'd': {'source': 'A', 'destination': 'D', 'rate': 10},
+        },
+        'questions': {
+            'time': {'type': 'loss_over_time', 'demands': '**', 'horizon': horizon},
+            'replay': {
+                'type': 'placement',
+                'demands': '**',
+                'forwarding': {'table': 'snapshot'},
+            },
+        },
+    }
+
+
+def with_fault(doc, link, effect='down'):
+    doc['failures'] = {'cut': {'links': link, 'effect': effect}}
+    doc['questions']['time']['failures'] = ['cut']
+    if effect == 'drop':
+        doc['network']['links'][link]['mitigation_time'] = 'never'
+    return doc
+
+
+def answer_replay(model, request):
+    from ngraph.frontend import run as run_static
+
+    return n.attach(model, request, run_static(request))
+
+
+def replay(model_path, snapshot_path):
+    """The worker reads only plain documents; no live Sim or bound model crosses."""
+    model = n.read_model(model_path)
+    request = n.ask(model, 'replay', results=n.read_results(snapshot_path))
+    (study,) = answer_replay(model, request).studies
+    rows = study.load_rows(0, request.network.link_rows)
+    loads = {(item.link, item.from_, item.to): item.value for item in rows}
+    return tuple(study.value('delivered', 0)), loads
+
+
+@requires_netgraph
+@pytest.mark.parametrize(
+    'unit,horizon,install,after,volume',
+    [('s', 0.1, 0.05, 0.06, Fraction(1, 4)), ('ms', 100, 50, 60, 250)],
+)
+def test_e1_post_event_tables_and_spawned_replay(
+    tmp_path, unit, horizon, install, after, volume
+):
+    doc = with_fault(model_document(time=unit, horizon=horizon, fib=install), 'B-D')
+    original = n.build_model(doc)
+    path = tmp_path / 'model.yaml'
+    path.write_text(n.write_model(original))
+    model = n.read_model(path)
+    request = n.ask(model, 'time')
+    assert request.solver == 'netlab-sim'
+    outputs = Outputs(delivery=True, tables_at=(0, after))
+    horizon, install, after = (
+        Fraction(str(horizon)),
+        Fraction(str(install)),
+        Fraction(after),
+    )
+    result = run(request, outputs=outputs)
+    assert result.token is request.token and result.q == 1
+    (supplied,) = result.studies
+    control, cut = supplied.runs
+    assert (control.context['case'], control.context['control']) == (0, True)
+    assert (cut.context['case'], cut.context.get('control')) == (1, None)
+    assert (
+        cut.context['question'],
+        cut.context['study'],
+        cut.context['model']['digest'],
+    ) == (
+        'time',
+        'cut',
+        n.view_digest(model),
+    )
+    period = (0, horizon)
+    assert cut.covered == period
+    assert cut.run == {
+        'covered': period,
+        'horizon': horizon,
+        'quiet_time': 0,
+        'precision': Fraction(1, 1000),
+        'time_unit': unit,
+        'rate_unit': 'Gb/s',
+        'status': 'converged',
+        'requested_tables': (0, after),
+    }
+    leaf = {'demand': 'd', 'expansion': 0}
+    assert cut.loss == ({'period': period, 'leaf': leaf, 'volume': volume},)
+    assert cut.downtime == (
+        {'period': period, 'demand': 'd', 'duration': Fraction(install)},
+    )
+    assert cut.delivery == (
+        {
+            'interval': (0, install),
+            'leaf': leaf,
+            'offered': 10,
+            'delivered': 5,
+            'excused': 0,
+            'loss': {'down': 5},
+        },
+        {
+            'interval': (install, horizon),
+            'leaf': leaf,
+            'offered': 10,
+            'delivered': 10,
+            'excused': 0,
+            'loss': {},
+        },
+    )
+    assert cut.peak == {
+        'utilization': Fraction(10, 11),
+        'start': install,
+        'directions': ({'link': 'A-C', 'from': 'A'}, {'link': 'C-D', 'from': 'C'}),
+    }
+    assert cut.convergence == {'start': install, 'last_fib_update': install}
+    assert cut.events == (
+        {
+            'instant': 0,
+            'position': 1,
+            'element': {'link': 'B-D'},
+            'kind': 'failed',
+            'cause': 'cut',
+            'change': {'down': targets(links=('B-D',))},
+        },
+    )
+
+    answer = n.attach(model, request, result)
+    (study,) = answer.studies
+    assert study.value('lost', 1) == volume
+    assert study.value('downtime', 1) == (Fraction(install),)
+    assert study.value('peak', 1) == Fraction(10, 11)
+    assert study.value('convergence', 1) == install
+    assert study.runs[1].peak == cut.peak
+    full = tmp_path / 'time.json'
+    full.write_text(
+        json.dumps(
+            {
+                'time_runs': [row.record() for row in study.runs],
+                'results': study.records,
+            },
+            default=_document_value,
+        )
+    )
+    assert n.read_results(full).time_studies == answer.studies
+
+    tasks = []
+    for index, (captured, instant) in enumerate(
+        zip(study.runs[1].tables_at, (0, after), strict=True)
+    ):
+        assert captured['instant'] == instant
+        target = tmp_path / f'capture-{index}.json'
+        target.write_text(
+            json.dumps(
+                {
+                    'results': {'snapshot': study.records[captured['table']]},
+                },
+                default=_document_value,
+            )
+        )
+        tasks.append((path, target))
+    with multiprocessing.get_context('spawn').Pool(1) as pool:
+        values = pool.starmap_async(replay, tasks).get(timeout=15)
+    assert tuple(delivered for delivered, _ in values) == ((5,), (10,))
+    for (_, loads), expected in zip(
+        values, ((5, 5, 0, 5), (0, 10, 0, 10)), strict=True
+    ):
+        assert loads == {
+            (link, sender, peer): got if sender == link[0] else 0
+            for link, got in zip(DIAMOND, expected, strict=True)
+            for sender, peer in (link.split('-'), link.split('-')[::-1])
+        }
+    no_capture = run(request, outputs=Outputs(delivery=True)).studies[0].runs[-1]
+    assert (
+        no_capture.loss,
+        no_capture.downtime,
+        no_capture.peak,
+        no_capture.convergence,
+    ) == (
+        cut.loss,
+        cut.downtime,
+        cut.peak,
+        cut.convergence,
+    )
+    assert no_capture.tables_at is None
+
+
+@pytest.mark.parametrize('bad', [-0.01, 0.1, float('inf'), float('nan'), True, 0])
+def test_capture_offset_refusal(bad):
+    request = n.ask(n.build_model(model_document()), 'time')
+    assert (
+        time_runs(request, outputs=Outputs(tables_at=(0, 0.01)))[0].tables_at[1][
+            'instant'
+        ]
+        == 0.01
+    )
+    with pytest.raises(ValueError, match=r'outputs\.tables_at\[1\]'):
+        run(request, outputs=Outputs(tables_at=(0, bad)))
+
+
+@pytest.mark.parametrize(
+    'effect,after,down,detail',
+    [
+        ('down', 10, Fraction(1, 20), 'down'),
+        ('drop', 5, Fraction(1, 10), 'drop'),
+    ],
+)
+def test_local_repair_observes_carrier_but_not_silent_drop(effect, after, down, detail):
+    doc = with_fault(
+        model_document(fib=0.2, detection=0.05, repair=True), 'A-B', effect
+    )
+    request = n.ask(n.build_model(doc), 'time')
+    cut = time_runs(request, outputs=Outputs(delivery=True))[-1]
+    assert (cut.delivery[0]['delivered'], cut.delivery[-1]['delivered']) == (5, after)
+    assert cut.delivery[0]['loss'] == {detail: 5}
+    assert cut.downtime[0]['duration'] == down
+    assert cut.loss[0]['volume'] == 5 * down
+    assert 'last_fib_update' not in cut.convergence
+
+
+def test_model_time_splits_a_pairwise_offer_and_refuses_a_pool():
+    doc = model_document(
+        demands={
+            'd': {
+                'source': 'A',
+                'destination': ['B', 'C', 'D'],
+                'rate': 12,
+                'mode': 'pairwise',
+            }
+        }
+    )
+    request = n.ask(n.build_model(doc), 'time')
+    (row,) = time_runs(request, outputs=Outputs(delivery=True))
+    assert [
+        (item['leaf'], item['offered'], item['delivered']) for item in row.delivery
+    ] == [(leaf('d', 0), 4, 4), (leaf('d', 1), 4, 4), (leaf('d', 2), 4, 4)]
+
+    doc['demands']['d']['mode'] = 'combine'
+    request = n.ask(n.build_model(doc), 'time')
+    with pytest.raises(n.Refused) as exc:
+        run(request)
+    (refusal,) = exc.value.refusals
+    assert refusal.elements == ('d',)
+    assert str(exc.value) == (
+        'write mode: pairwise to replay a demand with several leaves on one end'
+    )
+
+
+@requires_netgraph
+def test_parallel_wires_have_separate_identities_and_weighted_shares(tmp_path):
+    links = ('A-B-blue', 'A-B-gold')
+    doc = model_document(
+        links, demands={'d': {'source': 'A', 'destination': 'B', 'rate': 5}}
+    )
+    request = n.ask(n.build_model(doc), 'time')
+    (equal,) = terminal_loads(request)
+    assert equal == {
+        (links[0], 'A', 'B'): 3,
+        (links[1], 'A', 'B'): 2,
+        (links[0], 'B', 'A'): 0,
+        (links[1], 'B', 'A'): 0,
+    }
+    doc['domains']['net']['forwarding'].update(
+        allocation='weighted',
+        edge_weights='weights',
+        weights={
+            'weights': {
+                'entries': [
+                    {'router': node, 'link': link, 'value': weight}
+                    for node in ('A', 'B')
+                    for link, weight in zip(links, (1, 3), strict=True)
+                ]
+            },
+        },
+    )
+    model = n.build_model(doc)
+    result = run(n.ask(model, 'time'), outputs=Outputs(tables_at=(0,)))
+    ((weighted,),) = result.native
+    # Highest averages: gold, gold, blue (wins the tie), gold, gold.
+    assert dict(weighted) == {
+        (links[0], 'A', 'B'): 1,
+        (links[1], 'A', 'B'): 4,
+        (links[0], 'B', 'A'): 0,
+        (links[1], 'B', 'A'): 0,
+    }
+    ((capture,),) = (row.tables_at for row in result.studies[0].runs)
+    snapshot = result.studies[0].records[capture['table']]
+    path = tmp_path / 'model.yaml'
+    path.write_text(n.write_model(model))
+    table = tmp_path / 'snapshot.json'
+    table.write_text(json.dumps({'results': {'snapshot': snapshot}}))
+    delivered, loads = replay(path, table)
+    assert delivered == (5,)
+    assert loads == dict(weighted)
+    sent = snapshot['forwarding'][0]
+    assert sent['next_hops'] == [
+        {'link': links[0], 'weight': 1},
+        {'link': links[1], 'weight': 3},
+    ]
+
+    cut_doc = with_fault(doc, links[0])
+    cut_request = n.ask(n.build_model(cut_doc), 'time')
+    cut = time_runs(cut_request, outputs=Outputs(delivery=True))[-1]
+    assert tuple(row['delivered'] for row in cut.delivery) == (4, 5)
+    assert terminal_loads(cut_request)[-1][(links[1], 'A', 'B')] == 5
+
+
+def test_binding_capacity_counts_whole_quanta_per_demand():
+    doc = model_document(
+        ('A-B',),
+        capacity=5,
+        resolution=0.5,
+        demands={
+            name: {'source': 'A', 'destination': 'B', 'rate': 3} for name in ('a', 'b')
+        },
+    )
+    result = run(n.ask(n.build_model(doc), 'time'), outputs=Outputs(delivery=True))
+    ((row,),) = (study.runs for study in result.studies)
+    assert result.q == Fraction(1, 2)
+    assert row.delivery == tuple(
+        {
+            'interval': (0, Fraction(1, 10)),
+            'leaf': leaf(name),
+            'offered': 3,
+            'delivered': Fraction(5, 2),
+            'excused': 0,
+            'loss': {'capacity': Fraction(1, 2)},
+        }
+        for name in ('a', 'b')
+    )
+    assert tuple(item['volume'] for item in row.loss) == (Fraction(1, 20),) * 2
+    assert dict(result.native[0][0]) == {('A-B', 'A', 'B'): 5, ('A-B', 'B', 'A'): 0}
+    assert row.peak == {
+        'utilization': 1,
+        'start': 0,
+        'directions': ({'link': 'A-B', 'from': 'A'},),
+    }
+
+
+@requires_netgraph
+def test_converged_clos_matches_independent_static_table_and_hand_loads(tmp_path):
+    leaves, spines = 'ABCD', 'XY'
+    links = tuple(f'{a}-{b}' for a in leaves for b in spines)
+    traffic = [('A', 'B', 8), ('B', 'D', 6), ('C', 'A', 4), ('D', 'C', 2)]
+    demands = {
+        f'{a}{b}': {'source': a, 'destination': b, 'rate': amount}
+        for a, b, amount in traffic
+    }
+    doc = model_document(links, demands=demands, capacity=100)
+    model = n.build_model(doc)
+    request = n.ask(model, 'time')
+    (row,) = time_runs(request, outputs=Outputs(delivery=True))
+    path = tmp_path / 'model.yaml'
+    path.write_text(n.write_model(model))
+    hops = []
+    for dest in leaves:
+        for node in leaves + spines:
+            record = {'node': node, 'domain': 'net', 'destination': dest}
+            if node == dest:
+                record['action'] = 'receive'
+            else:
+                record['next_hops'] = [
+                    {'link': link}
+                    for link in (
+                        (f'{dest}-{node}',)
+                        if node in spines
+                        else tuple(f'{node}-{spine}' for spine in spines)
+                    )
+                ]
+            hops.append(record)
+    table = tmp_path / 'static.json'
+    table.write_text(
+        json.dumps(
+            {
+                'results': {
+                    'snapshot': {
+                        'model': {'digest': n.view_digest(model)},
+                        'forwarding': hops,
+                    }
+                },
+            }
+        )
+    )
+    static_demand, static_loads = replay(path, table)
+    assert tuple(d['delivered'] for d in row.delivery) == static_demand == (8, 6, 4, 2)
+    outbound = dict(A=4, B=3, C=2, D=1)
+    inbound = dict(A=2, B=4, C=1, D=3)
+    expected = {
+        (f'{leaf}-{spine}', a, b): amount
+        for leaf in leaves
+        for spine in spines
+        for a, b, amount in (
+            (leaf, spine, outbound[leaf]),
+            (spine, leaf, inbound[leaf]),
+        )
+    }
+    assert terminal_loads(request)[0] == static_loads == expected
+
+
+def test_only_binding_controlled_admission_is_refused():
+    doc = model_document(
+        ('A-B',),
+        capacity=11,
+        demands={'d': {'source': 'A', 'destination': 'B', 'rate': 10}},
+    )
+    doc['domains']['net']['forwarding']['admission'] = 'controlled'
+    good = n.ask(n.build_model(doc), 'time')
+    assert time_runs(good)[0].loss[0]['volume'] == 0
+    doc['network']['links']['A-B']['capacity'] = 9
+    request = n.ask(n.build_model(doc), 'time')
+    with pytest.raises(n.Refused) as exc:
+        run(request)
+    (issue,) = exc.value.refusals
+    assert (issue.rule, issue.message, issue.elements, issue.places[0].key_path) == (
+        'release-1',
+        'Controlled admission binds on A-B (A, B) from A, priority 0, demands d',
+        ('A-B (A, B)', 'A', 'd'),
+        ('network', 'links', 'A-B', 'capacity'),
+    )
+
+
+def test_change_at_horizon_is_not_counted():
+    doc = with_fault(model_document(horizon=0.05), 'B-D')
+    cut = time_runs(n.ask(n.build_model(doc), 'time'))[-1]
+    assert cut.covered == (0, Fraction(1, 20))
+    assert cut.run['status'] == 'deadline_exceeded'
+    assert cut.convergence == {}
+    assert cut.peak == {
+        'utilization': Fraction(5, 11),
+        'start': 0,
+        'directions': (
+            {'link': 'A-B', 'from': 'A'},
+            {'link': 'A-C', 'from': 'A'},
+            {'link': 'C-D', 'from': 'C'},
+        ),
+    }
+    assert cut.loss[0]['volume'] == Fraction(1, 4)
+    model = n.build_model(doc)
+    request = n.ask(model, 'time')
+    (study,) = n.attach(model, request, run(request)).studies
+    assert study.value('lost', 1) == Fraction(1, 4)
+    assert study.value('peak', 1) == Fraction(5, 11)
+    assert study.value('downtime', 1) == (Fraction(1, 20),)
+    assert study.runs[1].convergence == {'reason': 'deadline_exceeded'}
+
+
+@pytest.mark.parametrize('missing', ['spf_delay', 'fib_update_time', 'local_repair'])
+def test_timing_fact_is_needed_for_its_effect_not_for_healthy_initialization(missing):
+    doc = model_document(fib=0.2, detection=0.01)
+    if missing == 'spf_delay':
+        del doc['domains']['net']['spf_delay']
+    elif missing == 'fib_update_time':
+        for node in doc['network']['nodes'].values():
+            del node['fib_update_time']
+    else:
+        del doc['network']['nodes']['A']['local_repair']
+    assert time_runs(n.ask(n.build_model(doc), 'time'))[0].loss[0]['volume'] == 0
+    cut = n.ask(n.build_model(with_fault(doc, 'A-B')), 'time')
+    with pytest.raises(n.Refused) as exc:
+        run(cut)
+    (issue,) = exc.value.refusals
+    assert (issue.rule, issue.places[0].key_path[-1]) == ('missing-fact', missing)
+    assert issue.elements == (('net',) if missing == 'spf_delay' else ('A',))
+
+
+def test_nonzero_spf_and_fib_are_separate_from_detection():
+    doc = with_fault(model_document(horizon=0.5, fib=0.2, detection=0.05), 'A-B')
+    doc['domains']['net']['spf_delay'] = 0.05
+    cut = time_runs(n.ask(n.build_model(doc), 'time'))[-1]
+    # Detection at .05, computation at .10 and FIB at .30. Five units are lost until then.
+    install = Fraction(3, 10)
+    assert cut.loss[0]['volume'] == 5 * install
+    assert cut.downtime[0]['duration'] == install
+    assert cut.convergence == {'start': install, 'last_fib_update': install}
+
+
+def test_overlapping_outages_apply_one_effective_case_at_each_instant():
+    doc = model_document(horizon=0.2, fib=0.01)
+    doc['network']['links']['A-B']['mitigation_time'] = 'never'
+    doc['failures'] = {
+        'drop': {'links': 'A-B', 'effect': 'drop'},
+        'cut': {'links': 'A-B'},
+    }
+    question = doc['questions']['time']
+    question['outages'] = [
+        {'failures': 'drop', 'start': 0, 'end': 0.1},
+        {'failures': 'cut', 'start': 0, 'end': 0.05},
+    ]
+    outputs = Outputs(delivery=True)
+    (row,) = time_runs(n.ask(n.build_model(doc), 'time'), outputs=outputs)
+    cut = {
+        'cause': {'failure': 'cut', 'effect': 'down', 'element': {'link': 'A-B'}},
+        'interval': (0, Fraction(1, 20)),
+    }
+    drop = {
+        'cause': {'failure': 'drop', 'effect': 'drop', 'element': {'link': 'A-B'}},
+        'interval': (0, Fraction(1, 10)),
+    }
+    assert [
+        (e['instant'], e['position'], e['kind'], e['cause'], e.get('change'))
+        for e in row.events
+    ] == [
+        (0, 1, 'outage_start', cut, {'down': targets(links=('A-B',))}),
+        (0, 2, 'outage_start', drop, None),
+        (
+            Fraction(1, 20),
+            1,
+            'outage_end',
+            cut,
+            {'down': targets(), 'drop': targets(links=('A-B',))},
+        ),
+        (Fraction(1, 10), 1, 'outage_end', drop, {'drop': targets()}),
+    ]
+    assert row.events[1]['batch'] == 1
+    first, second = (r for r in row.delivery if r['loss'])
+    assert (first['interval'], first['delivered'], first['loss']) == (
+        (0, Fraction(1, 100)),
+        5,
+        {'down': 5},
+    )
+    assert second['interval'] == (Fraction(3, 50), Fraction(1, 10))
+    assert (second['delivered'], second['loss']) == (5, {'drop': 5})
+    assert row.loss[0]['volume'] == Fraction(1, 4)
+    question['outages'].reverse()
+    assert (
+        time_runs(n.ask(n.build_model(doc), 'time'), outputs=outputs)[0].events
+        == row.events
+    )
+
+
+def test_a_looped_capture_does_not_discard_the_time_measurements():
+    doc = model_document(
+        horizon=0.3,
+        fib=0.2,
+        demands={'d': {'source': 'B', 'destination': 'D', 'rate': 10}},
+    )
+    doc['network']['nodes']['B']['fib_update_time'] = 0.05
+    cut = time_runs(
+        n.ask(n.build_model(with_fault(doc, 'B-D')), 'time'),
+        outputs=Outputs(tables_at=(0, 0.1, 0.25), delivery=True),
+    )[-1]
+    assert cut.loss[0]['volume'] == Fraction(5, 4)
+    assert cut.downtime[0]['duration'] == Fraction(1, 5)
+    assert [row['delivered'] for row in cut.delivery] == [0, 5, 10]
+    assert [item.get('reason') for item in cut.tables_at] == [None, 'loop', None]
+    assert 'table' not in cut.tables_at[1]
+    model = n.build_model(doc)
+    request = n.ask(model, 'time')
+    outputs = Outputs(tables_at=(0, 0.1, 0.25), delivery=True)
+    answer = n.attach(model, request, run(request, outputs=outputs))
+    (study,) = answer.studies
+    assert study.value('lost', 1) == Fraction(5, 4)
+    assert study.value('downtime', 1) == (Fraction(1, 5),)
+    early, loop, late = study.runs[1].tables_at
+    assert early['table'] in study.records and late['table'] in study.records
+    assert loop == {'instant': Fraction(0.1), 'reason': 'loop'}
+    (published,) = projected_studies(model, answer)
+    cut_doc = published['runs'][1]
+    assert cut_doc['tables_at'] == [
+        {'instant': 0, 'status': 'recorded', 'table': early['table']},
+        {'instant': str(Fraction(0.1)), 'status': 'not_replayable', 'reason': 'loop'},
+        {'instant': '1/4', 'status': 'recorded', 'table': late['table']},
+    ]
+
+
+@pytest.mark.parametrize('second_start, duration', [(0, 1), (1, 2)])
+def test_downtime_counts_a_demand_not_its_individual_leaves(second_start, duration):
+    doc = model_document(
+        ('A-B', 'A-C'),
+        horizon=3,
+        fib=0,
+        demands={
+            'd': {
+                'source': 'A',
+                'destination': ['B', 'C'],
+                'mode': 'pairwise',
+                'rate': 10,
+            }
+        },
+    )
+    doc['failures'] = {'b': {'links': 'A-B'}, 'c': {'links': 'A-C'}}
+    doc['questions']['time']['outages'] = [
+        {'failures': 'b', 'start': 0, 'end': 1},
+        {'failures': 'c', 'start': second_start, 'end': second_start + 1},
+    ]
+    (row,) = time_runs(n.ask(n.build_model(doc), 'time'))
+    assert row.loss == tuple(
+        {'period': (0, 3), 'leaf': leaf('d', i), 'volume': 5} for i in (0, 1)
+    )
+    assert row.downtime == ({'period': (0, 3), 'demand': 'd', 'duration': duration},)
+
+
+def test_one_way_and_inert_links_keep_zero_load_rows():
+    doc = model_document(
+        ('A-B', 'A-B-inert'),
+        demands={
+            'ab': {'source': 'A', 'destination': 'B', 'rate': 5},
+            'ba': {'source': 'B', 'destination': 'A', 'rate': 5},
+        },
+    )
+    doc['network']['links']['A-B']['capacity'] = {'A': 6, 'B': 0}
+    doc['network']['links']['A-B-inert']['capacity'] = 0
+    request = n.ask(n.build_model(doc), 'time')
+    (row,) = time_runs(request, outputs=Outputs(delivery=True))
+    assert tuple(reading['delivered'] for reading in row.delivery) == (5, 0)
+    assert row.peak == {
+        'utilization': Fraction(5, 6),
+        'start': 0,
+        'directions': ({'link': 'A-B', 'from': 'A'},),
+    }
+    assert terminal_loads(request) == (
+        {
+            ('A-B', 'A', 'B'): 5,
+            ('A-B', 'B', 'A'): 0,
+            ('A-B-inert', 'A', 'B'): 0,
+            ('A-B-inert', 'B', 'A'): 0,
+        },
+    )
+
+
+def test_quantize_exact_model_capacity_down_and_offer_up_before_placement():
+    doc = model_document(
+        ('A-B',),
+        capacity=4.875,
+        resolution=0.25,
+        demands={'d': {'source': 'A', 'destination': 'B', 'rate': 5.125}},
+    )
+    (row,) = time_runs(
+        n.ask(n.build_model(doc), 'time'), outputs=Outputs(delivery=True)
+    )
+    # Capacity 4.875 is 19.5 quanta of 1/4 and holds 19. The offer 5.125 is
+    # 20.5 quanta and needs 21. Two quanta are lost for the 1/10 horizon.
+    assert row.delivery == (
+        {
+            'interval': (0, Fraction(1, 10)),
+            'leaf': leaf('d'),
+            'offered': Fraction(21, 4),
+            'delivered': Fraction(19, 4),
+            'excused': 0,
+            'loss': {'capacity': Fraction(1, 2)},
+        },
+    )
+    assert row.loss[0]['volume'] == Fraction(1, 20)
+    assert row.peak == {
+        'utilization': 1,
+        'start': 0,
+        'directions': ({'link': 'A-B', 'from': 'A'},),
+    }
+
+
+@requires_netgraph
+def test_expanded_link_rows_round_trip_with_both_ends(tmp_path):
+    doc = model_document(
+        ('A-B', 'A-C'),
+        demands={
+            'ab': {'source': 'A', 'destination': 'B', 'rate': 2},
+            'ac': {'source': 'A', 'destination': 'C', 'rate': 3},
+        },
+    )
+    doc['network']['links'] = {'fan': {'ends': ['A', ['B', 'C']], 'capacity': 11}}
+    model = n.build_model(doc)
+    request = n.ask(model, 'time')
+    result = run(request, outputs=Outputs(tables_at=(0,)))
+    (study,) = result.studies
+    (row,) = study.runs
+    (table,) = row.tables_at
+    path = tmp_path / 'model.yaml'
+    path.write_text(n.write_model(model))
+    target = tmp_path / 'table.json'
+    target.write_text(
+        json.dumps({'results': {'snapshot': study.records[table['table']]}})
+    )
+    delivered, loads = replay(path, target)
+    assert delivered == (2, 3)
+    expected = {
+        ('fan', 'A', 'B'): 2,
+        ('fan', 'A', 'C'): 3,
+        ('fan', 'B', 'A'): 0,
+        ('fan', 'C', 'A'): 0,
+    }
+    assert dict(result.native[0][0]) == loads == expected
+    assert row.peak == {
+        'utilization': Fraction(3, 11),
+        'start': 0,
+        'directions': ({'link': 'fan', 'from': 'A', 'to': 'C'},),
+    }
+
+
+def test_active_zero_metric_is_refused_at_the_link():
+    doc = model_document(
+        ('A-B',),
+        demands={'d': {'source': 'A', 'destination': 'B', 'rate': 5}},
+    )
+    assert time_runs(n.ask(n.build_model(doc), 'time'))[0].loss[0]['volume'] == 0
+    doc['network']['links']['A-B']['metric'] = 0
+    with pytest.raises(n.Refused) as exc:
+        run(n.ask(n.build_model(doc), 'time'))
+    (issue,) = exc.value.refusals
+    assert issue.elements == ('A-B (A, B)',)
+    assert issue.places[0].key_path == ('network', 'links', 'A-B', 'metric')
+
+
+def test_time_result_keeps_each_named_study_and_capture_roster():
+    doc = model_document(horizon=100, time='ms', fib=50)
+    doc['failures'] = {'left': {'links': 'B-D'}, 'right': {'links': 'C-D'}}
+    doc['questions']['time']['failures'] = ['left', 'right']
+    model = n.build_model(doc)
+    request = n.ask(model, 'time')
+    result = run(request, outputs=Outputs(tables_at=(0, 60)))
+    first, second = n.attach(model, request, result).studies
+    for name, study, link in (('left', first, 'B-D'), ('right', second, 'C-D')):
+        assert tuple(row.context['study'] for row in study.runs) == (name, name)
+        assert study.value('lost', 1) == 250
+        assert study.value('downtime', 1) == (50,)
+        assert study.value('convergence', 1) == 50
+        captures = study.runs[1].tables_at
+        assert tuple(item['instant'] for item in captures) == (0, 60)
+        assert tuple(
+            study.records[item['table']]['case']['down'] for item in captures
+        ) == (
+            ({'links': link},),
+            ({'links': link},),
+        )
+        assert len(study.records) == 4  # two cases and two captures at each
+    assert not (first.records.keys() & second.records.keys())
+    assert dict(result.native[1][1])[('B-D', 'B', 'D')] == 10
+
+
+@pytest.mark.parametrize('rate', [2.9802322387695312e-08, 2.980232238769532e-08])
+def test_binary_quantum_and_decimal_offers_around_half(tmp_path, rate):
+    quantum = 2**-24
+    doc = model_document(
+        ('A-B',),
+        horizon=1,
+        resolution=quantum,
+        capacity=quantum,
+        demands={'d': {'source': 'A', 'destination': 'B', 'rate': rate}},
+    )
+    mapped = n.build_model(doc)
+    source = tmp_path / 'quantum.yaml'
+    source.write_text(
+        json.dumps(doc).replace(
+            '"resolution": 5.960464477539063e-08',
+            '"resolution": 0.000000059604644775390625',
+        )
+    )
+    model = n.read_model(source)
+    assert n.view_digest(mapped) == n.view_digest(model)
+    q = Fraction(1, 2**24)
+    for candidate in (model, mapped):
+        request = n.ask(candidate, 'time')
+        assert request.network.units.resolution == q
+        assert request.network.capacity.from_a.value_at(0) == Fraction(
+            '5.960464477539063e-08'
+        )
+        result = run(request, outputs=Outputs(delivery=True))
+        assert result.q == q
+        (attached,) = n.attach(candidate, request, result).studies
+        # NetLab-Model rounds rate times scale up once to whole quanta.
+        assert attached.runs[0].delivery == (
+            {
+                'interval': (0, 1),
+                'leaf': {'demand': 'd', 'expansion': 0},
+                'offered': q,
+                'delivered': q,
+                'excused': 0,
+                'loss': {},
+            },
+        )
+
+
+@pytest.mark.parametrize(
+    'intervals, loss, downtime, mitigation',
+    [
+        ([(0, 4)], 15, 3, ((3, 'mitigation_start'), (4, 'mitigation_end'))),
+        ([(0, 2), (2, 4)], 15, 3, ((3, 'mitigation_start'), (4, 'mitigation_end'))),
+        ([(0, 2), (1, 4)], 15, 3, ((3, 'mitigation_start'), (4, 'mitigation_end'))),
+        ([(0, 2), (3, 5)], 20, 4, ()),
+    ],
+)
+def test_mitigation_deadline_is_per_continuous_drop(
+    intervals, loss, downtime, mitigation
+):
+    doc = model_document(horizon=6, fib=0)
+    doc['network']['nodes']['B']['mitigation_time'] = 3
+    doc['domains']['net']['drain'] = {'hard': 'exclude'}
+    # Different authored failure names still target the same originating node.
+    doc['failures'] = {
+        'blackhole': {'nodes': 'B', 'effect': 'drop'},
+        'also-blackhole': {'nodes': 'B', 'effect': 'drop'},
+    }
+    names = ('blackhole', 'also-blackhole')
+    doc['questions']['time']['outages'] = [
+        {'failures': names[i], 'start': start, 'end': end}
+        for i, (start, end) in enumerate(intervals)
+    ]
+    model = n.build_model(doc)
+    request = n.ask(model, 'time')
+    (study,) = n.attach(model, request, run(request)).studies
+    assert study.value('lost', 0) == loss
+    assert study.value('downtime', 0) == (downtime,)
+    assert (
+        tuple(
+            (event['instant'], event['kind'])
+            for event in study.runs[0].events
+            if event['kind'].startswith('mitigat')
+        )
+        == mitigation
+    )
+
+
+@requires_netgraph
+@pytest.mark.parametrize(
+    'group, group_delay', [('z-other', 5), ('a-other', 5), ('a-other', None)]
+)
+def test_failure_group_name_and_timer_do_not_change_routing(
+    tmp_path, group, group_delay
+):
+    doc = with_fault(model_document(horizon=20, fib=2), 'B-D')
+    doc['domains']['net']['spf_delay'] = 1
+    doc['domains'][group] = {'nodes': 'B', 'failure': {}}
+    if group_delay is not None:
+        doc['domains'][group]['spf_delay'] = group_delay
+    model = n.build_model(doc)
+    request = n.ask(model, 'time')
+    (study,) = n.attach(
+        model, request, run(request, outputs=Outputs(tables_at=(0, 4)))
+    ).studies
+    assert study.value('lost', 1) == 5 * (1 + 2)
+    assert study.value('downtime', 1) == (3,)
+    assert study.value('convergence', 1) == 3
+    record = study.records[study.runs[1].tables_at[1]['table']]
+    assert {row['domain'] for row in record['forwarding']} == {'net'}
+    path = tmp_path / 'model.yaml'
+    path.write_text(n.write_model(model))
+    table = tmp_path / 'table.json'
+    table.write_text(
+        json.dumps({'results': {'snapshot': record}}, default=_document_value)
+    )
+    assert replay(path, table)[0] == (10,)
+
+
+@requires_netgraph
+@pytest.mark.parametrize('capacity, delivered', [(3, 3), (2.5, 2)])
+def test_capacity_rounds_down_in_sim_and_in_its_recorded_replay(
+    tmp_path, capacity, delivered
+):
+    # One link and an offer of 5 at resolution 1: 2.5 holds two whole units.
+    doc = model_document(
+        ('A-B',),
+        capacity=capacity,
+        horizon=1,
+        demands={'d': {'source': 'A', 'destination': 'B', 'rate': 5}},
+    )
+    model = n.build_model(doc)
+    result = run(n.ask(model, 'time'), outputs=Outputs(delivery=True, tables_at=(0,)))
+    (study,) = result.studies
+    (row,) = study.runs
+    assert (row.delivery[0]['offered'], row.delivery[0]['delivered']) == (5, delivered)
+    assert row.loss[0]['volume'] == 5 - delivered
+    path = tmp_path / 'model.yaml'
+    path.write_text(n.write_model(model))
+    table = tmp_path / 'table.json'
+    table.write_text(
+        json.dumps(
+            {'results': {'snapshot': study.records[row.tables_at[0]['table']]}},
+            default=_document_value,
+        )
+    )
+    assert replay(path, table)[0] == (delivered,)
+
+
+def test_positive_capacity_below_one_unit_is_refused_at_the_link():
+    doc = model_document(
+        ('A-B',),
+        capacity=0.75,
+        demands={'d': {'source': 'A', 'destination': 'B', 'rate': 5}},
+    )
+    with pytest.raises(n.Refused) as exc:
+        run(n.ask(n.build_model(doc), 'time'))
+    (issue,) = exc.value.refusals
+    assert (issue.rule, issue.elements, issue.places[0].key_path) == (
+        'range',
+        ('A-B (A, B)',),
+        ('network', 'links', 'A-B', 'capacity'),
+    )
+    assert issue.message == (
+        'A-B (A, B): positive capacity 0.75 is below one unit of the quantum 1 '
+        '(units.resolution)'
+    )
+
+
+def test_capacity_left_below_one_unit_by_a_circuit_cut_is_refused():
+    doc = model_document(
+        ('A-B',),
+        capacity=1.1,
+        horizon=1,
+        fib=0,
+        demands={'d': {'source': 'A', 'destination': 'B', 'rate': 1}},
+    )
+    doc['physical'] = {
+        'here': {},
+        'there': {},
+        'p': {'ends': ['here', 'there']},
+        'q': {'ends': ['here', 'there']},
+    }
+    for node, site in [('A', 'here'), ('B', 'there')]:
+        doc['network']['nodes'][node]['location'] = site
+    # Five of eleven circuits survive: 1.1 * 5 / 11 = 0.5 of a unit.
+    doc['network']['links']['A-B']['via'] = {'p': 6, 'q': 5}
+    doc['failures'] = {'cut': {'physical': 'p'}}
+    doc['questions']['time']['failures'] = ['cut']
+    with pytest.raises(n.Refused) as exc:
+        run(n.ask(n.build_model(doc), 'time'))
+    (issue,) = exc.value.refusals
+    assert issue.places[0].key_path == ('network', 'links', 'A-B', 'capacity')
+    assert 'positive capacity 0.5 is below one unit' in issue.message
+
+
+def test_the_frontend_exports_run_outputs_and_gate_request():
+    from netlab_sim import frontend
+
+    assert frontend.__all__ == ['GateRequest', 'Outputs', 'run']
+
+
+@pytest.mark.parametrize(
+    'options, message',
+    [
+        ({'delivery': 'false'}, r'outputs\.delivery: expected True or False'),
+        ({'delivery': 1}, r'outputs\.delivery: expected True or False'),
+        ({'tables_at': ''}, r'outputs\.tables_at: expected a sequence'),
+        ({'tables_at': '0'}, r'outputs\.tables_at: expected a sequence'),
+        ({'tables_at': 0}, r'outputs\.tables_at: expected a sequence'),
+        ({'tables_at': (0, True)}, r'outputs\.tables_at\[1\]: expected a finite'),
+        ({'tables_at': ('0',)}, r'outputs\.tables_at\[0\]: expected a finite'),
+        ({'tables_at': (float('nan'),)}, r'outputs\.tables_at\[0\]'),
+    ],
+)
+def test_outputs_refuse_undecided_values_when_built(options, message):
+    with pytest.raises(ValueError, match=message):
+        Outputs(**options)
+
+
+@pytest.mark.parametrize('far', [10**350, Fraction(10**350, 3)])
+def test_a_huge_exact_offset_is_refused_by_index_against_the_horizon(far):
+    outputs = Outputs(tables_at=(0, far))
+    request = n.ask(n.build_model(model_document()), 'time')
+    with pytest.raises(
+        ValueError,
+        match=r'^outputs\.tables_at\[1\]: expected a distinct offset in \[0, horizon\)',
+    ):
+        run(request, outputs=outputs)
+
+
+def test_outputs_keep_a_sequence_of_offsets_as_a_tuple():
+    outputs = Outputs(delivery=True, tables_at=[0, Fraction(1, 2), 0.25])
+    assert outputs.tables_at == (0, Fraction(1, 2), 0.25)
+    assert Outputs() == Outputs(delivery=False, tables_at=())
+
+
+@pytest.mark.parametrize(
+    'capacity,lost_circuits,surviving,offer,delivered',
+    [
+        (3.2999999999999994, 6, 5, 3, 1),
+        # Exactly 1.5 units survive and the capacity rounds down to one.
+        (3.3, 6, 5, 3, 1),
+        # Rounding the remaining capacity to float would land on a whole unit.
+        (2.2857142857142856, 1, 7, 2, 1),
+        (4.4, 6, 5, 3, 2),
+    ],
+)
+def test_partial_circuit_capacity_rounds_down(
+    capacity, lost_circuits, surviving, offer, delivered
+):
+    doc = model_document(
+        ('A-B',),
+        capacity=capacity,
+        horizon=1,
+        fib=0,
+        demands={'d': {'source': 'A', 'destination': 'B', 'rate': offer}},
+    )
+    doc['physical'] = {
+        'here': {},
+        'there': {},
+        'p': {'ends': ['here', 'there']},
+        'q': {'ends': ['here', 'there']},
+    }
+    for node, site in [('A', 'here'), ('B', 'there')]:
+        doc['network']['nodes'][node]['location'] = site
+    doc['network']['links']['A-B']['via'] = {'p': lost_circuits, 'q': surviving}
+    doc['failures'] = {'cut': {'physical': 'p'}}
+    doc['questions']['time']['failures'] = ['cut']
+    model = n.build_model(doc)
+    request = n.ask(model, 'time')
+    expected = Fraction(str(capacity)) * surviving / (lost_circuits + surviving)
+    assert expected // 1 == delivered
+    if lost_circuits == 1:
+        assert expected == Fraction(19999999999999999, 10000000000000000)
+        assert float(expected) == 2
+    case = request.studies[0].cases
+    assert n.case_capacities(request, case.circuits[1]) == {0: expected}
+    (study,) = n.attach(
+        model, request, run(request, outputs=Outputs(delivery=True))
+    ).studies
+    assert study.runs[0].delivery[0]['delivered'] == offer
+    assert study.runs[1].delivery[0]['delivered'] == delivered
+    assert study.value('lost', 1) == offer - delivered
+
+    question = doc['questions']['time']
+    del question['failures']
+    question['outages'] = [{'failures': 'cut', 'start': 0.25, 'end': 0.75}]
+    model = n.build_model(doc)
+    request = n.ask(model, 'time')
+    (published,) = projected_studies(model, n.attach(model, request, run(request)))
+    (timed,) = published['runs']
+    assert timed['loss'][0]['volume'] == (1 if offer - delivered == 2 else '1/2')
+    assert timed['downtime'][0]['duration'] == '1/2'
+    assert [
+        (row['instant'], row['element'], row['change']) for row in timed['events']
+    ] == [
+        (
+            '1/4',
+            {'physical': 'p'},
+            {
+                'circuits': [
+                    {'link': {'link': 'A-B'}, 'carrier': 'p', 'down': lost_circuits}
+                ],
+            },
+        ),
+        ('3/4', {'physical': 'p'}, {'circuits': []}),
+    ]
+
+
+def test_ambiguous_loop_share_refusal_uses_model_router_and_demand():
+    links = ('S-U', 'S-X', 'U-M', 'X-M', 'M-D-fast', 'M-D-slow', 'U-D')
+    doc = with_fault(
+        model_document(
+            links,
+            capacity=100,
+            horizon=8,
+            fib=5,
+            demands={'video': {'source': 'S', 'destination': 'D', 'rate': 2}},
+        ),
+        'M-D-fast',
+    )
+    doc['network']['links']['M-D-slow']['metric'] = 4
+    doc['network']['links']['U-D']['metric'] = 3
+    doc['network']['nodes']['M']['fib_update_time'] = 0
+    with pytest.raises(n.Refused) as exc:
+        run(n.ask(n.build_model(doc), 'time'))
+    (issue,) = exc.value.refusals
+    assert (issue.rule, issue.elements, issue.places[0].key_path) == (
+        'release-1',
+        ('M', 'video'),
+        ('demands', 'video'),
+    )
+    assert 'loop shares' in issue.message
+    for node in doc['network']['nodes'].values():
+        node['fib_update_time'] = 0
+    model = n.build_model(doc)
+    request = n.ask(model, 'time')
+    (study,) = n.attach(
+        model, request, run(request, outputs=Outputs(delivery=True))
+    ).studies
+    assert study.runs[1].delivery[0]['delivered'] == 2
+
+
+@requires_netgraph
+def test_holder_does_not_add_capture_routers_or_change_fault_timing(tmp_path):
+    doc = with_fault(model_document(horizon=2, fib=0), 'B-D')
+    doc['network']['nodes'] = {'pop': {'nodes': doc['network']['nodes']}}
+    for link in doc['network']['links'].values():
+        link['ends'] = [f'pop/{node}' for node in link['ends']]
+    doc['demands']['d'].update(source='pop/A', destination='pop/D')
+    model = n.build_model(doc)
+    request = n.ask(model, 'time')
+    (study,) = n.attach(
+        model, request, run(request, outputs=Outputs(tables_at=(0,)))
+    ).studies
+    assert (study.value('lost', 0), study.value('lost', 1)) == (0, 0)
+    record = study.records[study.runs[0].tables_at[0]['table']]
+    assert {row['node'] for row in record['forwarding']} == {
+        f'pop/{node}' for node in 'ABCD'
+    }
+    path = tmp_path / 'model.yaml'
+    path.write_text(n.write_model(model))
+    table = tmp_path / 'table.json'
+    table.write_text(
+        json.dumps({'results': {'snapshot': record}}, default=_document_value)
+    )
+    assert replay(path, table)[0] == (10,)
+
+
+def test_tied_peak_directions_of_one_expanded_link_use_sender_and_peer_order():
+    doc = model_document(
+        ('A-B', 'A-C'),
+        capacity=10,
+        demands={
+            a + b: {'source': a, 'destination': b, 'rate': 2}
+            for a, b in ('AB', 'BA', 'AC', 'CA')
+        },
+    )
+    doc['network']['links'] = {'fan': {'ends': ['A', ['B', 'C']], 'capacity': 10}}
+    model = n.build_model(doc)
+    request = n.ask(model, 'time')
+    result = run(request)
+    (study,) = n.attach(model, request, result).studies
+    assert study.runs[0].peak == {
+        'utilization': Fraction(1, 5),
+        'start': 0,
+        'directions': tuple(
+            {'link': 'fan', 'from': a, 'to': b} for a, b in ('AB', 'AC', 'BA', 'CA')
+        ),
+    }
+
+
+def test_simultaneous_events_use_typed_target_order_in_either_input_order():
+    doc = model_document(
+        ('A-B',),
+        horizon=1,
+        demands={
+            'd': {'source': 'A', 'destination': 'B', 'rate': 10},
+        },
+    )
+    doc['network']['links'] = {
+        'wire': {'ends': ['A', 'B'], 'capacity': 10, 'count': 10}
+    }
+    doc['failures'] = {'left': {'links': 'wire[2]'}, 'right': {'links': 'wire[10]'}}
+    for names in [('left', 'right'), ('right', 'left')]:
+        doc['questions']['time']['outages'] = [
+            {'failures': name, 'start': 0} for name in names
+        ]
+        model = n.build_model(doc)
+        request = n.ask(model, 'time')
+        (study,) = n.attach(model, request, run(request)).studies
+        first, second = study.runs[0].events
+        assert (first['position'], first['element']) == (1, {'link': 'wire[2]'})
+        assert first['change'] == {'down': targets(links=('wire[2]', 'wire[10]'))}
+        assert (second['position'], second['element'], second['batch']) == (
+            2,
+            {'link': 'wire[10]'},
+            1,
+        )
+        assert 'change' not in second
+
+
+def test_float_capture_offset_is_fraction_in_producer_and_fraction_text_in_document():
+    request = n.ask(n.build_model(model_document()), 'time')
+    (row,) = run(request, outputs=Outputs(tables_at=(0.06,))).studies[0].runs
+    expected = Fraction(1080863910568919, 18014398509481984)
+    (capture,) = row.tables_at
+    assert type(capture['instant']) is Fraction
+    assert type(row.run['requested_tables'][0]) is Fraction
+    assert capture['instant'] == expected
+    assert row.run['requested_tables'] == (expected,)
+    recorded = row.record()
+    assert recorded['run']['requested_tables'] == (str(expected),)
+    assert recorded['tables_at'][0]['instant'] == str(expected)
+
+
+@requires_netgraph
+@pytest.mark.parametrize(
+    'rate, scale, amounts',
+    [
+        (0.14, 100, (7, 7)),
+        (0.1449999999999999, 100, (8, 7)),
+        (0.145, 100, (8, 7)),
+        (100, 0.145, (8, 7)),
+    ],
+)
+def test_time_uses_the_bound_pair_offer_and_split(mocker, rate, scale, amounts):
+    doc = model_document(
+        ('A-B', 'A-C'),
+        horizon=1,
+        demands={
+            'd': {
+                'source': 'A',
+                'destination': ['B', 'C'],
+                'mode': 'pairwise',
+                'rate': rate,
+                'scale': scale,
+            },
+        },
+    )
+    model = n.build_model(doc)
+    request = n.ask(model, 'time')
+    # The module rounds the decimal offer up once: 14 stays 14, 14.4999... is 15.
+    declared = -(-Fraction(str(rate)) * Fraction(str(scale)) // 1)
+    assert declared == sum(amounts)
+    pairs = request.pairs
+    spy = mocker.spy(type(pairs), 'units')
+    result = run(request, outputs=Outputs(delivery=True, tables_at=(0,)))
+    spy.assert_called_once_with(pairs, Fraction(1))
+    (study,) = n.attach(model, request, result).studies
+    (row,) = study.runs
+    record = study.records[row.tables_at[0]['table']]
+    assert tuple(item['delivered'] for item in row.delivery) == amounts
+    assert (
+        tuple(item['sources'][0]['units'] for item in record['offers']['rows'])
+        == amounts
+    )
+    # Ask static replay to use its own bound offer, not the Sim record's offer.
+    static_record = {key: value for key, value in record.items() if key != 'offers'}
+    replay_req = n.ask(
+        model,
+        'replay',
+        results=n.build_results({'results': {'snapshot': static_record}}),
+    )
+    (static,) = answer_replay(model, replay_req).studies
+    assert tuple(static.leaf_value('delivered', 0)) == amounts
+
+
+def test_drawn_link_process_is_executed_for_each_occurrence_but_not_for_control():
+    doc = model_document(
+        ('A-B',),
+        horizon=16,
+        fib=0,
+        demands={
+            'd': {'source': 'A', 'destination': 'B', 'rate': 5},
+        },
+    )
+    doc['network']['links']['A-B'].update(
+        time_to_failure={'mean': 5, 'distribution': 'constant'},
+        time_to_repair={'mean': 2, 'distribution': 'constant'},
+    )
+    doc['questions']['time'].update(
+        random_failures={'links': 'A-B'}, seed=91, iterations=2
+    )
+    model = n.build_model(doc)
+    request = n.ask(model, 'time')
+    answer = n.attach(model, request, run(request))
+    (study,) = answer.studies
+    # Process faults start later, so each run's source case is healthy. The
+    # undrawn control counts zero and each occurrence counts its own draw.
+    (published,) = projected_studies(model, answer)
+    assert [row['case'] for row in published['runs']] == [
+        source_case(count=0),
+        source_case(count=1),
+        source_case(count=1),
+    ]
+    control, *draws = study.runs
+    assert control.context['control'] is True
+    assert study.value('lost', 0, control=True) == 0
+    assert study.value('downtime', 0, control=True) == (0,)
+    assert control.events == ()
+    assert [row.context['occurrence'] for row in draws] == [0, 1]
+    for i, row in enumerate(draws):
+        assert study.value('lost', 0, occurrence=i) == 5 * (2 + 2)
+        assert study.value('downtime', 0, occurrence=i) == (4,)
+        assert [(event['instant'], event['kind']) for event in row.events] == [
+            (5, 'failed'),
+            (7, 'repaired'),
+            (12, 'failed'),
+            (14, 'repaired'),
+        ]
+
+
+def test_drawn_faults_follow_the_document_seed():
+    # The study seed is written in the document; the run takes no seed of
+    # its own, and the module draws each occurrence's faults from it.
+    doc = model_document(
+        ('A-B',),
+        horizon=50,
+        fib=0,
+        demands={'d': {'source': 'A', 'destination': 'B', 'rate': 5}},
+    )
+    doc['network']['links']['A-B'].update(
+        time_to_failure={'mean': 5}, time_to_repair={'mean': 2}
+    )
+    doc['questions']['time'].update(
+        random_failures={'links': 'A-B'}, seed=91, iterations=1
+    )
+
+    def failures(model):
+        request = n.ask(model, 'time')
+        (study,) = n.attach(model, request, run(request)).studies
+        (timed,) = (r for r in request.studies[0].time_runs if not r.control)
+        drawn = [
+            fault.start
+            for fault in timed.process_faults(model, request.time)
+            if fault.start < 50
+        ]
+        seen = [e['instant'] for e in study.runs[1].events if e['kind'] == 'failed']
+        assert seen == drawn
+        return seen
+
+    model = n.build_model(doc)
+    first = failures(model)
+    assert first and first == failures(n.build_model(doc))
+    assert failures(model.with_seed('time', 92)) != first
+    with pytest.raises(TypeError, match='seed'):
+        run(n.ask(model, 'time'), seed=92)
+
+
+def test_nonsettling_capacity_sharing_refuses_with_model_claims_and_links():
+    def request(ab):
+        doc = model_document(
+            ('A-B', 'B-C', 'C-D', 'D-A'),
+            horizon=1,
+            demands={
+                'a': {'source': 'A', 'destination': 'D', 'rate': 1},
+                'b': {'source': 'C', 'destination': 'B', 'rate': 2},
+            },
+        )
+        for (link, wire), capacity in zip(
+            doc['network']['links'].items(),
+            (ab, 20, 2, 20),
+            strict=True,
+        ):
+            sender, receiver = wire['ends']
+            doc['network']['links'][link]['capacity'] = {sender: capacity, receiver: 0}
+        return n.ask(n.build_model(doc), 'time')
+
+    control = request(20)
+    (study,) = n.attach(
+        control.model, control, run(control, outputs=Outputs(delivery=True))
+    ).studies
+    assert tuple(row['delivered'] for row in study.runs[0].delivery) == (1, 1)
+    assert study.value('lost', 0) == 1
+
+    with pytest.raises(n.Refused) as exc:
+        run(request(1))
+    (issue,) = exc.value.refusals
+    assert issue.rule == 'release-1'
+    assert issue.message == (
+        'Capacity sharing did not settle at priority 0 for demands a, b '
+        'on links A-B (A, B), C-D (C, D)'
+    )
+    assert issue.elements == ('a', 'b', 'A-B (A, B)', 'C-D (C, D)')
+    assert tuple(place.key_path for place in issue.places) == (
+        ('network', 'links', 'A-B', 'capacity'),
+        ('network', 'links', 'C-D', 'capacity'),
+        ('demands', 'a'),
+        ('demands', 'b'),
+    )
+
+
+@pytest.mark.parametrize('group', ['a_failures', 'z_failures'])
+def test_unsupported_routing_domains_are_located_not_failure_groups(group):
+    doc = model_document()
+    forwarding = {'routing': 'shortest_paths', 'admission': 'none'}
+    doc['domains'] = {
+        'left': {'nodes': 'A', 'forwarding': forwarding},
+        'right': {'nodes': 'D', 'forwarding': forwarding},
+        group: {'nodes': 'B', 'failure': {}},
+    }
+    request = n.ask(n.build_model(doc), 'time')
+    with pytest.raises(n.Refused) as exc:
+        run(request)
+    (issue,) = exc.value.refusals
+    assert (issue.rule, issue.message, issue.elements) == (
+        'release-1',
+        'Domain-scoped routing is unavailable for left, right',
+        ('left', 'right'),
+    )
+    assert tuple(place.key_path for place in issue.places) == (
+        ('domains', 'left'),
+        ('domains', 'right'),
+    )
+
+
+@pytest.mark.parametrize(
+    'options,status,covered',
+    [
+        ({'baseline_iterations': 1}, 'incomplete_baseline', (0, 0)),
+        ({'event_budget': 3}, 'budget_exceeded', (0, 0)),
+    ],
+)
+def test_time_stops_attach_without_inventing_coverage(options, status, covered):
+    doc = with_fault(model_document(time='ms', horizon=100, fib=50), 'B-D')
+    model = n.build_model(doc)
+    request = n.ask(model, 'time')
+    outputs = Outputs(delivery=True, tables_at=(0, 60))
+    answer = n.attach(model, request, run(request, outputs=outputs, **options))
+    (study,) = answer.studies
+    cut = study.runs[1]
+    assert (cut.run['status'], cut.covered, cut.run['horizon']) == (
+        status,
+        covered,
+        100,
+    )
+    assert study.value('convergence', 1) is None
+    assert cut.loss == cut.downtime == cut.delivery == cut.events == ()
+    assert cut.peak is None
+    assert study.value('lost', 1) is None
+    assert cut.tables_at == tuple(
+        {'instant': t, 'reason': cut.run.get('reason', status)} for t in (0, 60)
+    )
+    assert cut.convergence == {'reason': cut.run.get('reason', status)}
+    control = n.attach(model, request, run(request, outputs=outputs)).studies[0]
+    assert control.value('convergence', 1) == 50
+    (published,) = projected_studies(model, answer)
+    exported = published['runs'][1]
+    assert exported['run']['status'] == status and exported['run']['covered'] == list(
+        covered
+    )
+    assert exported['loss'] == exported['downtime'] == exported['delivery'] == []
+    assert 'peak' not in exported
+    assert exported['tables_at'] == [
+        {
+            'instant': t,
+            'status': 'not_captured',
+            'reason': cut.run.get('reason', status),
+        }
+        for t in (0, 60)
+    ]
+    assert published['records'].keys() == {
+        entry['table']
+        for entry in published['runs'][0]['tables_at']
+        if 'table' in entry
+    }
+
+
+@pytest.mark.parametrize(
+    'quiet,status',
+    [(None, 'converged'), (50, 'converged'), (51, 'deadline_exceeded')],
+)
+def test_the_question_quiet_time_decides_convergence(quiet, status):
+    # The cut's last FIB update is at 50 ms and coverage ends at 100 ms, so
+    # the final stretch without events lasts 50 ms: it meets the default 0
+    # and 50, not 51. The document decides; a run option cannot.
+    doc = with_fault(model_document(time='ms', horizon=100, fib=50), 'B-D')
+    if quiet is not None:
+        doc['questions']['time']['quiet_time'] = quiet
+    model = n.build_model(doc)
+    request = n.ask(model, 'time')
+    assert request.time.quiet_time == (quiet or 0)
+    with pytest.raises(TypeError, match='quiet'):
+        run(request, quiet=60)
+    answer = n.attach(model, request, run(request))
+    (study,) = answer.studies
+    cut = study.runs[1]
+    assert (cut.run['status'], cut.run['quiet_time']) == (status, quiet or 0)
+    assert dict(cut.convergence) == (
+        {'start': 50, 'last_fib_update': 50}
+        if status == 'converged'
+        else {'last_fib_update': 50, 'reason': 'deadline_exceeded'}
+    )
+    assert study.value('convergence', 1) == (50 if status == 'converged' else None)
+    assert study.runs[0].run['status'] == 'converged'
+
+
+def outage_line(effect, start, end, quiet, *, time='s', horizon=10):
+    """A sends 4 to C over `wire`; the outage takes it down or drops on it.
+
+    With effect `backup`, it drops on a costlier parallel link that carries
+    nothing, so neither forwarding nor delivery changes.
+    """
+    links = {'wire': {'ends': ['A', 'C'], 'capacity': 10, 'metric': 1}}
+    cut = 'wire'
+    if effect == 'backup':
+        links['backup'] = {**links['wire'], 'metric': 2}
+        cut = 'backup'
+    if effect != 'down':
+        links[cut]['mitigation_time'] = 'never'
+    question = {
+        'type': 'loss_over_time',
+        'demands': 'use',
+        'horizon': horizon,
+        'outages': [{'failures': 'cut', 'start': start, 'end': end}],
+    }
+    if quiet is not None:
+        question['quiet_time'] = quiet
+    return {
+        'units': {'time': time, 'resolution': 1},
+        'network': {
+            'nodes': {
+                node: {'detection_time': 0, 'fib_update_time': 0} for node in 'AC'
+            },
+            'links': links,
+        },
+        'domains': {
+            'ip': {
+                'nodes': '**',
+                'spf_delay': 0,
+                'forwarding': {'routing': 'shortest_paths', 'admission': 'none'},
+            }
+        },
+        'demands': {'use': {'source': 'A', 'destination': 'C', 'rate': 4}},
+        'failures': {
+            'cut': {'links': cut, 'effect': 'drop' if effect == 'backup' else effect}
+        },
+        'questions': {'q': question},
+    }
+
+
+def quiet_outcome(doc, **outputs):
+    model = n.build_model(doc)
+    request = n.ask(model, 'q')
+    (study,) = n.attach(model, request, run(request, **outputs)).studies
+    (result,) = study.runs
+    return result
+
+
+@pytest.mark.parametrize('time', ['s', 'ms'])
+@pytest.mark.parametrize('quiet,start', [(3, None), (2, 8)])
+def test_an_event_that_keeps_forwarding_still_restarts_the_quiet_interval(
+    quiet, start, time
+):
+    # The backup link drops over [6, 8) while traffic stays on the wire: no
+    # forwarding or delivery changes, but both outage events change the
+    # network's state. The last one at 8 leaves 2 of the horizon 10, short of
+    # 3. A table capture at 9 and the end of coverage are no events.
+    result = quiet_outcome(
+        outage_line('backup', 6, 8, quiet, time=time),
+        outputs=Outputs(tables_at=(0, 9)),
+    )
+    assert [(e['instant'], e['kind']) for e in result.events] == [
+        (6, 'outage_start'),
+        (8, 'outage_end'),
+    ]
+    assert result.loss[0]['volume'] == 0
+    assert result.run['quiet_time'] == quiet
+    assert dict(result.convergence) == (
+        {'reason': 'deadline_exceeded'} if start is None else {'start': start}
+    )
+    assert result.run['status'] == (
+        'deadline_exceeded' if start is None else 'converged'
+    )
+
+
+@pytest.mark.parametrize('time', ['s', 'ms'])
+@pytest.mark.parametrize('effect', ['down', 'drop'])
+def test_the_quiet_interval_starts_at_the_last_event_on_a_working_line(effect, time):
+    # Each outage of the carrying wire changes delivery at both ends, so the
+    # quiet interval starts at its end; it settles once it lasts quiet_time.
+    cases = [
+        (6, 8, 3, 10, None),
+        (5, 8, 3, 10, None),
+        (5, 7, 3, 10, 7),
+        (4, 7, 3, 10, 7),
+        (6, 8, 2, 10, 8),
+        (6, 8, None, 10, 8),
+        (6, 8, 0, 10, 8),
+        (3, 6, 3, 10, 6),
+        (6, 10, 3, 10, 6),
+        (0.6, 0.7, 0.3, 1, 0.7),
+        (0.6, 0.7, 0.3001, 1, None),
+    ]
+    observed, expected = [], []
+    for start, end, quiet, horizon, converged in cases:
+        result = quiet_outcome(
+            outage_line(effect, start, end, quiet, time=time, horizon=horizon)
+        )
+        events = [e['instant'] for e in result.events]
+        observed.append(
+            (events, result.loss[0]['volume'], result.convergence.get('start'))
+        )
+        a, b = Fraction(str(start)), Fraction(str(end))
+        expected.append(
+            (
+                [a, b] if end < horizon else [a],
+                4 * (b - a),
+                None if converged is None else Fraction(str(converged)),
+            )
+        )
+    assert observed == expected
+
+
+@pytest.mark.parametrize('budget,end,loss', [(0, 20, 0), (8, 70, 250)])
+def test_budget_stop_preserves_prefix_and_excludes_the_unprocessed_instant(
+    budget,
+    end,
+    loss,
+):
+    doc = with_fault(model_document(time='ms', horizon=100, fib=50), 'B-D')
+    doc['questions']['time'].pop('failures')
+    doc['questions']['time']['outages'] = [{'failures': 'cut', 'start': 20}]
+    model = n.build_model(doc)
+    request = n.ask(model, 'time')
+    result = run(request, event_budget=budget, outputs=Outputs(tables_at=(10, end)))
+    answer = n.attach(model, request, result)
+    (study,) = answer.studies
+    (row,) = study.runs
+    assert (row.run['status'], row.covered, row.run['horizon']) == (
+        'budget_exceeded',
+        (0, end),
+        100,
+    )
+    available, stopped = row.tables_at
+    assert available['instant'] == 10 and available['table'] in study.records
+    assert stopped == {'instant': end, 'reason': 'budget_exceeded'}
+    assert row.convergence == {'reason': 'budget_exceeded'}
+    assert [(event['instant'], event['kind']) for event in row.events] == (
+        [(20, 'outage_start')] if loss else []
+    )
+    assert study.value('lost', 0) == loss
+    assert study.value('downtime', 0) == (50 if loss else 0,)
+    assert study.value('peak', 0) == Fraction(5, 11)
+    assert n.attach(model, request, run(request)).studies[0].value('lost', 0) == 250
+    (published,) = projected_studies(model, answer)
+    (exported,) = published['runs']
+    assert exported['run']['status'] == 'budget_exceeded'
+    assert exported['run']['covered'] == [0, end]
+    assert exported['loss'][0]['volume'] == loss
+    assert exported['tables_at'] == [
+        {'instant': 10, 'status': 'recorded', 'table': available['table']},
+        {'instant': end, 'status': 'not_captured', 'reason': 'budget_exceeded'},
+    ]
+
+
+def maintenance_document():
+    doc = model_document(
+        ('A-B', 'B-D', 'A-C', 'C-D', 'A-E', 'E-D'),
+        demands={'gold': {'source': 'A', 'destination': 'D', 'rate': 8}},
+        capacity=10,
+        horizon=200,
+        fib=0,
+    )
+    for rank, node in enumerate('BCE', 1):
+        doc['network']['nodes'][node]['attrs'] = {'rank': rank}
+    doc['domains']['net']['drain'] = {'hard': 'exclude'}
+    doc['failures'] = {
+        'any-link': {'links': '**', 'any': 1},
+        'cd': {'links': 'C-D'},
+        'ae': {'links': 'A-E'},
+    }
+    doc['maintenance'] = {
+        'upgrade': {
+            'select': {'nodes': ['B', 'C', 'E']},
+            'drain': 'hard',
+            'duration': 60,
+            'order': ['attrs.rank'],
+            'gate': 'operating',
+        }
+    }
+    doc['questions']['operating'] = {
+        'questions': {
+            'one-more': {
+                'type': 'placement',
+                'demands': 'gold',
+                'failures': ['any-link'],
+                'max_loss': {'gold': 0},
+            }
+        }
+    }
+    doc['questions']['time']['maintenance'] = ['upgrade']
+    return doc
+
+
+def gold_violations(call, surviving, extra_links=()):
+    if len(surviving) >= 2:
+        return ()
+    # Case zero is the zero-weight healthy control. The one-link cuts follow
+    # address order. If only one path survives, either of its links loses all gold.
+    wires = ('A-B', 'A-C', 'A-E', 'B-D', 'C-D', 'E-D', *extra_links)
+    hits = [
+        i
+        for i, wire in enumerate(wires, 1)
+        if not surviving or surviving[0] in wire.split('-')
+    ]
+    return (
+        {
+            'question': 'operating/one-more',
+            'violations': tuple(
+                {
+                    'state': call.candidate_case.drains.tasks,
+                    'study': 'any-link',
+                    'case': case,
+                    'bound': 'max_loss',
+                    'demands': 'gold',
+                    'value': 8,
+                    'limit': 0,
+                }
+                for case in hits
+            ),
+        },
+    )
+
+
+@pytest.mark.parametrize('outages,lost', [(False, 0), (True, 80)])
+def test_bound_plan_gate_sees_candidate_and_effective_state(outages, lost, tmp_path):
+    doc = maintenance_document()
+    if outages:
+        doc['questions']['time']['outages'] = [
+            {'failures': 'cd', 'start': 30, 'end': 90},
+            {'failures': 'ae', 'start': 40, 'end': 50},
+        ]
+    model = n.build_model(doc)
+    if not outages:
+        path = tmp_path / 'maintenance.yaml'
+        path.write_text(n.write_model(model))
+        model = n.read_model(path)
+    request = n.ask(model, 'time')
+    calls = []
+
+    def node_names(rows):
+        return tuple(model.nodes.addresses[index] for index in rows)
+
+    def gate(call):
+        assert call.questions == ('operating/one-more',)
+        cut = tuple(model.links.addresses[index] for index in call.case.failures.links)
+        current = node_names(call.case.drains.exclude.nodes)
+        admitted = tuple(task.identity[-1] for task in call.admitted)
+        candidate = None if call.candidate is None else call.candidate.identity[-1]
+        effect = (
+            ()
+            if call.candidate_effect is None
+            else node_names(call.candidate_effect.exclude.nodes)
+        )
+        assert effect == (() if candidate is None else (candidate,))
+        masked = node_names(call.candidate_case.drains.exclude.nodes)
+        assert set(masked) == set(current) | set(effect)
+        calls.append((call.time, cut, current, admitted, candidate))
+        surviving = tuple(
+            node
+            for node in 'BCE'
+            if node not in masked and not {f'A-{node}', f'{node}-D'}.intersection(cut)
+        )
+        return gold_violations(call, surviving)
+
+    (study,) = n.attach(model, request, run(request, gate=gate)).studies
+    (row,) = study.runs
+    assert calls[:3] == [
+        (0, (), (), (), 'B'),
+        (0, (), ('B',), ('B',), 'C'),
+        (0, (), ('B',), ('B',), 'E'),
+    ]
+    assert [entry for entry in calls if entry[0] == 60][:2] == [
+        (60, ('C-D',) if outages else (), (), (), 'C'),
+        (60, ('C-D',) if outages else (), ('C',), ('C',), 'E'),
+    ]
+    assert (120, (), (), (), 'E') in calls
+    if outages:
+        assert (30, ('C-D',), ('B',), (), None) in calls
+        assert not any(entry[0] == 30 and entry[-1] is not None for entry in calls)
+    task_events = [
+        (e['instant'], e['kind'], e['element']['task'][-1])
+        for e in row.events
+        if e['kind'] in {'task_start', 'task_end'}
+    ]
+    assert task_events == [
+        (0, 'task_start', 'B'),
+        (60, 'task_end', 'B'),
+        (60, 'task_start', 'C'),
+        (120, 'task_end', 'C'),
+        (120, 'task_start', 'E'),
+        (180, 'task_end', 'E'),
+    ]
+    first_wait = next(e for e in row.events if e['kind'] == 'task_wait')
+    assert first_wait['instant'] == 0 and first_wait['element']['task'][-1] == 'C'
+    assert first_wait['reason'] == {
+        'kind': 'gate',
+        'checks': (
+            {
+                'question': 'operating/one-more',
+                'violations': tuple(
+                    {
+                        'state': (('upgrade', 'nodes', 'B'), ('upgrade', 'nodes', 'C')),
+                        'study': 'any-link',
+                        'case': case,
+                        'bound': 'max_loss',
+                        'demands': 'gold',
+                        'value': 8,
+                        'limit': 0,
+                    }
+                    for case in (3, 6)
+                ),
+            },
+        ),
+    }
+    assert study.value('lost', 0) == lost
+    assert study.value('downtime', 0) == (10 if outages else 0,)
+
+
+def test_gate_wait_keeps_evidence_from_each_callback_return():
+    model = n.build_model(maintenance_document())
+    request = n.ask(model, 'time')
+    shared = {'question': 'operating/one-more', 'violations': [{}, {}]}
+    expected = [(0, 'C', (3, 6)), (0, 'E', (2, 5)), (60, 'E', (1, 4))]
+
+    def run_with(reuse):
+        returned = []
+
+        def gate(call):
+            drained = {task[-1] for task in call.candidate_case.drains.tasks}
+            result = gold_violations(call, tuple(sorted(set('BCE') - drained)))
+            if not result:
+                return ()
+            (entry,) = result
+            returned.append(
+                (
+                    call.time,
+                    call.candidate.identity[-1],
+                    tuple(v['case'] for v in entry['violations']),
+                )
+            )
+            if reuse:
+                for cached, current in zip(
+                    shared['violations'], entry['violations'], strict=True
+                ):
+                    cached.update(current)
+                return (shared,)
+            return result
+
+        (study,) = projected_studies(
+            model, n.attach(model, request, run(request, gate=gate))
+        )
+        (row,) = study['runs']
+        waits = [
+            (
+                e['instant'],
+                e['element']['task'][-1],
+                tuple(v['case'] for v in e['reason']['checks'][0]['violations']),
+            )
+            for e in row['events']
+            if e['kind'] == 'task_wait'
+        ]
+        assert returned == expected
+        return waits
+
+    assert run_with(False) == run_with(True) == expected
+
+
+def test_overlapping_gate_groups_ask_each_question_once_per_candidate():
+    doc = maintenance_document()
+    questions = doc['questions']['operating']['questions']
+    questions['inner'] = {'questions': {'load': dict(questions['one-more'])}}
+    west = doc['maintenance']['upgrade']
+    west['select'] = {'nodes': 'B'}
+    doc['maintenance']['east'] = {
+        **west,
+        'select': {'nodes': 'C'},
+        'gate': 'operating/inner',
+    }
+    doc['questions']['time']['maintenance'].append('east')
+    model = n.build_model(doc)
+    request = n.ask(model, 'time')
+    calls = []
+
+    def gate(call):
+        calls.append((call.time, call.candidate.identity[-1], call.questions))
+        return ()
+
+    (study,) = n.attach(model, request, run(request, gate=gate)).studies
+    names = ('operating/inner/load', 'operating/one-more')
+    assert calls == [(0, 'B', names), (0, 'C', names)]
+    assert [
+        row['element']['task'][-1]
+        for row in study.runs[0].events
+        if row['kind'] == 'task_start'
+    ] == ['B', 'C']
+
+
+def test_gated_plan_without_callback_refuses_and_refused_gate_keeps_coverage():
+    doc = maintenance_document()
+    doc['maintenance']['upgrade']['windows'] = [{'start': 10, 'end': 200}]
+    model = n.build_model(doc)
+    request = n.ask(model, 'time')
+    with pytest.raises(n.Refused) as refused:
+        run(request)
+    (issue,) = refused.value.refusals
+    assert 'netlab run' in issue.message
+    assert issue.places[0].key_path == ('maintenance', 'upgrade', 'gate')
+    result = run(
+        request,
+        gate=lambda _: (
+            {
+                'kind': 'gate_refused',
+                'question': 'operating/one-more',
+                'message': 'unproved',
+                'q': 1,
+                'cases': ({'state': (), 'study': 'any-link', 'case': 1},),
+            },
+        ),
+        outputs=Outputs(tables_at=(9, 10)),
+    )
+    answer = n.attach(model, request, result)
+    (study,) = answer.studies
+    (row,) = study.runs
+    assert (row.run['status'], row.covered, row.run['horizon']) == (
+        'gate_refused',
+        (0, 10),
+        200,
+    )
+    assert row.run['reason'] == {
+        'kind': 'gate',
+        'checks': (
+            {
+                'kind': 'gate_refused',
+                'question': 'operating/one-more',
+                'message': 'unproved',
+                'q': 1,
+                'cases': ({'state': (), 'study': 'any-link', 'case': 1},),
+            },
+        ),
+    }
+    assert row.tables_at[-1] == {'instant': 10, 'reason': row.run['reason']}
+    assert study.value('lost', 0) == 0
+    assert not any(event['kind'] == 'task_start' for event in row.events)
+    assert study.value('convergence', 0) is None
+    (published,) = projected_studies(model, answer)
+    (exported,) = published['runs']
+    reason = {
+        'kind': 'gate',
+        'checks': [
+            {
+                'kind': 'gate_refused',
+                'question': 'operating/one-more',
+                'message': 'unproved',
+                'q': 1,
+                'cases': [{'state': [], 'study': 'any-link', 'case': 1}],
+            }
+        ],
+    }
+    assert exported['run']['reason'] == exported['convergence']['reason'] == reason
+    assert exported['tables_at'][-1] == {
+        'instant': 10,
+        'status': 'not_captured',
+        'reason': reason,
+    }
+
+
+def test_standalone_command_refuses_gate_and_selects_only_time_questions(tmp_path):
+    doc = maintenance_document()
+    doc['questions']['plain'] = {
+        'type': 'loss_over_time',
+        'horizon': 10,
+        'demands': 'gold',
+    }
+    path = tmp_path / 'model.yaml'
+    path.write_text(n.write_model(n.build_model(doc)))
+
+    def invoke(*args):
+        return subprocess.run(
+            [sys.executable, '-m', 'netlab_sim', 'run', str(path), *args],
+            cwd=tmp_path,
+            capture_output=True,
+            text=True,
+            timeout=15,
+            check=False,
+        )
+
+    output = tmp_path / 'answer.json'
+    output.write_bytes(b'old answer')
+    refused = invoke('--question', 'plain', '--question', 'time', '-r', str(output))
+    assert (refused.returncode, refused.stdout) == (1, '')
+    gate_line, gate_column = next(
+        (i, line.index('operating') + 1)
+        for i, line in enumerate(path.read_text().splitlines(), 1)
+        if 'gate: operating' in line
+    )
+    assert 'netlab run' in refused.stderr
+    assert f'{path}:{gate_line}:{gate_column}' in refused.stderr
+    mixed = invoke('--question', 'plain', '--question', 'operating/one-more', '-r', '-')
+    assert (mixed.returncode, mixed.stdout) == (1, '')
+    assert 'operating/one-more' in mixed.stderr and 'netlab run' in mixed.stderr
+    accepted = invoke('--question', 'plain', '--no-results')
+    assert (accepted.returncode, accepted.stdout, accepted.stderr) == (0, '', '')
+    assert output.read_bytes() == b'old answer'
+    assert set(tmp_path.iterdir()) == {path, output}
+
+
+@pytest.mark.parametrize('alone', [False, True])
+def test_model_plan_batch_or_individual_tasks(alone):
+    doc = maintenance_document()
+    plan = doc['maintenance']['upgrade']
+    if alone:
+        # The map form reads none of the plan's admission policy.
+        plan['windows'] = [{'start': 100, 'end': 101}]
+        doc['questions']['time']['maintenance'] = {'upgrade': {'any': 1}}
+    else:
+        plan.pop('gate')
+        plan.pop('order')
+    model = n.build_model(doc)
+    request = n.ask(model, 'time')
+    studies = n.attach(model, request, run(request)).studies
+    if alone:
+        assert len(studies) == 3
+        for node, study in zip('BCE', studies, strict=True):
+            (row,) = study.runs
+            assert row.context['task'] == ('upgrade', 'nodes', node)
+            assert [(e['instant'], e['kind'], e['element']) for e in row.events] == [
+                (0, 'task_start', {'task': ('upgrade', 'nodes', node)}),
+                (60, 'task_end', {'task': ('upgrade', 'nodes', node)}),
+            ]
+            assert study.value('lost', 0) == 0
+    else:
+        (study,) = studies
+        (row,) = study.runs
+        start = row.events[:3]
+        assert [e['element']['task'][-1] for e in start] == ['B', 'C', 'E']
+        assert start[0]['change']['drained']['hard']['nodes'] == ('B', 'C', 'E')
+        assert [e['batch'] for e in start[1:]] == [1, 1]
+        assert all(e['instant'] == 0 for e in start)
+        assert study.value('lost', 0) == 480
+        assert study.value('downtime', 0) == (60,)
+
+
+def test_model_plan_limits_and_window_record_wait_and_terminal_work():
+    doc = maintenance_document()
+    plan = doc['maintenance']['upgrade']
+    plan.pop('gate')
+    for node in 'BCE':
+        doc['network']['nodes'][node]['attrs']['site'] = (
+            'west' if node != 'E' else 'east'
+        )
+    plan['limits'] = [{'group_by': 'attrs.site', 'per_group': 1}]
+    plan['windows'] = [{'start': 10, 'end': 150}]
+    doc['questions']['time']['horizon'] = 90
+    model = n.build_model(doc)
+    request = n.ask(model, 'time')
+    (study,) = n.attach(model, request, run(request)).studies
+    (row,) = study.runs
+    wait = next(
+        e for e in row.events if e['instant'] == 10 and e['kind'] == 'task_wait'
+    )
+    assert wait['reason'] == {'kind': 'limits'}
+    assert [
+        (e['instant'], e['kind'], e['element']['task'][-1]) for e in row.events
+    ] == [
+        (0, 'task_wait', 'B'),
+        (0, 'task_wait', 'C'),
+        (0, 'task_wait', 'E'),
+        (10, 'task_start', 'B'),
+        (10, 'task_wait', 'C'),
+        (10, 'task_start', 'E'),
+        (70, 'task_end', 'B'),
+        (70, 'task_end', 'E'),
+        (70, 'task_start', 'C'),
+        (90, 'task_still_running', 'C'),
+    ]
+    assert study.value('lost', 0) == 0
+
+
+@pytest.mark.parametrize('alternate,delivered', [(5, 4), (7, 8), (10, 8)])
+def test_effective_metric_is_not_added_to_the_original_cost(alternate, delivered):
+    doc = model_document(
+        ('0-1',),
+        horizon=80,
+        fib=0,
+        demands={'gold': {'source': '0', 'destination': '1', 'rate': 8}},
+    )
+    doc['network']['links'] = {
+        'fast': {'ends': ['0', '1'], 'capacity': 10, 'metric': 3},
+        'slow': {'ends': ['0', '1'], 'capacity': 4, 'metric': alternate},
+    }
+    doc['domains']['net']['drain'] = {'soft': {'metric': 3}}
+    doc['maintenance'] = {
+        'work': {'select': {'links': 'fast'}, 'drain': 'soft', 'duration': 60}
+    }
+    doc['questions']['time']['maintenance'] = ['work']
+    model = n.build_model(doc)
+    request = n.ask(model, 'time')
+    (study,) = n.attach(
+        model, request, run(request, outputs=Outputs(delivery=True))
+    ).studies
+    (row,) = study.runs
+    assert [(item['interval'], item['delivered']) for item in row.delivery] == [
+        ((0, 60), delivered),
+        ((60, 80), 8),
+    ]
+    assert study.value('lost', 0) == (8 - delivered) * 60
+    assert row.peak['directions'] == (
+        {'link': 'slow' if alternate == 5 else 'fast', 'from': '0'},
+    )
+
+
+@pytest.mark.parametrize('policy', [{'metric': 100}, 'last_resort'])
+def test_node_drain_uses_bound_named_endpoints(policy):
+    doc = maintenance_document()
+    plan = doc['maintenance']['upgrade']
+    del plan['gate']
+    plan.update(select={'nodes': 'B'}, drain='soft')
+    doc['domains']['net']['drain']['soft'] = policy
+    model = n.build_model(doc)
+    request = n.ask(model, 'time')
+    answer = n.attach(model, request, run(request))
+    (study,) = answer.studies
+    (row,) = study.runs
+    assert [event['change'] for event in row.events] == [
+        {'drained': {'soft': targets(nodes=('B',)), 'hard': targets()}},
+        {'drained': {'soft': targets(), 'hard': targets()}},
+    ]
+    assert study.value('lost', 0) == 0
+    (published,) = projected_studies(model, answer)
+    (timed,) = published['runs']
+    empty = {'nodes': [], 'links': [], 'edges': []}
+    assert [e['change'] for e in timed['events']] == [
+        {'drained': {'soft': {**empty, 'nodes': ['B']}, 'hard': empty}},
+        {'drained': {'soft': empty, 'hard': empty}},
+    ]
+
+
+@pytest.mark.parametrize('directional', [False, True])
+def test_drain_distinguishes_whole_expanded_wires_and_their_directions(directional):
+    doc = model_document(
+        ('A-B', 'A-C'),
+        horizon=80,
+        fib=0,
+        demands={'d': {'source': 'B', 'destination': 'A', 'rate': 5}},
+    )
+    doc['network']['links'] = {'fan': {'ends': ['A', ['B', 'C']], 'capacity': 11}}
+    doc['domains']['net']['drain'] = {'soft': 'last_resort'}
+    doc['maintenance'] = {
+        'work': {
+            'select': {'links': 'fan', **({'from': 'A'} if directional else {})},
+            'drain': 'soft',
+            'duration': 60,
+        }
+    }
+    doc['questions']['time']['maintenance'] = ['work']
+    model = n.build_model(doc)
+    request = n.ask(model, 'time')
+    answer = n.attach(model, request, run(request, outputs=Outputs(tables_at=(10,))))
+    (study,) = answer.studies
+    (row,) = study.runs
+    soft = targets()
+    if directional:
+        refs = [{'link': 'fan', 'from': 'A', 'to': node} for node in 'BC']
+        record_refs = tuple({'links': 'fan', 'from': 'A', 'to': node} for node in 'BC')
+        soft['edges'] = tuple(refs)
+    else:
+        refs = [{'link': 'fan', 'ends': ['A', node]} for node in 'BC']
+        record_refs = tuple(
+            {'links': 'fan', 'from': a, 'to': b} for a, b in ('AB', 'AC', 'BA', 'CA')
+        )
+        soft['links'] = tuple({'link': 'fan', 'ends': ('A', node)} for node in 'BC')
+    assert row.events[0]['change'] == {
+        'drained': {'hard': targets(), 'soft': soft},
+    }
+    assert study.records[row.tables_at[0]['table']]['case'] == {
+        'drain': {'soft': record_refs}
+    }
+    assert study.value('lost', 0) == 0
+    (published,) = projected_studies(model, answer)
+    (timed,) = published['runs']
+    assert [
+        (e['position'], e['element'], e.get('batch')) for e in timed['events'][:2]
+    ] == [
+        (1, {'task': ['work', 'links', refs[0]]}, None),
+        (2, {'task': ['work', 'links', refs[1]]}, 1),
+    ]
+    empty = {'nodes': [], 'links': [], 'edges': []}
+    field = 'edges' if directional else 'links'
+    assert [e['change'] for e in timed['events'] if 'change' in e] == [
+        {'drained': {'hard': empty, 'soft': {**empty, field: refs}}},
+        {'drained': {'hard': empty, 'soft': empty}},
+    ]
+
+
+@pytest.mark.parametrize('mode', ['soft', 'hard'])
+def test_drain_capture_keeps_the_routed_condition_or_refuses_only_the_offset(mode):
+    doc = maintenance_document()
+    plan = doc['maintenance']['upgrade']
+    plan.pop('gate')
+    plan.update(select={'links': 'B-D'}, drain=mode)
+    doc['domains']['net']['drain']['soft'] = 'last_resort'
+    model = n.build_model(doc)
+    request = n.ask(model, 'time')
+    outputs = Outputs(tables_at=(0, 10, 60, 65))
+    (study,) = n.attach(model, request, run(request, outputs=outputs)).studies
+    (row,) = study.runs
+    assert [cap['instant'] for cap in row.tables_at] == [0, 10, 60, 65]
+    if mode == 'soft':
+        during = {'drain': {'soft': ({'links': 'B-D'},)}}
+        assert [study.records[cap['table']].get('case') for cap in row.tables_at] == [
+            during,
+            during,
+            None,
+            None,
+        ]
+    else:
+        assert row.tables_at[:2] == tuple(
+            {'instant': t, 'reason': 'unsupported_capture_action'} for t in (0, 10)
+        )
+        assert all(cap['table'] in study.records for cap in row.tables_at[2:])
+    assert study.value('lost', 0) == 0
+
+
+@pytest.mark.parametrize('form', ['measured', 'before_measurement'])
+def test_mixed_gate_stop_keeps_violation_and_refusal(form):
+    import numpy as np
+
+    doc = maintenance_document()
+    plan = doc['maintenance']['upgrade']
+    plan.update(select={'nodes': 'B'}, windows=[{'start': 10, 'end': 200}])
+    questions = doc['questions']['operating']['questions']
+    questions['refused'] = {
+        'type': 'placement',
+        'demands': 'gold',
+        'max_loss': {'gold': 0},
+    }
+    if form == 'before_measurement':
+        questions['refused']['forwarding'] = {'table': 'missing'}
+    # The loss bound sees both C and E cut in addition to the candidate drain.
+    questions['one-more']['failures'] = ['both']
+    doc['failures']['both'] = {'links': ['C-D', 'E-D'], 'any': 'all'}
+    model = n.build_model(doc)
+    request = n.ask(model, 'time')
+    (task,) = request.time.maintenance[0].tasks
+    # The state the gate is asked on at 10: B drained, nothing failed.
+    base = n.TimeCaseResolver(model).resolve((), tasks=(task,))
+    if form == 'before_measurement':
+        with pytest.raises(n.Refused) as refused:
+            n.ask(model, 'operating/refused', base=base)
+    else:
+        static = n.ask(model, 'operating/refused', base=base)
+        # An engine that finds no placement reports a failed case with zero counts.
+        zero = np.zeros((1, 1), dtype=np.int64)
+        failed = n.ResultStudy(
+            None,
+            ('failed',),
+            zero,
+            zero,
+            zero,
+            zero,
+            zero,
+            None,
+            None,
+            (8,),
+            (8,),
+            (0,),
+            (None,),
+            leaves=static.leaves,
+            leaf_amounts=dict(
+                offered=zero,
+                delivered=zero,
+                lost_path=zero,
+                lost_capacity=zero,
+                excused=zero,
+            ),
+            state=0,
+            case_outputs=n.CaseOutputs(
+                1, failures={0: n.ForwardingFailure('reaction', 'no placement')}
+            ),
+        )
+        with pytest.raises(n.BoundRefused) as refused:
+            n.attach(
+                model,
+                static,
+                n.Result(static.token, static.network.units.resolution, (failed,)),
+            )
+    diagnostic = n.gate_refusal_reason('operating/refused', refused.value)
+
+    def gate(call):
+        assert call.time == 10 and call.questions == (
+            'operating/one-more',
+            'operating/refused',
+        )
+        assert call.candidate_case == base
+        return (
+            {
+                'question': 'operating/one-more',
+                'violations': (
+                    {
+                        'state': (('upgrade', 'nodes', 'B'),),
+                        'study': 'both',
+                        'case': 1,
+                        'bound': 'max_loss',
+                        'value': 8,
+                        'limit': 0,
+                        'demands': 'gold',
+                    },
+                ),
+            },
+            diagnostic,
+        )
+
+    answer = n.attach(
+        model, request, run(request, gate=gate, outputs=Outputs(tables_at=(9, 10)))
+    )
+    (published,) = projected_studies(model, answer)
+    (row,) = published['runs']
+    assert (row['run']['status'], row['run']['covered']) == ('gate_refused', [0, 10])
+    assert [entry['volume'] for entry in row['loss']] == [0]
+    assert [e['kind'] for e in row['events']] == [
+        'task_wait'
+    ]  # wait for the window at zero
+    reason = row['run']['reason']
+    assert row['convergence']['reason'] == reason
+    assert row['tables_at'][-1] == {
+        'instant': 10,
+        'status': 'not_captured',
+        'reason': reason,
+    }
+    assert reason['kind'] == 'gate'
+    violation, refused_entry = reason['checks']
+    assert violation == {
+        'question': 'operating/one-more',
+        'violations': [
+            {
+                'state': [['upgrade', 'nodes', 'B']],
+                'study': 'both',
+                'case': 1,
+                'bound': 'max_loss',
+                'value': 8,
+                'limit': 0,
+                'demands': 'gold',
+            }
+        ],
+    }
+    assert refused_entry == diagnostic
+    # A measured refusal keeps its quantum and failed case; an earlier one keeps
+    # where it is in the model.
+    where = (
+        {
+            'q': 1,
+            'cases': [{'state': [['upgrade', 'nodes', 'B']], 'study': None, 'case': 0}],
+        }
+        if form == 'measured'
+        else {
+            'places': [
+                [
+                    'questions',
+                    'operating',
+                    'questions',
+                    'refused',
+                    'forwarding',
+                    'table',
+                ]
+            ]
+        }
+    )
+    assert {key: value for key, value in refused_entry.items() if key != 'message'} == {
+        'kind': 'gate_refused',
+        'question': 'operating/refused',
+        **where,
+    }
+
+
+@pytest.mark.parametrize('damaged', ['label', 'unnamed'])
+def test_attachment_refuses_invalid_gate_evidence(damaged):
+    doc = maintenance_document()
+    doc['maintenance']['upgrade']['windows'] = [{'start': 10, 'end': 200}]
+    model = n.build_model(doc)
+    request = n.ask(model, 'time')
+    check = {
+        'kind': 'gate_refused',
+        'question': 'operating/one-more',
+        'message': 'unproved',
+        'q': 1,
+        'cases': [{'state': [], 'study': 'any-link', 'case': 1}],
+    }
+    result = run(request, gate=lambda _: (check,))
+    n.attach(model, request, result)
+    bad = dict(check)
+    if damaged == 'label':
+        bad['cases'] = ['case-1']
+    else:
+        del bad['question']
+    (study,) = result.studies
+    (row,) = study.runs
+    row = replace(row, run={**row.run, 'reason': {'kind': 'gate', 'checks': [bad]}})
+    with pytest.raises(ValueError, match=r'/run/reason/checks/0/(cases|question)'):
+        n.attach(
+            model, request, replace(result, studies=(replace(study, runs=(row,)),))
+        )
+
+
+def test_gate_rejects_an_unasked_question_and_requires_a_tuple():
+    model = n.build_model(maintenance_document())
+    request = n.ask(model, 'time')
+    with pytest.raises(TypeError, match='must return a GateResult tuple'):
+        run(request, gate=lambda _: None)
+    with pytest.raises(ValueError, match="unrequested question 'operating/other'"):
+        run(
+            request,
+            gate=lambda _: (
+                {
+                    'kind': 'gate_refused',
+                    'question': 'operating/other',
+                    'message': 'unproved',
+                    'q': 1,
+                    'cases': [],
+                },
+            ),
+        )
+
+
+@pytest.mark.parametrize('kind', ['runtime', 'budget', 'module-refusal'])
+def test_callback_exception_is_not_a_time_result(kind):
+    from netlab_sim._core import Environment
+    from netlab_sim._model.network import Network
+    from netlab_sim._runtime.simulation import BudgetExceeded, Simulation
+
+    doc = maintenance_document()
+    doc['maintenance']['upgrade']['windows'] = [{'start': 10, 'end': 200}]
+    model = n.build_model(doc)
+    request = n.ask(model, 'time')
+    marker = (
+        n.Refused((n.Refusal('missing-fact', 'callback failure'),))
+        if kind == 'module-refusal'
+        else RuntimeError('callback failure')
+    )
+    errors = []
+
+    def fail(_):
+        if kind == 'budget':
+            nested = Simulation(Environment(), Network(), event_budget=0)
+            nested.at(0, lambda: None)
+            try:
+                nested.run()
+            except BudgetExceeded as issue:
+                errors.append(issue)
+                raise
+        raise marker
+
+    with pytest.raises(BudgetExceeded if kind == 'budget' else type(marker)) as caught:
+        run(request, gate=fail)
+    assert caught.value is (errors[0] if kind == 'budget' else marker)
+
+
+@pytest.mark.parametrize(
+    'duration,terminal',
+    [
+        (59, [(59, 'task_end')]),
+        (60, []),
+        (61, [(60, 'task_still_running')]),
+    ],
+)
+def test_work_ending_exactly_at_horizon_fits(duration, terminal):
+    doc = maintenance_document()
+    plan = doc['maintenance']['upgrade']
+    plan.pop('gate')
+    plan.update(select={'nodes': 'B'}, duration=duration)
+    doc['questions']['time']['horizon'] = 60
+    model = n.build_model(doc)
+    request = n.ask(model, 'time')
+    (study,) = n.attach(model, request, run(request)).studies
+    assert [(e['instant'], e['kind']) for e in study.runs[0].events] == [
+        (0, 'task_start'),
+        *terminal,
+    ]
+
+
+def test_one_slot_plan_does_not_batch_starts_across_the_wait():
+    doc = maintenance_document()
+    plan = doc['maintenance']['upgrade']
+    plan.pop('gate')
+    for node in 'BCE':
+        doc['network']['nodes'][node]['attrs']['site'] = (
+            'west' if node != 'E' else 'east'
+        )
+    plan['limits'] = [{'group_by': 'attrs.site', 'per_group': 1}]
+    model = n.build_model(doc)
+    request = n.ask(model, 'time')
+    (study,) = n.attach(model, request, run(request)).studies
+    starts = [e for e in study.runs[0].events if e['kind'] == 'task_start']
+    assert [(event['instant'], event['element']['task'][-1]) for event in starts] == [
+        (0, 'B'),
+        (0, 'E'),
+        (60, 'C'),
+    ]
+    first, second, _ = starts
+    wait = study.runs[0].events[1]
+    assert (wait['instant'], wait['kind'], wait['element']['task'][-1]) == (
+        0,
+        'task_wait',
+        'C',
+    )
+    assert first['change'] == hard_drain('B')
+    assert second['change'] == hard_drain('B', 'E')
+
+
+@pytest.mark.parametrize(
+    'written,exact',
+    [
+        ((1, 0.1), (1, Fraction(1, 10))),
+        (
+            (1_000_000_000_000_000_101, 1.0000000000000001e18),
+            (1_000_000_000_000_000_101, 1_000_000_000_000_000_100),
+        ),
+    ],
+    ids=['non-dyadic', 'same-binary64-spelling'],
+)
+def test_model_maintenance_orders_exact_numeric_ranks(written, exact):
+    doc = maintenance_document()
+    plan = doc['maintenance']['upgrade']
+    del plan['gate']
+    plan.update(
+        select={'nodes': ['B', 'C']},
+        duration=0.1,
+        windows=[{'start': 0.1, 'end': 0.3}],
+        limits=[{'group_by': 'attrs.site', 'per_group': 1}],
+    )
+    for node, rank in zip('BC', written, strict=True):
+        doc['network']['nodes'][node]['attrs'] = {'site': 'west', 'rank': rank}
+    doc['questions']['time']['horizon'] = 0.4
+    model = n.build_model(doc)
+    request = n.ask(model, 'time')
+    (bound,) = request.time.maintenance
+    assert {task.identity[-1]: task.rank for task in bound.tasks} == {
+        node: (rank,) for node, rank in zip('BC', exact, strict=True)
+    }
+    (study,) = n.attach(model, request, run(request)).studies
+    (row,) = study.runs
+    assert row.covered == (0, Fraction(2, 5))
+    assert [
+        (e['instant'], e['kind'], e['element']['task'][-1])
+        for e in row.events
+        if e['kind'] in {'task_start', 'task_end'}
+    ] == [
+        (Fraction(1, 10), 'task_start', 'C'),
+        (Fraction(1, 5), 'task_end', 'C'),
+        (Fraction(1, 5), 'task_start', 'B'),
+        (Fraction(3, 10), 'task_end', 'B'),
+    ]
+
+
+def test_gate_admits_from_proposed_failures_and_mitigation():
+    doc = maintenance_document()
+    doc['network']['nodes']['X'] = dict(doc['network']['nodes']['D'])
+    doc['network']['links']['spur'] = {
+        'ends': ['A', 'X'],
+        'capacity': 10,
+        'metric': 1,
+        'mitigation_time': 0,
+    }
+    doc['failures']['drop-spur'] = {'links': 'spur', 'effect': 'drop'}
+    doc['questions']['time']['outages'] = [
+        {'failures': 'cd', 'start': 0, 'end': 30},
+        {'failures': 'drop-spur', 'start': 0, 'end': 30},
+    ]
+    model = n.build_model(doc)
+    request = n.ask(model, 'time')
+
+    def gate(call):
+        proposed = call.candidate_case
+        cut = {model.links.addresses[row] for row in proposed.failures.links}
+        drained_links = {
+            model.links.addresses[row] for row in proposed.drains.exclude.links
+        }
+        drained_nodes = {
+            model.nodes.addresses[row] for row in proposed.drains.exclude.nodes
+        }
+        if call.time == 0:
+            assert cut == {'C-D'} and drained_links == {'spur'}
+            assert call.candidate.identity[-1] in drained_nodes
+        surviving = tuple(
+            node
+            for node in 'BCE'
+            if node not in drained_nodes
+            and not {f'A-{node}', f'{node}-D'}.intersection(cut | drained_links)
+        )
+        return gold_violations(call, surviving, ('spur',))
+
+    (study,) = n.attach(model, request, run(request, gate=gate)).studies
+    first = next(
+        event for event in study.runs[0].events if event['kind'] == 'task_start'
+    )
+    assert (first['instant'], first['element']['task'][-1]) == (0, 'C')
+    assert study.value('lost', 0) == 0
+
+
+def rail_document(nodes, links, failures, maintenance, outages):
+    """l3 rides one segment with two rails and is down only when both are.
+
+    d crosses only l3, so the gate's single-rail cut loses d exactly when the
+    state it is asked on already has rail 2 down.
+    """
+    timers = {'detection_time': 0, 'fib_update_time': 0}
+    return {
+        'units': {'resolution': 1, 'time': 's'},
+        'physical': {
+            'DC1': {},
+            'DC2': {},
+            'path-a': {'ends': ['DC1', 'DC2'], 'physical': {'rail': {'count': 2}}},
+            'route': {'segments': ['path-a']},
+        },
+        'network': {
+            'nodes': {
+                'r1': {'location': 'DC1', **timers},
+                'r2': {'location': 'DC2', **timers},
+                **{name: {**node, **timers} for name, node in nodes.items()},
+            },
+            'links': {
+                'l3': {'ends': ['r1', 'r2'], 'capacity': 10, 'via': 'route'},
+                **links,
+            },
+        },
+        'domains': {
+            'net': {
+                'nodes': '**',
+                'spf_delay': 0,
+                'forwarding': {'routing': 'shortest_paths', 'admission': 'none'},
+                'drain': {'hard': 'exclude'},
+            }
+        },
+        'demands': {'d': {'source': 'r1', 'destination': 'r2', 'rate': 5}},
+        'failures': {
+            'one-rail': {'physical': ['path-a/rail[1]', 'path-a/rail[2]'], 'any': 1},
+            'rail2': {'physical': 'path-a/rail[2]'},
+            **failures,
+        },
+        'maintenance': maintenance,
+        'questions': {
+            'policy': {
+                'questions': {
+                    'one': {
+                        'type': 'placement',
+                        'demands': 'd',
+                        'failures': ['one-rail'],
+                        'max_loss': 0,
+                    }
+                }
+            },
+            't': {
+                'type': 'loss_over_time',
+                'demands': 'd',
+                'horizon': 40,
+                'maintenance': list(maintenance),
+                'outages': outages,
+            },
+        },
+    }
+
+
+def rail_gate(model, calls):
+    """Ask `policy/one` on the proposed state and read which cases take l3 down."""
+    (l3,) = model.links.rows(('l3',))
+
+    def causes(case):
+        return tuple(
+            sorted(
+                (fault.start, fault.end, name)
+                for fault in case.causes
+                for _, (name, _, _) in fault.causes
+            )
+        )
+
+    def gate(call):
+        if call.candidate is None:
+            assert call.case == call.candidate_case
+        (study,) = n.ask(model, 'policy/one', base=call.candidate_case).studies
+        cut = tuple(
+            i
+            for i in range(len(study.cases.causes))
+            if l3 in study.cases.links.targets_at(i)
+        )
+        calls.append(
+            (
+                call.time,
+                None if call.candidate is None else call.candidate.identity[-1],
+                causes(call.case),
+                causes(call.candidate_case),
+                cut,
+            )
+        )
+        if not cut:
+            return ()
+        return (
+            {
+                'question': 'policy/one',
+                'violations': tuple(
+                    {
+                        'state': call.candidate_case.drains.tasks,
+                        'study': 'one-rail',
+                        'case': case,
+                        'bound': 'max_loss',
+                        'value': 5,
+                        'limit': 0,
+                    }
+                    for case in cut
+                ),
+            },
+        )
+
+    return gate
+
+
+def test_outage_at_zero_joins_each_run_case_as_in_the_static_case():
+    """Either rail alone leaves l3 up; both together take it down.
+
+    The fixed outage on rail 1 is active at zero, so every run's source case,
+    the control's included, lists it, and the run that picks rail 2 has l3 down.
+    """
+    rail1 = {
+        'failure': 'rail1',
+        'effect': 'down',
+        'element': {'physical': 'path-a/rail[1]'},
+    }
+    rail2 = {
+        'failure': 'rail2',
+        'effect': 'down',
+        'element': {'physical': 'path-a/rail[2]'},
+    }
+    doc = rail_document(
+        {},
+        {},
+        {
+            'rail1': {'physical': 'path-a/rail[1]'},
+            'both': {'modes': [{'weight': 1, 'failures': ['rail1', 'rail2']}]},
+        },
+        {},
+        [{'failures': 'rail1', 'start': 0, 'end': 20}],
+    )
+    doc['questions']['t']['failures'] = ['rail2']
+    doc['questions']['s'] = {
+        'type': 'placement',
+        'demands': 'd',
+        'failures': ['both', 'rail1'],
+    }
+    model = n.build_model(doc)
+    request = n.ask(model, 't')
+    (study,) = projected_studies(model, n.attach(model, request, run(request)))
+    control, cut = study['runs']
+    assert control['context']['control'] is True and 'control' not in cut['context']
+    assert control['case'] == source_case(causes=(rail1,), chance=0)
+    assert cut['case'] == source_case(links=('l3',), causes=(rail1, rail2), chance=1)
+    outage = {'cause': rail1, 'interval': [0, 20]}
+    assert [(e['instant'], e['kind'], e['cause']) for e in control['events']] == [
+        (0, 'outage_start', outage),
+        (20, 'outage_end', outage),
+    ]
+    # Sim runs the same joint state: d loses its 5 while l3 is down.
+    assert [
+        (r['loss'][0]['volume'], r['downtime'][0]['duration']) for r in study['runs']
+    ] == [
+        (0, 0),
+        (100, 20),
+    ]
+    # The static cases of the same causes have the same consequences.
+    both, alone = n.ask(model, 's').studies
+    assert model.links.address(both.cases.links.targets_at(1)) == ['l3']
+    assert both.cases.causes[1] == (
+        ('rail1', 'path-a/rail[1]'),
+        ('rail2', 'path-a/rail[2]'),
+    )
+    assert model.links.address(alone.cases.links.targets_at(0)) == []
+    assert alone.cases.causes[0] == (('rail1', 'path-a/rail[1]'),)
+
+
+def test_running_gate_sees_a_cause_that_leaves_forwarding_unchanged():
+    model = n.build_model(
+        rail_document(
+            {'spare': {}},
+            {},
+            {},
+            {
+                'work': {
+                    'select': {'nodes': 'spare'},
+                    'duration': 30,
+                    'drain': 'hard',
+                    'gate': 'policy',
+                }
+            },
+            [{'failures': 'rail2', 'start': 10, 'end': 20}],
+        )
+    )
+    request = n.ask(model, 't')
+    calls = []
+    result = run(request, gate=rail_gate(model, calls), outputs=Outputs(delivery=True))
+    # Rail 2 alone leaves l3 up, yet the running gate must see it: one more
+    # rail then cuts l3, case 1.
+    rail2 = ((10, 20, 'rail2'),)
+    assert calls == [
+        (0, 'spare', (), (), ()),
+        (10, None, rail2, rail2, (1,)),
+        (20, None, (), (), ()),
+    ]
+    # Forwarding changes only when the drain of spare ends at 30.
+    (study,) = n.attach(model, request, result).studies
+    assert [
+        (item['interval'], item['delivered']) for item in study.runs[0].delivery
+    ] == [
+        ((0, 30), 5),
+        ((30, 40), 5),
+    ]
+
+
+def test_cases_handed_to_a_gate_carry_the_producing_model():
+    # Every case the gate sees, the empty one at zero included, is made by
+    # the module and names its model. The module asks on each, and refuses
+    # each nonempty one as the base of another model; the empty state fits
+    # any model.
+    doc = rail_document(
+        {'spare': {}},
+        {},
+        {},
+        {
+            'work': {
+                'select': {'nodes': 'spare'},
+                'duration': 30,
+                'drain': 'hard',
+                'gate': 'policy',
+            }
+        },
+        [{'failures': 'rail2', 'start': 10, 'end': 20}],
+    )
+    model = n.build_model(doc)
+    doc['demands']['d']['rate'] = 4
+    other = n.build_model(doc)
+    identity = n.TimeCaseResolver(model).resolve(()).model
+    assert identity is not None
+    seen = []
+
+    def gate(call):
+        for case in (call.case, call.candidate_case):
+            assert case.model == identity
+            assert {e.model for e in (*case.causes, *case.tasks)} <= {identity}
+            n.ask(model, 'policy/one', base=case)
+            if case.causes or case.tasks:
+                with pytest.raises(n.Refused, match='not resolved on this model'):
+                    n.ask(other, 'policy/one', base=case)
+        seen.append((call.time, len(call.case.causes), len(call.case.tasks)))
+        return ()
+
+    run(n.ask(model, 't'), gate=gate)
+    assert seen == [(0, 0, 0), (10, 1, 1), (20, 0, 1)]
+
+
+def test_second_task_on_a_drained_node_leaves_the_network_alone(monkeypatch):
+    from netlab_sim._adapter import ModelNetwork
+
+    applied = []
+    apply = ModelNetwork.apply
+
+    def record(self, case, network):
+        applied.append(tuple(task[0] for task in case.drains.tasks))
+        apply(self, case, network)
+
+    monkeypatch.setattr(ModelNetwork, 'apply', record)
+    model = n.build_model(
+        rail_document(
+            {'spare': {'attrs': {'first': 1, 'second': 2}}},
+            {},
+            {},
+            {
+                'early': {
+                    'select': {'nodes': 'spare'},
+                    'duration': 25,
+                    'drain': 'hard',
+                    'order': ['attrs.first'],
+                    'gate': 'policy',
+                },
+                'late': {
+                    'select': {'nodes': 'spare'},
+                    'duration': 7,
+                    'drain': 'hard',
+                    'order': ['attrs.second'],
+                    'windows': [{'start': 5, 'end': 20}],
+                },
+            },
+            [],
+        )
+    )
+    request = n.ask(model, 't')
+    calls = []
+    result = run(request, gate=rail_gate(model, calls), outputs=Outputs(delivery=True))
+    (study,) = n.attach(model, request, result).studies
+    (row,) = study.runs
+    # spare is drained from 0 to 25. late works on it from 5 to 12 and changes
+    # only who holds the drain: the network is configured at 0 and 25 alone.
+    assert [
+        (e['instant'], e['kind'], e['element']['task'][0])
+        for e in row.events
+        if e['kind'] in {'task_start', 'task_end'}
+    ] == [
+        (0, 'task_start', 'early'),
+        (5, 'task_start', 'late'),
+        (12, 'task_end', 'late'),
+        (25, 'task_end', 'early'),
+    ]
+    assert applied == [('early',), ()]
+    assert [(item['interval'], item['delivered']) for item in row.delivery] == [
+        ((0, 25), 5),
+        ((25, 40), 5),
+    ]
+
+
+def test_window_opens_when_a_cleared_cause_leaves_forwarding_unchanged():
+    ranked = {'drain': 'hard', 'order': ['attrs.rank']}
+    model = n.build_model(
+        rail_document(
+            {'x': {'attrs': {'rank': 1}}, 'y': {'attrs': {'rank': 2}}},
+            {'xy': {'ends': ['x', 'y'], 'capacity': 10}},
+            {'wire': {'links': 'xy'}},
+            {
+                'early': {
+                    'select': {'nodes': 'x'},
+                    'duration': 35,
+                    'gate': 'policy',
+                    **ranked,
+                },
+                'late': {
+                    'select': {'nodes': 'y'},
+                    'duration': 5,
+                    'windows': [{'start': 20, 'end': 30}],
+                    **ranked,
+                },
+            },
+            [
+                {'failures': 'rail2', 'start': 10, 'end': 20},
+                {'failures': 'wire', 'start': 10, 'end': 38},
+            ],
+        )
+    )
+    request = n.ask(model, 't')
+    calls = []
+    (study,) = n.attach(
+        model, request, run(request, gate=rail_gate(model, calls))
+    ).studies
+    (row,) = study.runs
+    # Rail 2 ends at 20 while the x-y wire stays down: forwarding is unchanged,
+    # the running gate holds again and y starts at the opening of its window.
+    both = ((10, 20, 'rail2'), (10, 38, 'wire'))
+    wire = ((10, 38, 'wire'),)
+    assert calls == [
+        (0, 'x', (), (), ()),
+        (10, None, both, both, (1,)),
+        (20, None, wire, wire, ()),
+        (20, 'y', wire, wire, ()),
+        (25, None, wire, wire, ()),
+    ]
+    assert [
+        (e['instant'], e['element']['task'][-1])
+        for e in row.events
+        if e['kind'] == 'task_start'
+    ] == [(0, 'x'), (20, 'y')]
+
+
+def test_simultaneous_task_end_rows_keep_typed_target_order_past_nine():
+    doc = model_document(
+        ('A-N',),
+        horizon=11,
+        fib=0,
+        demands={'d': {'source': 'A', 'destination': 'N', 'rate': 1}},
+    )
+    doc['network']['nodes']['work'] = {
+        'count': 12,
+        'detection_time': 0,
+        'fib_update_time': 0,
+    }
+    doc['domains']['net']['drain'] = {'hard': 'exclude'}
+    doc['maintenance'] = {
+        'work': {
+            'select': {'nodes': [f'work[{i}]' for i in range(1, 13)]},
+            'duration': 5,
+            'drain': 'hard',
+        }
+    }
+    doc['questions']['time']['maintenance'] = ['work']
+    model = n.build_model(doc)
+    request = n.ask(model, 'time')
+    (study,) = n.attach(model, request, run(request)).studies
+    ends = [event for event in study.runs[0].events if event['kind'] == 'task_end']
+    assert [(event['position'], event['element']['task'][-1]) for event in ends] == [
+        (i, f'work[{i}]') for i in range(1, 13)
+    ]
+    assert all(event['batch'] == 1 for event in ends[1:])
+
+
+def test_two_slot_ranked_starts_preserve_each_competing_transition():
+    doc = maintenance_document()
+    plan = doc['maintenance']['upgrade']
+    plan.pop('gate')
+    plan['limits'] = [{'group_by': 'attrs.site', 'per_group': 2}]
+    for rank, node in enumerate('ECB', 1):
+        doc['network']['nodes'][node]['attrs'] = {'rank': rank, 'site': 'west'}
+    model = n.build_model(doc)
+    request = n.ask(model, 'time')
+    (study,) = n.attach(model, request, run(request)).studies
+    e, c, b = [row for row in study.runs[0].events if row['instant'] == 0]
+    assert [
+        (row['position'], row['element']['task'][-1], row['kind']) for row in (e, c, b)
+    ] == [(1, 'E', 'task_start'), (2, 'C', 'task_start'), (3, 'B', 'task_wait')]
+    assert e['change'] == hard_drain('E')
+    assert c['change'] == hard_drain('C', 'E')
+    assert b['reason'] == {'kind': 'limits'}
+
+
+@pytest.mark.parametrize('waiting', ['B', 'C'])
+def test_independent_start_and_wait_rows_share_typed_target_order(waiting):
+    doc = maintenance_document()
+    starting = [node for node in 'BCE' if node != waiting]
+    doc['maintenance'] = {
+        'early': {'select': {'nodes': starting}, 'drain': 'hard', 'duration': 60},
+        'later': {
+            'select': {'nodes': waiting},
+            'drain': 'hard',
+            'duration': 60,
+            'windows': [{'start': 10, 'end': 100}],
+        },
+    }
+    doc['questions']['time']['maintenance'] = ['later', 'early']
+    model = n.build_model(doc)
+    request = n.ask(model, 'time')
+    (study,) = n.attach(model, request, run(request)).studies
+    at_zero = [event for event in study.runs[0].events if event['instant'] == 0]
+    assert [
+        (row['position'], row['element']['task'][-1], row['kind']) for row in at_zero
+    ] == [
+        (i, node, 'task_wait' if node == waiting else 'task_start')
+        for i, node in enumerate('BCE', 1)
+    ]
+    first, second = [row for row in at_zero if row['kind'] == 'task_start']
+    if waiting == 'B':
+        assert first['change'] == hard_drain(*starting)
+        assert second['batch'] == first['position']
+        assert 'change' not in second
+    else:
+        assert first['change'] == hard_drain('B')
+        assert second['change'] == hard_drain('B', 'E')
+        assert 'batch' not in second
+
+
+@pytest.mark.parametrize('ranks,case_at_wait', [('BCE', ('B',)), ('BEC', ('B', 'E'))])
+def test_overlapping_limits_keep_the_case_at_the_wait(ranks, case_at_wait):
+    doc = maintenance_document()
+    plan = doc['maintenance']['upgrade']
+    plan.pop('gate')
+    plan['limits'] = [
+        {'group_by': 'attrs.rack', 'per_group': 1},
+        {'group_by': 'attrs.site', 'per_group': 1},
+    ]
+    for rank, node in enumerate(ranks, 1):
+        doc['network']['nodes'][node]['attrs'] = {
+            'rank': rank,
+            'rack': 'blue' if node == 'B' else 'red',
+            'site': 'east' if node == 'E' else 'west',
+        }
+    model = n.build_model(doc)
+    request = n.ask(model, 'time')
+    (study,) = n.attach(model, request, run(request)).studies
+    rows = [event for event in study.runs[0].events if event['instant'] == 0]
+    assert [row['element']['task'][-1] for row in rows] == list(ranks)
+    active = ()
+    changes = {}
+    for row in rows:
+        if row['kind'] == 'task_wait':
+            assert row['reason'] == {'kind': 'limits'} and active == case_at_wait
+        elif 'batch' in row:
+            assert changes[row['batch']] == active == ('B', 'E')
+        else:
+            active = changes[row['position']] = row['change']['drained']['hard'][
+                'nodes'
+            ]
+    assert active == ('B', 'E')
+    assert ['batch' in row for row in rows] == (
+        [False, False, False] if ranks == 'BCE' else [False, True, False]
+    )
+
+
+@pytest.mark.parametrize(
+    'scenario', ['four-targets', 'wait-plan-first', 'start-plan-first']
+)
+def test_all_ready_observations_sort_by_target_then_kind_then_cause(scenario):
+    doc = maintenance_document()
+    doc['questions']['time']['horizon'] = 30
+    if scenario == 'four-targets':
+        plan = doc['maintenance']['upgrade']
+        plan.pop('gate')
+        plan['limits'] = [{'group_by': 'attrs.site', 'per_group': 2}]
+        for node in 'BCE':
+            doc['network']['nodes'][node]['attrs']['site'] = 'west'
+        doc['network']['nodes']['Z'] = dict(doc['network']['nodes']['D'])
+        waiting_target, waiting_plan = 'Z', 'a-wait'
+        expected = [
+            (node, kind)
+            for node, kind in zip(
+                'BCEZ',
+                ('task_start', 'task_start', 'task_wait', 'task_wait'),
+                strict=True,
+            )
+        ]
+    else:
+        starting_plan, waiting_plan = (
+            ('z-start', 'a-wait')
+            if scenario == 'wait-plan-first'
+            else ('a-start', 'z-wait')
+        )
+        doc['maintenance'] = {
+            starting_plan: {
+                'select': {'nodes': 'B'},
+                'drain': 'hard',
+                'duration': 60,
+            }
+        }
+        waiting_target = 'B'
+        expected = [('B', 'task_start'), ('B', 'task_wait')]
+    doc['maintenance'][waiting_plan] = {
+        'select': {'nodes': waiting_target},
+        'drain': 'hard',
+        'duration': 5,
+        'windows': [{'start': 100, 'end': 120}],
+    }
+    doc['questions']['time']['maintenance'] = list(reversed(doc['maintenance']))
+    model = n.build_model(doc)
+    request = n.ask(model, 'time')
+    (study,) = n.attach(model, request, run(request)).studies
+    rows = study.runs[0].events
+    assert [
+        (row['element']['task'][-1], row['kind']) for row in rows if row['instant'] == 0
+    ] == expected
+    if scenario != 'four-targets':
+        assert [
+            (row['element']['task'][-1], row['kind'])
+            for row in rows
+            if row['instant'] == 30
+        ] == [
+            ('B', 'task_never_started'),
+            ('B', 'task_still_running'),
+        ]
+
+
+@pytest.mark.parametrize(
+    'outages,delay,mitigations,lost',
+    [
+        ([(1, 5), (7, 10)], 1, [(2, 5, [1, 5]), (8, 10, [7, 10])], 10),
+        ([(1, 3), (3, 5)], 3, [(4, 5, [1, 3])], 15),
+    ],
+    ids=['separate-drops', 'continuous-drop'],
+)
+def test_mitigation_keeps_authored_interval_not_the_episode(
+    outages, delay, mitigations, lost
+):
+    doc = model_document(horizon=12, fib=0)
+    doc['network']['nodes']['B']['mitigation_time'] = delay
+    doc['domains']['net']['drain'] = {'hard': 'exclude'}
+    doc['failures'] = {'blackhole': {'nodes': 'B', 'effect': 'drop'}}
+    doc['questions']['time']['outages'] = [
+        {'failures': 'blackhole', 'start': start, 'end': end} for start, end in outages
+    ]
+    model = n.build_model(doc)
+    request = n.ask(model, 'time')
+    (study,) = projected_studies(model, n.attach(model, request, run(request)))
+    (row,) = study['runs']
+    assert row['loss'][0]['volume'] == lost
+    events = row['events']
+    assert all(
+        event['cause']['cause']
+        == {
+            'failure': 'blackhole',
+            'effect': 'drop',
+            'element': {'node': 'B'},
+        }
+        for event in events
+    )
+    assert [
+        (event['instant'], event['kind'], event['cause']['interval'])
+        for event in events
+        if event['kind'].startswith('mitigation_')
+    ] == [
+        item
+        for start, end, authored in mitigations
+        for item in (
+            (start, 'mitigation_start', authored),
+            (end, 'mitigation_end', authored),
+        )
+    ]
+    assert [
+        (event['instant'], event['kind'], event['cause']['interval'])
+        for event in events
+        if event['kind'].startswith('outage_')
+    ] == sorted(
+        item
+        for start, end in outages
+        for item in (
+            (start, 'outage_start', [start, end]),
+            (end, 'outage_end', [start, end]),
+        )
+    )

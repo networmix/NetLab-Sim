@@ -19,9 +19,9 @@ import random
 import sys
 import time
 
-from netlab_sim import Environment
-from netlab_sim.runtime import Draws, FailureSet, Simulation
-from netlab_sim.study import Study
+from netlab_sim._core import Environment
+from netlab_sim._runtime import Draws, FailureSet, Simulation
+from netlab_sim._study import Study
 from tests.model.clos import build_clos
 
 
@@ -48,7 +48,7 @@ def main() -> None:
 
     def wrapped() -> list[float]:
         result = study.iterations(draws)
-        return [row['summary']['total_placed'] for row in result.flow_results]
+        return [row['summary']['total_delivered'] for row in result.flow_results]
 
     # Warm the common code paths without a full 50-iteration timing block.
     study.iterations(list(draws)[:1])
