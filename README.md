@@ -1,125 +1,148 @@
 # NetLab-Sim
 
-[![CI](https://github.com/networmix/NetLab-Sim/actions/workflows/python-test.yml/badge.svg?branch=main)](https://github.com/networmix/NetLab-Sim/actions/workflows/python-test.yml)
+## How much data is lost before forwarding recovers?
 
-NetLab-Sim answers NetLab-Model time questions. Given a `loss_over_time`
-question, it simulates failures, outages and maintenance on one clock.
-Routers detect failures, recompute routes and update forwarding. A run
-measures traffic loss, downtime and peak utilization over the time it
-covers. It reports whether forwarding settled and can record the installed
-forwarding tables at chosen times.
+**2 Gbit lost, then back to 80 Gb/s.** In this model, DC1 sends 80 Gb/s to
+DC2 over two independent, equal-cost paths. Each of the four links has
+100 Gb/s of capacity. Equal-cost multipath (ECMP) sends 40 Gb/s over each path.
 
-Python 3.11+, including free-threaded builds.
-
-## Install
-
-```bash
-pip install 'netlab-sim[model]'
+```text
+        PoP1
+       /    \
+    DC1      DC2
+       \    /
+        PoP2
 ```
 
-Both the Python interface and the command need the `model` extra. It
-requires `netlab-model>=0.3.0,<0.4`. NetLab-Sim imports as `netlab_sim`
-and does not depend on NetGraph.
+NetLab-Sim answers NetLab-Model's `loss_over_time` questions. It simulates
+failure detection, route calculation and forwarding updates so you can
+measure delivery during the transition.
+
+| Time | What happens | Delivered to DC2 |
+| --- | --- | ---: |
+| Before the cut | Both paths carry traffic | 80 Gb/s |
+| 0–50 ms | DC1 detects the cut to PoP1 immediately. The installed forwarding still sends half the traffic that way. | 40 Gb/s |
+| 50–100 ms | The forwarding update sends all traffic via PoP2. | 80 Gb/s |
+
+The lost volume is 40 Gb/s × 0.05 s = 2 Gbit. The surviving path has enough
+capacity throughout. Full delivery resumes when forwarding changes.
 
 ## Answer a time question
 
-Save this model as `diamond.yaml`. Traffic from A to D splits equally over
-two paths. The question compares normal operation with a failure of B–D
-at time zero. Routers detect the failure immediately and take 50 ms to
-install the new forwarding tables.
+In an empty directory, use Python 3.11 or later and install the model extra.
+
+```bash
+python -m pip install 'netlab-sim[model]'
+```
+
+Save this as `recovery.yaml`. The two paths have the same total routing
+metric. The model disables local repair, which would let DC1 skip the
+failed next hop before the forwarding update.
 
 ```yaml
-units: {time: ms, resolution: 1}
+units: {rate: Gb/s, time: ms, resolution: 1}
 network:
-  nodes:
-    A: {detection_time: 0, fib_update_time: 50}
-    B: {detection_time: 0, fib_update_time: 50}
-    C: {detection_time: 0, fib_update_time: 50}
-    D: {detection_time: 0, fib_update_time: 50}
+  nodes: {DC1: {}, PoP1: {}, PoP2: {}, DC2: {}}
   links:
-    A-B: {ends: [A, B], capacity: 11, metric: 1}
-    A-C: {ends: [A, C], capacity: 11, metric: 1}
-    B-D: {ends: [B, D], capacity: 11, metric: 1}
-    C-D: {ends: [C, D], capacity: 11, metric: 1}
+    DC1-PoP1: {ends: [DC1, PoP1], capacity: 100, metric: 1}
+    DC1-PoP2: {ends: [DC1, PoP2], capacity: 100, metric: 1}
+    PoP1-DC2: {ends: [PoP1, DC2], capacity: 100, metric: 1}
+    PoP2-DC2: {ends: [PoP2, DC2], capacity: 100, metric: 1}
+rules:
+  - {nodes: '**', set: {detection_time: 0, fib_update_time: 50, local_repair: false}}
 domains:
   net:
-    nodes: "**"
+    nodes: '**'
     spf_delay: 0
     forwarding: {routing: shortest_paths, admission: none}
 demands:
-  d: {source: A, destination: D, rate: 10}
+  sync: {source: DC1, destination: DC2, rate: 80}
 failures:
-  cut: {links: B-D, effect: down}
+  cut: {links: DC1-PoP1, effect: down}
 questions:
-  loss: {type: loss_over_time, demands: "**", horizon: 100, failures: [cut]}
+  recovery: {type: loss_over_time, demands: sync, failures: [cut], horizon: 100}
 ```
 
-Run the question in Python. Case 0 is the control and case 1 is the cut.
+Save this as `recovery.py` and run `python recovery.py`. Case 0 is the
+no-failure control. Case 1 applies the cut at time zero.
 
 ```python
 import netlab_model as nm
 from netlab_sim.frontend import Outputs, run
 
-model = nm.read_model("diamond.yaml")
-request = nm.ask(model, "loss")
-result = run(request, outputs=Outputs(delivery=True, tables_at=(0, 60)))
-answer = nm.attach(model, request, result)
-(study,) = answer.studies
-print(study.value("lost", 1), study.value("downtime", 1), study.value("peak", 1))
+model = nm.read_model("recovery.yaml")
+request = nm.ask(model, "recovery")
+result = run(request, outputs=Outputs(delivery=True))
+(study,) = nm.attach(model, request, result).studies
+
+for row in study.runs[1].delivery:
+    start, end = row["interval"]
+    print(f"{start}–{end} ms  {row['delivered']} Gb/s delivered")
+print(f"{study.value('lost', 1) / 1000:g} Gbit lost")
 ```
 
-The output is `250 (50,) 10/11`. The cut loses 5 Gb/s for 50 ms, or
-250 Gb/s × ms (0.25 Gb). The tuple gives downtime per demand
-in milliseconds. After the update, the surviving path carries 10 of
-its 11 Gb/s.
+```text
+0–50 ms  40 Gb/s delivered
+50–100 ms  80 Gb/s delivered
+2 Gbit lost
+```
 
-`run` returns NetLab-Model's `Result` with one `TimeStudy` per study and a
-`TimeRunResult` per run. `Outputs` selects the optional delivery rows and
-the offsets at which to record installed forwarding. A maintenance plan with
-a gate takes a callback, `run(request, gate=...)`, that receives a
-`GateRequest`.
+Each delivery row gives a rate for one interval. The loss is the total
+shortfall over the 100 ms run. Sim records it in Gb/s × ms, so the script
+divides by 1,000 to convert to Gbit.
 
-To write the answer to `diamond.answers.json` in the current directory, run
+To run the same question from the command line, use
 
 ```bash
-netlab-sim run diamond.yaml --question loss
+netlab-sim run recovery.yaml --question recovery
 ```
 
-Use `-r FILE` for another path, `-r -` for stdout or `--no-results` to run
-without an answers document. For gated or static questions, install
-`netlab[sim]` and use [NetLab](https://github.com/networmix/NetLab/blob/v0.8.0/README.md#run-and-build-models-from-the-command-line),
-for example `netlab run diamond.yaml --output-dir out`.
+The command writes `recovery.answers.json` in the current directory. In
+the cut run, `loss[0].volume` is `2000` in Gb/s × ms,
+`downtime[0].duration` is `50` ms of partial delivery, and
+`peak.utilization` is `"4/5"`, or 80% of the surviving links' capacity.
+Use `-r -` to write the answer to stdout. [Standalone command options](https://github.com/networmix/NetLab-Sim/blob/v0.2.0/docs/reference.md#standalone-command)
 
-See [model time questions](https://github.com/networmix/NetLab-Sim/blob/v0.2.0/docs/reference.md#model-time-questions) for the
-result tables, stop statuses, recorded tables and replay, maintenance and
-the command.
+## Explore from here
 
-## Public interface
+- **Test a shared duct.** If the first 3 km of both fibres share a duct,
+  one excavation can cut both paths. Delivery falls to 0 Gb/s even if
+  you upgrade all four links to 200 Gb/s. Routing the second fibre
+  separately lets its path carry all 80 Gb/s after convergence.
+  [Describe physical routes and failures with NetLab-Model](https://github.com/networmix/NetLab-Model/blob/v0.3.0/README.md)
+- **Inspect forwarding before and after the update.** Pass
+  `tables_at=(0, 60)` to `Outputs` to record the installed tables at those
+  offsets in milliseconds. Replay a capture with NetGraph for a static
+  traffic placement question.
+  [Forwarding captures and replay](https://github.com/networmix/NetLab-Sim/blob/v0.2.0/docs/reference.md#numbers-and-forwarding-captures) ·
+  [NetGraph](https://github.com/networmix/NetGraph/blob/v0.28.0/README.md)
+- **Study outages or maintenance.** Schedule a cut and its repair, or
+  check whether a proposed maintenance step can start. Install `netlab[sim]`
+  and use `netlab run` to evaluate static questions before a step starts.
+  [Maintenance and gates](https://github.com/networmix/NetLab-Sim/blob/v0.2.0/docs/reference.md#maintenance-and-gates) ·
+  [Run and build models from the command line](https://github.com/networmix/NetLab/blob/v0.8.0/README.md#run-and-build-models-from-the-command-line)
 
-The public interface consists of `netlab_sim.frontend` (`run`, `Outputs` and
-`GateRequest`) and the `netlab-sim run` command. Modules whose names start
-with an underscore are internal and may change without notice.
+The public interface is `netlab_sim.frontend` (`run`, `Outputs` and
+`GateRequest`) and `netlab-sim run`. The `model` extra requires
+`netlab-model>=0.3.0,<0.4`. Sim runs time questions without NetGraph.
+[Reference](https://github.com/networmix/NetLab-Sim/blob/v0.2.0/docs/reference.md#model-time-questions)
 
 ## Development
 
-From the repository root, use a separate environment for each checkout.
+From the repository root, set up the worktree and add the model extra to
+run the time-question tests.
 
 ```bash
 bash .superset/workspace.sh setup
 venv/bin/python -m pip install -e '.[dev,model]'
 make check-ci
-make qt
 ```
 
-Setup installs the development tools. The second command adds NetLab-Model
-so the time-question tests run. `make check-ci` checks formatting, lint,
-types and tests with coverage. `make qt` skips coverage, slow tests and
-benchmarks. See the [installed wheel checks](https://github.com/networmix/NetLab-Sim/blob/v0.2.0/docs/reference.md#installed-wheel-checks)
-for recorded-table replay.
-
-CI runs the development checks on Python 3.11 to 3.14 and free-threaded
-3.14t. For the planned work and its status, see the
-[roadmap](https://github.com/networmix/NetLab-Sim/blob/v0.2.0/docs/roadmap.md).
+`make check-ci` checks formatting, lint, types and tests with coverage.
+`make qt` skips coverage, slow tests and benchmarks. CI covers Python 3.11
+through 3.14 and free-threaded 3.14t.
+[Installed wheel checks](https://github.com/networmix/NetLab-Sim/blob/v0.2.0/docs/reference.md#installed-wheel-checks) ·
+[Roadmap](https://github.com/networmix/NetLab-Sim/blob/v0.2.0/docs/roadmap.md)
 
 ## License
 
