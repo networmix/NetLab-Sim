@@ -4,8 +4,9 @@ import dataclasses
 
 import pytest
 
-from netlab_sim.model import contracts as c
-from netlab_sim.model.contracts import (
+from netlab_sim._core import Environment
+from netlab_sim._model import contracts as c
+from netlab_sim._model.contracts import (
     AgentConfig,
     AgentNode,
     AgentOutput,
@@ -18,8 +19,8 @@ from netlab_sim.model.contracts import (
     SessionOp,
     TimerOp,
 )
-from netlab_sim.model.routing import Nexthop, Route
-from netlab_sim.model.state import StateDelta, validate_immutable
+from netlab_sim._model.routing import Nexthop, Route
+from netlab_sim._model.state import StateDelta, validate_immutable
 from tests.model.test_network import build_diamond
 
 REF = ClientId('ref', 0)
@@ -56,7 +57,7 @@ class TestConfig:
         assert AgentConfig(run_delay=0).run_delay == 0.0
 
     def test_limits_positive_integers(self):
-        for name in ('inbox_limit', 'queue_limit', 'byte_limit'):
+        for name in ('inbox_limit', 'queue_limit', 'size_limit'):
             with pytest.raises(ValueError):
                 AgentConfig(**{name: 0})
 
@@ -330,12 +331,11 @@ class TestRegistration:
 
 class TestRuntimeStubs:
     def test_simulation_binds_runtimes(self):
-        import netlab_sim
-        from netlab_sim.runtime import Simulation
+        from netlab_sim._runtime import Simulation
 
         net, R = build_diamond()
         net.add_agent('R1', Minimal())
-        sim = Simulation(netlab_sim.Environment(), net)
+        sim = Simulation(Environment(), net)
         assert sim.agents.generation('R1', 'ref') == (
             net.state.devices['R1'].agents['ref'].generation
         )

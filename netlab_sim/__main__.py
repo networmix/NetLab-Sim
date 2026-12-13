@@ -1,3 +1,4 @@
-from netlab_sim.cli import main
+from netlab_sim._cli import main
 
-raise SystemExit(main())
+if __name__ == '__main__':
+    raise SystemExit(main())

@@ -1,6 +1,6 @@
 # Routing-policy plan: adversarial reviews and refinements
 
-27 September 2026. These are sequential self-review passes with different acceptance lenses, not claims of independent reviewers or vendor conformance runs. The implementation target is [routing-policy.md](routing-policy.md). Earlier drafts and source provenance are retained in [research evidence](/Users/networmix/ws/RFCs/evidence/policy-plan-review/).
+27 September 2026. These are sequential self-review passes with different acceptance lenses, not claims of independent reviewers or vendor conformance runs. The implementation target is [routing-policy.md](routing-policy.md). Earlier drafts and source provenance are retained in research evidence.
 
 ## Review method
 
@@ -85,6 +85,6 @@ The final artifact was reread against the objective, current worktree and captur
 | Per-node configuration and isolation | §6 binding identity/overrides/revision pins, E07/E18/E23; current two-node profile probe rerun | Requirement and current prerequisite are explicit |
 | RIB/FIB/resolution plus ACK/inactive interactions | Separate hooks in §5, retained submissions, actual versus desired FIB, gate causality and P4 acceptance | Covered without equating absence, exclusion, failure and discard |
 
-Verification: [document verification](/Users/networmix/ws/RFCs/evidence/policy-plan-review/document-verification.json) checked local links, contiguous E01–E24/P0–P6 IDs, unique review IDs and whitespace. Source snapshots/downloads are included in the RFC library integrity seal. These checks support artifact integrity and traceability, not semantic correctness of code that has not been written.
+Verification: document verification checked local links, contiguous E01–E24/P0–P6 IDs, unique review IDs and whitespace. Source snapshots/downloads are included in the RFC library integrity seal. These checks support artifact integrity and traceability, not semantic correctness of code that has not been written.
 
 Remaining work is implementation P0–P6 and their specified tests, benchmarks and CI. Exact FRR pre-expiry edit behavior and the conflicting EOS FIB documentation require the named compatibility fixtures before those behaviors receive a vendor conformance label. They do not prevent adopting the fully specified native design. No production source, live Claude plan or agent session was modified by this planning work.

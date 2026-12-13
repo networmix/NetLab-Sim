@@ -1,16 +1,16 @@
-"""Gate B diamond: validity, delayed programming and observed delivery."""
+"""SRv6 diamond: validity, delayed programming and observed delivery."""
 
 from ipaddress import IPv6Address
 
 import pytest
 
-import netlab_sim
-from netlab_sim.model import forwarding as fw
-from netlab_sim.model import srv6 as sr
-from netlab_sim.model.routing import Nexthop
-from netlab_sim.model.state import tree_equal
-from netlab_sim.runtime import Simulation
-from netlab_sim.runtime.timeline import PolicyEvent
+from netlab_sim._core import Environment
+from netlab_sim._model import forwarding as fw
+from netlab_sim._model import srv6 as sr
+from netlab_sim._model.routing import Nexthop
+from netlab_sim._model.state import tree_equal
+from netlab_sim._runtime import Simulation
+from netlab_sim._runtime.timeline import PolicyEvent
 from tests.model.test_policies import diamond, policy, state_of
 
 
@@ -22,8 +22,8 @@ def test_timed_failover_preserves_old_program_and_visible_drops(backup):
         [sr.SteeringRule('class', p.key, dscp=10)]
     )
     net.add_demand('d', 'R1', '10.0.0.4', 100e6, dscp=10)
-    sim = Simulation(netlab_sim.Environment(), net)
-    routers['R1'].configure(fib_delay=0.05)
+    sim = Simulation(Environment(), net)
+    routers['R1'].configure(fib_update_time=0.05)
     sim.run_until(1)
     old_fib = routers['R1'].fib(6)
     old_version = state_of(routers, p).programmed_version
@@ -74,9 +74,9 @@ def test_owner_blackhole_validates_rib_before_delayed_fib_programming():
     )
     p = policy(routers, lists=(sr.SegmentList((sr.TermSeg('R4'),)),))
     net.add_demand('d', 'R1', '10.0.0.4', 100e6, steer=sr.PolicyRef(*p.key))
-    sim = Simulation(netlab_sim.Environment(), net)
-    routers['R1'].configure(fib_delay=2)
-    routers['R4'].configure(fib_delay=0.5)
+    sim = Simulation(Environment(), net)
+    routers['R1'].configure(fib_update_time=2)
+    routers['R4'].configure(fib_update_time=0.5)
     sim.run_until(3)
     installed = routers['R1'].fib(6)
     owner_fib = routers['R4'].fib(6)
@@ -117,7 +117,7 @@ def test_policy_clock_free_equals_settled_timed_execution():
         p = policy(routers, backup=True)
         net.add_demand('d', 'R1', '10.0.0.4', 100e6, steer=sr.PolicyRef(*p.key))
     instant.converge()
-    sim = Simulation(netlab_sim.Environment(), timed)
+    sim = Simulation(Environment(), timed)
     assert tree_equal(instant.state, timed.state)
     for t, action in ((10, 'fail'), (20, 'restore')):
         getattr(instant.links['R1:eth1--R2:eth1'], action)()
@@ -130,8 +130,8 @@ def test_policy_clock_free_equals_settled_timed_execution():
 def test_study_exports_failure_policy_status_and_observed_delivery():
     import json
 
-    from netlab_sim.runtime.failures import FailureSet
-    from netlab_sim.study import Study
+    from netlab_sim._runtime.failures import FailureSet
+    from netlab_sim._study import Study
 
     net, routers = diamond()
     p = policy(routers)
@@ -147,13 +147,13 @@ def test_study_exports_failure_policy_status_and_observed_delivery():
     assert after['status'] == 'DOWN' and after['programming'] == 'INSTALLED'
     assert after['observed_delivery'][0]['delivered'] == 0
     assert after['observed_delivery'][0]['drops'] == [[fw.POLICY_DOWN, 'R1', 100e6]]
-    json.dumps(result.to_ngraph())
+    json.dumps(result.to_dict())
 
 
 def test_prefer_installed_uses_fib_identity_during_failure_and_restore():
     from dataclasses import replace
 
-    from netlab_sim.model.routing import ResolutionPolicy
+    from netlab_sim._model.routing import ResolutionPolicy
     from tests.model.test_policies import path
 
     net, routers = diamond()
@@ -166,8 +166,8 @@ def test_prefer_installed_uses_fib_identity_during_failure_and_restore():
     routers['R1'].policy_client().replace(replace(p, candidate_paths=(first, second)))
     net.converge()
     assert state_of(routers, p).active_path == 0
-    sim = Simulation(netlab_sim.Environment(), net)
-    routers['R1'].configure(fib_delay=2)
+    sim = Simulation(Environment(), net)
+    routers['R1'].configure(fib_update_time=2)
     sim.run_until(3)
     link = net.links['R1:eth1--R2:eth1']
     sim.at(10, link.fail)

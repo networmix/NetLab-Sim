@@ -4,14 +4,14 @@ from dataclasses import dataclass, field, replace
 
 import pytest
 
-from netlab_sim import Environment
-from netlab_sim.model import contracts as c
-from netlab_sim.model.addressing import MacAddress
-from netlab_sim.model.interfaces import OperState
-from netlab_sim.model.network import Network
-from netlab_sim.model.state import StateDelta, validate_immutable
-from netlab_sim.runtime.agents import AgentRuntime
-from netlab_sim.runtime.simulation import Simulation
+from netlab_sim._core import Environment
+from netlab_sim._model import contracts as c
+from netlab_sim._model.addressing import MacAddress
+from netlab_sim._model.interfaces import AdminState, OperState
+from netlab_sim._model.network import Network
+from netlab_sim._model.state import StateDelta, validate_immutable
+from netlab_sim._runtime.agents import AgentRuntime
+from netlab_sim._runtime.simulation import Simulation
 from tests.model.test_network import A, build_diamond
 
 
@@ -165,7 +165,7 @@ def test_cold_start_link_local_exchange_and_generation_stamps():
 def test_physical_failure_during_carrier_delay_silently_loses_real_outbox():
     net = wire_network(delay=1)
     for device, iface in [('R1', 'e1'), ('R2', 'e2')]:
-        net.devices[device][iface].configure(carrier_delay_down=1)
+        net.devices[device].interface(iface).configure(carrier_delay_down=1)
     send = c.AgentOutput(datagrams=(c.Datagram('e1', 'hello', port=179),))
     sim = bind(net, Plugin(actions=(('send', send),)))
     sim.at(9.5, lambda: command(sim, 'send'))
@@ -223,7 +223,7 @@ def test_real_routed_session_one_way_outage_and_ordered_release():
     sim.run_until(0.125)
     assert sim.state.transport.connections[1].state == c.ESTABLISHED
     assert sim.state.transport.connections[1].deps == ('R1', 'R2', 'R3', 'R4')
-    sim.network.devices['R1']['Po1'].admin_down()
+    sim.network.devices['R1'].interface('Po1').configure(admin=AdminState.DOWN)
     sim.settle()
     conn = sim.state.transport.connections[1]
     assert not conn.a_to_b_reachable and conn.b_to_a_reachable
@@ -232,7 +232,7 @@ def test_real_routed_session_one_way_outage_and_ordered_release():
     sim.run_until(0.625)
     assert [e.payload for e in observed(sim, 'R1', c.Delivery)] == ['reverse']
     assert not observed(sim, 'R2', c.Delivery)
-    sim.network.devices['R1']['Po1'].admin_up()
+    sim.network.devices['R1'].interface('Po1').configure(admin=AdminState.UP)
     sim.settle()
     sim.run_until(0.75)
     got = observed(sim, 'R2', c.Delivery)
@@ -322,7 +322,7 @@ def test_reset_dispatch_removes_listener_and_invalidates_queued_and_late_entries
     command(sim, 'send')
     command(sim, 'send', 'R2')
     old = sim.agents.generation('R2', 'wire')
-    sim.reset_agent('R2', 'wire')
+    sim.agents.reset_agent('R2', 'wire')
     # cancel_agent is called during commit dispatch: publication is deferred.
     assert sim.state.transport.connections[1].state == c.ESTABLISHED
     sim.settle()
@@ -344,7 +344,7 @@ def test_backpressure_rejections_and_connection_view_direction_counters():
         processing_delay=0,
         listen_ports=(179,),
         queue_limit=2,
-        byte_limit=5,
+        size_limit=5,
     )
     output = c.AgentOutput(
         messages=(
@@ -369,7 +369,7 @@ def test_backpressure_rejections_and_connection_view_direction_counters():
     views = [
         sim.state.devices[d].agents['wire'].state.runs[-1][1][1] for d in ('R1', 'R2')
     ]
-    assert [(v.queued_messages, v.queued_bytes) for v in views] == [(2, 5), (0, 0)]
+    assert [(v.queued_messages, v.queued_size) for v in views] == [(2, 5), (0, 0)]
     sim.run_until(0.25)
     assert [(e.payload, e.seq) for e in observed(sim, 'R2', c.Delivery)] == [
         ('a', 0),
@@ -399,7 +399,7 @@ def test_stale_generation_is_rejected_before_inbox_validation_or_mutation():
     old = sim.agents.generation('R2', 'wire')
     queued = tuple(sim.agents._inboxes['R2', 'wire', old])
     assert len(queued) == 1 and queued[0].generation == old
-    sim.reset_agent('R2', 'wire')
+    sim.agents.reset_agent('R2', 'wire')
     sim.settle()
     before = dict(sim.agents._inboxes)
     pending = dict(sim.agents.kind().pending)
@@ -642,7 +642,7 @@ def test_reset_at_old_timeout_deadline_wins_over_late_incarnation_event():
     # Register reset first so both NORMAL events are due at .625, reset then
     # timeout. TRANSPORT runs after both: cancellation must retire the timer
     # during dispatch, even though DOWN/RESET publication waits for the kind.
-    sim.at(0.625, lambda: sim.reset_agent('R1', 'wire'))
+    sim.at(0.625, lambda: sim.agents.reset_agent('R1', 'wire'))
     next(iter(sim.network.links.values())).fail()
     sim.settle()
     command(sim, 'send')
@@ -660,7 +660,7 @@ def test_reset_dispatch_rejects_peer_operations_before_transport_cleanup(operati
     )
     sim = session(b_actions=(('operate', output),))
     sim.run_until(0.125)
-    sim.reset_agent('R1', 'wire')
+    sim.agents.reset_agent('R1', 'wire')
     assert sim.state.transport.connections[1].state == c.ESTABLISHED
     # Peer AGENT publication precedes TRANSPORT's deferred DOWN/RESET. Its
     # old connection can no longer accept operations or replace RESET.

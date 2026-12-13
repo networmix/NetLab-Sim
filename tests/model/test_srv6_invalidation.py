@@ -4,11 +4,11 @@ from dataclasses import replace
 
 import pytest
 
-from netlab_sim.model import srv6 as sr
-from netlab_sim.model.contracts import STATIC
-from netlab_sim.model.igp import oracle_igp
-from netlab_sim.model.network import Network
-from netlab_sim.model.routing import Nexthop, RibState
+from netlab_sim._model import srv6 as sr
+from netlab_sim._model.contracts import STATIC
+from netlab_sim._model.igp import oracle_igp
+from netlab_sim._model.network import Network
+from netlab_sim._model.routing import Nexthop, RibState
 from tests.model.test_network import A
 from tests.model.test_policies import diamond, state_of
 from tests.model.test_srdb_source import literal_policy
@@ -52,7 +52,7 @@ def ring64():
             )
     net.converge()
     for name in heads:
-        table = net[name].node.srv6_policies
+        table = net.device(name).node.srv6_policies
         assert all(value.status == sr.POLICY_UP for value in table.states.values())
         assert all(
             dep[0] != 'r63'
@@ -76,13 +76,15 @@ def count_validations(monkeypatch):
 
 def test_ring_unrelated_loopback_commit_does_not_validate_headends(monkeypatch):
     net, heads = ring64()
-    epochs = {name: net[name].node.resolver_input_epoch for name in heads}
+    epochs = {name: net.device(name).node.resolver_input_epoch for name in heads}
     calls = count_validations(monkeypatch)
     before = net.state
-    net['r63'].add_loopback('unrelated', ipv4=['192.0.2.1/32'])
+    net.device('r63').add_loopback('unrelated', ipv4=['192.0.2.1/32'])
     assert calls == []
     assert sr.consumers_affected(before, net.state) == set()
-    assert all(net[name].node.resolver_input_epoch is epochs[name] for name in heads)
+    assert all(
+        net.device(name).node.resolver_input_epoch is epochs[name] for name in heads
+    )
 
 
 def test_unrelated_loopback_on_disconnected_device_retains_policy_identity(monkeypatch):
@@ -106,11 +108,11 @@ def test_consulted_devices_invalidate_withdrawal_and_recovery(change, monkeypatc
     net.converge()
     calls = count_validations(monkeypatch)
     if change == 'endpoint':
-        old = routers['R4']['lo0'].node.config.ipv6
-        routers['R4']['lo0'].configure(ipv6=())
+        old = routers['R4'].interface('lo0').node.config.ipv6
+        routers['R4'].interface('lo0').configure(ipv6=())
 
         def restore():
-            routers['R4']['lo0'].configure(ipv6=old)
+            routers['R4'].interface('lo0').configure(ipv6=old)
     elif change == 'rib_miss':
         old = routers['R2'].rib(6)
 

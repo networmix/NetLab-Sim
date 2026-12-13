@@ -1,171 +1,250 @@
 # Reference
 
-Formats and options that are too detailed for the README.
+Details of answering model time questions that are too long for the README.
 
-## Batches
+## Model time questions
 
-`with net.batch():` stages device, interface, link, route, demand and SRv6
-(locator, SID and policy) edits and agent registrations, then commits them
-once; hooks and the runtime see one delta with origin `('batch', n_ops)`. An
-exception inside the block restores the tree and the allocators and undoes
-the agent registrations; handles of entities created in the block become
-stale. Reads inside the block (`state`, a device's `node`, `fork()`) see the
-staged edits. `converge()` and `place()` are not allowed inside a batch.
-Client profiles, route sources and the capacity model are outside the
-transaction.
+Install `netlab-sim[model]`, which requires `netlab-model>=0.3.0.dev1,<0.4`.
+Importing the simulation core does not load NetLab-Model or NetGraph.
 
-## Timeline
+```python
+import netlab_model as nm
+from netlab_sim.frontend import Outputs, run
 
-Every commit is one record (`seq`, `time`, `round`, `origin`) with typed
-events: link state, interface oper transitions (RFC 2863 names and reasons),
-carrier debounce, bundle membership, RIB rows, FIB entries, SIDs, policies,
-demands, placement summaries, agent runs. Series come from the arrays the
-placement events carry.
-
-`Simulation(keep_roots=, keep_deltas=, keep_events=, keep_records=)` bound
-what is retained. The defaults keep the last root of each of the last 256
-timestamps, 64 deltas, 10,000 records and 100,000 events. `None` for roots,
-records or events keeps all of them. Records and events are evicted oldest
-first, in blocks, so a list can exceed its budget by fewer than
-`max(64, budget // 8)` entries. `dropped_records` and `dropped_events` count
-the evictions. Queries and
-`to_csv` see only retained entries, while `on_record` observers receive every
-record and event before eviction.
-
-`Study` uses the same record and event budgets for absent `keep` keys,
-including agent warmup and baseline runs. Its metrics come from observers and
-cover the whole window. `keep={'arrays': True}` or `keep={'timeline': True}`
-keeps every event unless `events` is set, because the series and rows they add
-are built from retained events.
-
-## Failure studies
-
-Entities are `('device', name)`, `('link', id)` or `('risk_group', name)`.
-All sources on one simulation share leases: an entity fails on its first
-lease and recovers on its last release.
-
-A renewal `Process` takes `mtbf` and `mttr` per entity, the mean times in
-seconds. `ttf` and `ttr` choose the distributions, either by name
-(`exponential`, the default, `lognormal`, `weibull` or `constant`) or as a
-mapping such as `{'kind': 'lognormal', 'sigma': 0.5}`. `sigma` is the
-lognormal spread in log space and `shape` the Weibull shape; both belong in
-that mapping. The means stay `mtbf` and `mttr`.
-
-`Study(network, keep=...)` sets retention, as described under Timeline: `keep`
-takes `roots`, `deltas`, `events`, `records`, `arrays`, `reports` and
-`timeline`. `Study.from_scenario(scenario, keep=..., **options)` builds the
-network with the NetGraph adapter below.
-
-The run methods accept these options:
-
-| Option | Methods | Meaning |
-|---|---|---|
-| `t0` | `iterations`, `enumerate`, `replay` | failure time |
-| `restore` | `iterations`, `enumerate`, `replay` | restore after the window |
-| `warmup` | all | simulated time run on a fresh runtime before `t0` (needed with agents) |
-| `horizon` | all; required by `process`, default 1.0 otherwise | observation window after the failure, and after the recovery; nothing runs past it |
-| `event_budget` | all | maximum engine events per iteration; exceeding it reports `budget_exceeded` |
-| `stability`, `quiet` | all | predicate (`routing`, `programming`, `delivery`, `all`) that must hold for `quiet` seconds to report `converged` |
-
-`iterations` also takes `parallelism`, which must be 1.
-
-Each iteration's `data.sim` reports `status` (`converged`,
-`deadline_exceeded`, `budget_exceeded`), `converged_at`, transient and
-full-window loss in bits, per-demand downtime, drop reasons, engine events
-and rounds; with agents, the baseline is prepared on a warmed runtime and
-carries `baseline_complete`. `StudyResult.rows()` has one row per flow and
-failure pattern (with `occurrence_count`), plus `policy_*` columns for SR
-policies. `to_ngraph()` returns a NetGraph `results.json` step whose
-`baseline` and `flow_results` follow `FlowIterationResult`.
-
-## NetGraph adapter
-
-`from_scenario(scenario, *, addressing='unnumbered', capacity_unit=1e9,
-failure_policy=None, demand_set=None, iterations=0, srv6=False, ipv6=False,
-igp=True, pools=None)` returns `(network, demand_ids, schedule)`.
-It maps nodes to devices with loopbacks, links to Ethernets (parallel links
-tagged `lag` to a PortChannel), costs to metrics and the demand set to
-demands. `pairwise` demands split the volume over the pairs; `combine`
-demands become one anycast prefix. NetGraph priorities (lower first) map to
-NetLab-Sim priorities (higher first). The failure policy becomes a
-`FailureSchedule` only when `iterations > 0`; for studies, use
-`Draws.from_policy`. With `srv6=True` every device gets an F3216 locator, uN
-and uDT46, every L3 link end a uA, and a pairwise demand with one explicit
-`StaticPath` becomes an SR policy.
-
-The adapter accepts only the `SHORTEST_PATHS_ECMP` and
-`SHORTEST_PATHS_ECMP_LOSSY` flow policies, the `combine` and `pairwise`
-modes, the `flatten` group mode, and static paths only with `srv6=True`.
-
-Per-entity settings are read only from the `attrs.sim` mapping:
-
-| Entity | Keys in `attrs.sim` |
-|---|---|
-| node | `fib_delay`, `fast_failover`, `loopback_ipv4`, `loopback_ipv6`, `mtbf`, `mttr`, `ttf`, `ttr` |
-| link | `carrier_delay_down`, `carrier_delay_up`, `source_interface`, `target_interface`, `lag`, `min_links`, `reverse_cost`, `mtbf`, `mttr`, `ttf`, `ttr` |
-| risk group | `mtbf`, `mttr`, `ttf`, `ttr` |
-| demand | `allow_bundle_pins` |
-
-`to_network` writes each node's loopback back under `attrs.sim`.
-
-Entities that set both `mtbf` and `mttr` form `Study.failure_parameters`,
-the renewal process of the `SimStudy` process mode.
-
-Importing `netlab_sim.adapters.ngraph` registers the `SimStudy` workflow step:
-
-```yaml
-workflow:
-  - type: SimStudy
-    name: transients
-    demand_set: traffic
-    failure_policy: single_link_failure
-    iterations: 50
-    seed: 42
-    mode: iterations          # or process (rate, duration, horizon) or replay (results_json, step, select)
-    addressing: unnumbered
-    capacity_unit: 1000000000
-    keep: {roots: 0, deltas: 0, arrays: false, timeline: false}
+model = nm.read_model("diamond.yaml")
+request = nm.ask(model, "loss")
+result = run(request, outputs=Outputs(delivery=True, tables_at=(0, 0.06)))
+answer = nm.attach(model, request, result)
+(study,) = answer.studies  # one named or healthy study in this question
+print(study.value("lost", 1), study.value("downtime", 1), study.value("peak", 1))
 ```
 
-`netlab-sim run scenario.yaml --results results.json` runs the scenario with
-NetGraph and writes the complete results.
+`run` accepts a bound `loss_over_time` request. It starts every run on the
+settled model, then applies the starting case, outages and process faults on
+a shared clock. NetLab-Model draws each occurrence's process faults from the
+seed written on the question; `run` takes no seed of its own. It uses the model's rates and positive explicit
+`units.resolution` to count whole units. Capacity and delivery use the
+same traffic basis. A link's available capacity rounds down to whole
+units: 2.5 at resolution 1 carries 2. A positive capacity below one unit,
+including what a partial circuit cut leaves of a link, is refused at that
+link's `capacity` with the rule `range`. The adapter takes the bound numbers as given, including
+the exact binary value of a float. It schedules timers in rational seconds
+and converts back to model units without a decimal-text round trip.
+NetLab-Model resolves the effects of active causes.
+A carrier-up drop keeps routing up until its monitor triggers mitigation.
+Adjoining or overlapping drops of the same target keep one monitor deadline.
+A gap ends the episode and releases its mitigation. SPF uses the forwarding
+domain's timer, regardless of failure groups on the same routers. The
+simulator uses the module's allocated offer for each leaf. A local repair
+prunes a dead installed member at that router's detection.
 
-## SONiC adapter
+Each `TimeRunResult` identifies its run by the study, case, and occurrence or
+undrawn control. Sim does not describe the case: NetLab-Model writes each
+run's source case from the bound request, with the causes active at zero,
+their joint consequences, and the exact chance or draw count. The run record
+reports the asked horizon, covered interval, status, units, precision and
+requested snapshots.
+`loss` integrates each leaf's shortfall in rate × time units. `downtime`
+counts the union of short intervals for each demand, after summing its
+leaves. `peak` retains the exact utilization and all directions tied at the
+first attainment. `convergence` distinguishes the last FIB update from the
+start of the final stable interval. `events` gives the causes and effective
+transition at each change. Every event that names a scheduled outage
+names its cause as `{failure, effect, element}` with the outage's authored
+interval. For an outage `cut` of link `B-D` from 20 to 90, both
+`outage_start` and `outage_end` carry
+`{cause: {failure: cut, effect: down, element: {link: B-D}}, interval: [20, 90]}`.
+An outage active at zero is an event at zero, and NetLab-Model also lists
+its causes in the source case of every run, the control's included. A
+mitigation event keeps the cause that armed the monitor, even when adjacent
+or overlapping outages form a longer continuous drop. Sim's `Result.native` keeps the last covered
+interval's carried loads, in study and run order, as `((link, from, to), load)`
+pairs for every direction. Optional `delivery`
+rows include offered, delivered, excused and lost amounts by cause. A new
+delivery interval starts only where the network or its placement changes.
 
-`sonic.load(source)` takes a mapping, JSON text or a `pathlib.Path`; a plain
-string is parsed as JSON text. `sonic.dump(network, destination=None)` returns
-the mapping and also writes it to `destination` when one is given.
-`sonic.appl_db(network)` returns the APPL_DB view. All three use the envelope
-`{"version": 1, "devices": {"R1": {"TABLE": {"key": {"field": "value"}}}}}`.
-Devices are unconnected on load; add links with
-`net.add_link((device, interface), (device, interface))`.
+The horizon is exclusive. An event precisely there contributes no loss,
+peak or convergence. Convergence starts at the last model event or
+forwarding change within coverage, whichever is later. If neither occurs,
+the interval starts at zero. A model event that changes no forwarding,
+such as a backup link coming back, still restarts the interval; table
+captures and the reports at the end of coverage are no events. The
+interval must have positive duration and last at least the question's
+`quiet_time` (0 when omitted), which the run record repeats. A run whose
+last change is at 50 ms of a 100 ms horizon converges at 50 ms under
+`quiet_time: 50` and not under `quiet_time: 51`; one whose idle backup link
+returns at 8 s of a 10 s horizon does not converge under `quiet_time: 3`.
+If forwarding is still changing at the horizon, or the final quiet
+interval is shorter than `quiet_time`, the run reports `deadline_exceeded`
+and keeps the full covered measurements.
 
-| Table | Fields |
-|---|---|
-| `PORT` | `speed` (Mbit/s, default 10000), `mtu` (1500), `admin_status` |
-| `INTERFACE`, `LOOPBACK_INTERFACE` | keys `interface` and `interface\|address/prefix` |
-| `STATIC_ROUTE` | `nexthop` and/or `ifname` as comma-separated strings, or `blackhole: "true"`; `distance` (1 to 255, default 1) |
-| `SRV6_MY_LOCATORS` | `prefix`; `block_len`, `node_len`, `func_len`, `arg_len` (default 32/16/16/0, a classic locator; micro-SIDs need `arg_len: 64`); `vrf` (default only) |
-| `SRV6_MY_SIDS` | key `locator\|prefix`; `action` (`End`, `End.X`, `End.DT46`, `uN`, `uA`, `uDT46`), `flavors` (`psp`, `usd`, `usid`), `interface`, `adj`, `decap_dscp_mode` (`pipe` only), `decap_vrf` (default only), and the four `*_len` fields |
-| `SRV6_SID_LIST` | `path`: literal IPv6 addresses or objects with `sid`, lengths and `flavors` |
-| `SRV6_POLICY` | `color`, `endpoint`, `candidate_paths`, `bsid`, `fallback` (`IGP`, the default, or `DROP`) |
+`baseline_iterations` bounds the clock-free preparation of each run (20
+passes by default). If it does not reach a fixed point, the run reports
+`incomplete_baseline`, with coverage `[0, 0)` and no interval readings or
+peak. An optional `event_budget` bounds dispatched simulation events per run,
+after preparation. If the next timestamp cannot be completed within that
+budget, Sim reports `budget_exceeded` and measures only up to, but not
+including, that timestamp. An exhausted budget does not shorten a window if
+there are no more events inside it. The requested horizon stays unchanged
+and offsets outside actual coverage receive the stop reason. Check `TimeRunResult.covered`
+before using a measurement that needs the full horizon.
 
-A candidate path has `preference` (default 100), `name`, `segment_lists`,
-`protocol_origin`, `originator` and `discriminator`. Each `segment_lists`
-entry is `{"name": ..., "weight": ...}`, naming an `SRV6_SID_LIST` entry; the
-weight defaults to 1.
+Sim uses the exact numbers supplied by NetLab-Model. A model float means
+the shortest decimal spelling that reads back to the same binary value.
+NetLab-Model multiplies each demand's rate by its scale and rounds the offer
+up once to whole quanta. Sim uses that offer without further rounding.
+A Python float passed separately, such as a capture offset, keeps its
+exact binary value. Sim returns whole quantities as integers and exact
+nonintegral reductions as fractions. NetLab-Model checks time rows at
+attachment and when building the answers document.
 
-Unknown tables or fields, unsupported behaviours and non-default VRFs raise
-`SchemaError` with the entry path. Load followed by dump returns the input
-except for key order. APPL_DB output lists the forwarding-order wire SIDs of
-each SID list.
+`Outputs` checks its values when it is built: `delivery` is `True` or
+`False`, and `tables_at` is a sequence, not a string, of finite numbers,
+not booleans. A wrong value is refused with its field and position, such
+as `outputs.tables_at[1]`. Each distinct `Outputs.tables_at` offset must be
+in `[0, horizon)`, in model time units. A capture sees the installed forwarding after that instant's
+events. A usable capture names a record in `TimeStudy.records`. The record
+includes forwarding-router identities, the routed case, next hops and
+weights, and whole-unit offers. Soft drains in force are recorded in
+`case.drain.soft`, including the sending end of a drained direction. Give that record under
+`results` to `netlab_model.build_results` or `read_results` and name it in a
+recorded-table placement. A capture that cannot be recorded, such as a
+transient loop, keeps its unavailability reason without changing the time
+measurements. Insufficient link capacity does not make a table unavailable.
+Replay applies link capacity to the recorded offers.
 
-`dump` raises `SchemaError` for configuration that version 1 cannot express:
-bundles, unnumbered interfaces, symbolic segments, an interface metric other
-than 1, descriptions, explicit `forwarding_v4` or `forwarding_v6`, carrier
-delays, an MTU outside 1280 to 65535, speeds that are not whole Mbit/s,
-disabled devices, `srv6_source`, a non-default `srv6_hop_limit`, SIDs or
-policies not owned by static configuration, and steering rules. Derived
-routes, such as the oracle IGP's, demands and agents are not configuration
-and are not exported. The device settings `fib_delay` and `fast_failover`
-are dropped without an error.
+An event's effective drain change names the hard and soft targets in force.
+The model's drain policy determines their metric changes and last-resort
+behavior, so the event does not repeat those actions. Releasing the last
+drain records empty target sets.
+
+The adapter supports one routing domain, shortest paths with equal shares or
+a complete positive explicit weight vector, singleton endpoints per
+resolved leaf, and controlled admission when it does not bind. It refuses
+incompatible inputs, including automatic quantum planning, multiple domains,
+pinned or TE routing, multi-end `combine` demands, binding controlled admission,
+active zero metrics, positive asymmetric wire capacities and directional
+carrier-down faults. NetLab-Model refuses per-demand `exclude` when binding a
+time question. Model time questions do not configure SRv6 locators,
+SIDs, policies or steering. A multi-domain refusal identifies the routing
+domains, not overlapping failure groups. When whole-unit capacity sharing
+does not settle, the refusal identifies the priority, claims and links
+involved. Delivery-only drops and directional loads
+are separate from directional carrier failure.
+
+### Traffic accounting
+
+Loads, capacity and utilization use the model's payload rates. A direction
+with zero effective capacity carries nothing and reports utilization 0.
+
+Lower priority numbers are served first. At one priority, all sources send
+their offers on the installed forwarding. A binding direction gives each
+next unit to the claim with the greatest ratio of arrivals to one plus the
+amount already passed. An exact tie goes to the claim whose name sorts
+first. For example, offers of 4 and 12 on 12 pass 3 and 9 at resolution 1.
+Within a claim, Sim divides the passing units among its sources, then among
+each source's entries, by the same rule. The same rule splits units among a
+group's next hops using their weights. An exact next-hop tie goes to the
+next router whose name sorts first. Controlled admission is supported only
+when no direction binds. Sim refuses binding controlled admission, naming
+the direction and claims.
+
+A failed source or destination excuses its own traffic immediately. Excused
+traffic does not contribute to loss or downtime. An outage at a transit
+router or link does not excuse the demand.
+
+A route to a directly connected subnet forwards only to an address that the
+peer owns on that link. Otherwise the traffic is dropped locally. IPv4
+network and broadcast addresses on prefixes shorter than /31 are not
+forwarded.
+
+An arriving share that revisits a router is lost after charging the closing
+direction once. Other shares keep going. If the assignment of histories at a
+merge can change where shares loop, the run is refused and names the router
+and demand.
+
+### Maintenance and gates
+
+List-form maintenance runs the bound plans together. At each change, work
+ends and scheduled faults take effect before pending work is tried.
+Decisions competing for a limit keep their causal order. A wait refers to the
+effective case reached at its turn. Among observations with no outstanding
+predecessor, the journal orders rows by typed target, event kind and cause.
+Consecutive independent starts share an effective change. A wait separates
+the starts on either side of it. Terminal rows use the same ordering.
+Duration, windows, limits and order come from the bound request. Numeric
+task ranks are compared exactly. Map-form maintenance runs one task per
+study without using its plan's gate, windows, limits or order. A work item
+whose scheduled end equals the horizon fits the window and is not reported
+as still running. Its end event, like other events at the horizon, is outside
+coverage.
+
+Pass a callable as `run(request, gate=gate)` for a gated plan. It receives a
+`GateRequest` with the distinct bound static question names, exact offset in model
+units, and the effective failures and drains before the candidate. It also
+receives the work admitted earlier at that instant, the candidate and its
+resolved action, and the effective case if the candidate is admitted.
+When checking the policy of running work without a candidate, the candidate
+and its action are absent and both cases agree. Each case carries its active
+faults as `causes`, also those that leave forwarding unchanged, such as one
+rail of a two-rail link: a gate resolves its own failures together with them.
+NetLab-Model's resolver makes every case, so each names the model it came
+from; ask on that model, as NetLab-Model refuses a nonempty case as the base
+of another model.
+
+The callback returns NetLab-Model's `GateResult`, a tuple with one entry
+per blocking question. Return `()` if every question holds. Ask each question
+on the proposed state with
+`netlab_model.ask(model, name, base=call.candidate_case)`. Use
+`netlab_model.gate_violations(answer)` for a violated bound and
+`netlab_model.gate_refusal_reason(name, error)` for a refused ask or bound.
+A refusal of measured cases keeps the quantum and the failed cases. A refusal
+before measurement keeps where it is in the model. A candidate waits on
+violations.
+If an active policy is violated, running work finishes but no new work starts
+while the violation persists. A refusal stops the run before that instant
+and keeps all blocking entries with the covered measurements and captures.
+An exception raised by the callback propagates unchanged. A budget failure
+inside the callback does not set the simulator's run status. A time question
+has no authored loss or utilization bound.
+
+Without a callback, a gated time question is refused at the plan's gate
+field. For a model containing gated or static questions, use `netlab run`,
+or use `netlab-sim run MODEL --question NAME` to select only ungated time
+questions.
+
+### Standalone command
+
+Repeat `--question NAME` to select questions. With no selection the command
+runs all questions. NetLab-Model orders the questions and builds the shared
+`netlab-answers/2` document, including the module and simulator versions
+for an answer from Sim. Read the document with
+`netlab_model.read_answers` without loading the input model.
+
+The default path is `<model_stem>.answers.json` in the current directory.
+Use `-r FILE` or `--results FILE` to choose another path, and `-r -` to
+write only to stdout. `--no-results` runs and checks the selection without
+building a document and cannot be combined with `-r`.
+
+All selected questions must answer and the document must pass validation
+and UTF-8 encoding before publication. The command replaces a destination
+file atomically and preserves an existing regular file's permission bits.
+A new file gets the process's default permissions. The staged data is
+private to the owner until the final mode is set just before replacement.
+An interruption during writing removes the temporary file. An interrupt
+immediately after its creation, before cleanup is registered, may leave
+a temporary file. A refusal leaves an existing destination unchanged and
+prints no answer document on stdout.
+A stdout write error exits with status 1. Bytes already accepted by the
+reader cannot be taken back. An `incomplete_baseline` run fails the whole
+selection and names its question and status on stderr. It also fails with
+`--no-results`. A `deadline_exceeded` run still reports its measured
+window. The command exits with 0 for success, 1 for a refused or failed run,
+2 for invalid arguments and 130 on interruption.
+
+With NetLab-Model, NetGraph and the wheel build tools installed in the
+worktree venv, run `bash .superset/check-model-adapter.sh`. The lane builds a
+local Sim wheel without fetching dependencies and checks attachment, answers
+publication and recorded-table replay without skipping adapter tests.
+Only the replay checks need NetGraph. Sim itself answers time questions
+without it.

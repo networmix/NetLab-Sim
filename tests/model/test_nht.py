@@ -4,10 +4,10 @@ from dataclasses import replace
 
 import pytest
 
-import netlab_sim
-from netlab_sim.model import nht
-from netlab_sim.model.addressing import IPV4, IPV6, prefix_to_int
-from netlab_sim.model.contracts import (
+from netlab_sim._core import Environment
+from netlab_sim._model import nht
+from netlab_sim._model.addressing import AddressFamily, prefix_to_int
+from netlab_sim._model.contracts import (
     IGP,
     LOCAL,
     STATIC,
@@ -15,10 +15,11 @@ from netlab_sim.model.contracts import (
     ClientProfile,
     NhtKey,
 )
-from netlab_sim.model.derive import DeviceContext, derive_fib
-from netlab_sim.model.routing import Nexthop, ResolutionPolicy, Route
-from netlab_sim.model.state import PMap, StateDelta, validate_immutable
-from netlab_sim.runtime import Simulation
+from netlab_sim._model.derive import DeviceContext, derive_fib
+from netlab_sim._model.interfaces import AdminState
+from netlab_sim._model.routing import Nexthop, ResolutionPolicy, Route
+from netlab_sim._model.state import PMap, StateDelta, validate_immutable
+from netlab_sim._runtime import Simulation
 from tests.model.test_network import A, build_diamond
 
 
@@ -30,7 +31,12 @@ def diamond():
 
 
 def key(address='10.0.0.2', **options):
-    return NhtKey(STATIC, IPV6 if ':' in address else IPV4, A(address), **options)
+    return NhtKey(
+        STATIC,
+        AddressFamily.IPV6 if ':' in address else AddressFamily.IPV4,
+        A(address),
+        **options,
+    )
 
 
 def query(net, device, k, **options):
@@ -51,7 +57,7 @@ def route(prefix, source=IGP, metric=10, nh=None, distance=110):
         af,
         source,
         distance,
-        (nh or Nexthop.via('Po1', A('10.1.12.1'), IPV4),),
+        (nh or Nexthop.via('Po1', A('10.1.12.1'), AddressFamily.IPV4),),
         metric,
     )
 
@@ -60,8 +66,8 @@ def route(prefix, source=IGP, metric=10, nh=None, distance=110):
 def test_ipv4_ipv6_and_pure_query(diamond, address):
     net, dev = diamond
     k = key(address)
-    if k.af == IPV6:
-        dev['Po1'].configure(forwarding_v6=True)
+    if k.af == AddressFamily.IPV6:
+        dev.interface('Po1').configure(forwarding_v6=True)
         dev.add_route(address + '/128', [('Po1', '10.1.12.1')])
         net.converge()
     before = net.state
@@ -103,7 +109,7 @@ def test_self_covering_candidate_and_same_prefix_overlay(diamond):
     result = query(net, dev.name, k, exclude_rows=frozenset({candidate.key}))
     assert not result.eligible and result.reason == 'SELF_COVERED'
     assert result.via_prefix == candidate.prefix
-    assert result.queries == ((IPV4, k.address, False),)
+    assert result.queries == ((AddressFamily.IPV4, k.address, False),)
     alternative = route('192.0.2.0/24', metric=7)
     dev.rib_client(IGP).add_routes([alternative])
     result = query(net, dev.name, k, exclude_rows=frozenset({candidate.key}))
@@ -111,15 +117,15 @@ def test_self_covering_candidate_and_same_prefix_overlay(diamond):
     assert result.cost_source == IGP
 
 
-@pytest.mark.parametrize('af', [IPV4, IPV6])
+@pytest.mark.parametrize('af', [AddressFamily.IPV4, AddressFamily.IPV6])
 def test_mutual_recursion_and_failed_queries(diamond, af):
     net, dev = diamond
     a, b = (
         ('192.0.2.1', '192.0.2.2')
-        if af == IPV4
+        if af == AddressFamily.IPV4
         else ('2001:db8:99::1', '2001:db8:99::2')
     )
-    length = 32 if af == IPV4 else 128
+    length = 32 if af == AddressFamily.IPV4 else 128
     dev.add_route(f'{a}/{length}', [b])
     dev.add_route(f'{b}/{length}', [a])
     result = query(net, dev.name, key(a))
@@ -131,7 +137,7 @@ def test_mutual_recursion_and_failed_queries(diamond, af):
 def test_link_local_scope_and_interface_generation(diamond):
     net, dev = diamond
     for interface in ('Po1', 'eth3'):
-        dev[interface].configure(forwarding_v6=True)
+        dev.interface(interface).configure(forwarding_v6=True)
     net.converge()
     address = A('fe80::a')
 
@@ -148,9 +154,13 @@ def test_link_local_scope_and_interface_generation(diamond):
 
     net.update(neighbors)
     client = dev.nht_client()
-    first = key('fe80::a', interface='Po1', interface_generation=dev['Po1'].generation)
+    first = key(
+        'fe80::a', interface='Po1', interface_generation=dev.interface('Po1').generation
+    )
     second = key(
-        'fe80::a', interface='eth3', interface_generation=dev['eth3'].generation
+        'fe80::a',
+        interface='eth3',
+        interface_generation=dev.interface('eth3').generation,
     )
     client.register(first)
     client.register(second)
@@ -192,14 +202,21 @@ def test_best_same_prefix_source_withdrawal_and_cost(diamond):
 
 def test_metric_provenance_never_sums_different_sources(diamond):
     net, dev = diamond
-    a = route('192.0.2.1/32', nh=Nexthop.recursive(A('10.0.0.2'), IPV4), metric=99)
+    a = route(
+        '192.0.2.1/32',
+        nh=Nexthop.recursive(A('10.0.0.2'), AddressFamily.IPV4),
+        metric=99,
+    )
     dev.rib_client(IGP).add_routes([a])
     result = query(net, dev.name, key('192.0.2.1'))
     assert result.eligible and result.reason == 'COST_UNAVAILABLE'
     assert result.cost is result.cost_source is None
-    assert result.queries == ((IPV4, A('192.0.2.1'), True), (IPV4, A('10.0.0.2'), True))
+    assert result.queries == (
+        (AddressFamily.IPV4, A('192.0.2.1'), True),
+        (AddressFamily.IPV4, A('10.0.0.2'), True),
+    )
     b = route('192.0.2.2/32', metric=5)
-    a = replace(a, nexthops=(Nexthop.recursive(A('192.0.2.2'), IPV4),))
+    a = replace(a, nexthops=(Nexthop.recursive(A('192.0.2.2'), AddressFamily.IPV4),))
     dev.rib_client(IGP).add_routes([a, b])
     result = query(net, dev.name, key('192.0.2.1'))
     assert result.cost == 99 and result.cost_source == IGP
@@ -210,7 +227,9 @@ def test_failed_lookup_then_more_specific_insertion(diamond):
     k, client = key('192.0.2.1'), dev.nht_client()
     client.register(k)
     before = client.result(k)
-    assert not before.eligible and before.queries == ((IPV4, k.address, False),)
+    assert not before.eligible and before.queries == (
+        (AddressFamily.IPV4, k.address, False),
+    )
     dev.add_route('192.0.2.0/24', [('Po1', '10.1.12.1')])
     after = client.result(k)
     assert after is not before and after.eligible
@@ -224,10 +243,10 @@ def test_cost_only_change_keeps_identical_fib_but_new_result(diamond):
     net.converge()
     k, client = key('192.0.2.1'), dev.nht_client()
     client.register(k)
-    before, fib = client.result(k), dev.fib(IPV4)
+    before, fib = client.result(k), dev.fib(AddressFamily.IPV4)
     dev.rib_client(IGP).add_routes([replace(row, metric=21)])
     net.converge()
-    assert dev.fib(IPV4) is fib
+    assert dev.fib(AddressFamily.IPV4) is fib
     assert client.result(k) is not before
     assert client.result(k).cost == 21
     root, result = net.state, client.result(k)
@@ -238,8 +257,8 @@ def test_cost_only_change_keeps_identical_fib_but_new_result(diamond):
 
 def test_delayed_fib_rib_and_installed_are_separate(diamond):
     net, dev = diamond
-    sim = Simulation(netlab_sim.Environment(), net)
-    dev.configure(fib_delay=2)
+    sim = Simulation(Environment(), net)
+    dev.configure(fib_update_time=2)
     sim.run_until(3)
     client, k = dev.nht_client(), key('192.0.2.1')
     client.register(k)
@@ -248,7 +267,10 @@ def test_delayed_fib_rib_and_installed_are_separate(diamond):
     sim.at(10, lambda: dev.rib_client(IGP).add_routes([route('192.0.2.1/32')]))
     sim.run_until(10)
     result, installed = client.result(k), client.installed(k)
-    assert result.eligible and result.input_epoch == dev.node.resolver_input_epoch[IPV4]
+    assert (
+        result.eligible
+        and result.input_epoch == dev.node.resolver_input_epoch[AddressFamily.IPV4]
+    )
     assert installed.status == 'PENDING' and installed.prefix is None
     assert installed.processed_epoch < result.input_epoch
     assert installed.fib_version == old.fib_version
@@ -261,20 +283,20 @@ def test_delayed_fib_rib_and_installed_are_separate(diamond):
 
 def test_registration_never_makes_unrelated_routes_pending(diamond):
     net, dev = diamond
-    row = next(iter(dev.rib(IPV4).rows_of(STATIC)))
+    row = next(iter(dev.rib(AddressFamily.IPV4).rows_of(STATIC)))
     before = net.state
     epoch = dev.node.resolver_input_epoch
     client, k = dev.nht_client(), key()
     client.register(k)
     assert dev.node.resolver_input_epoch is epoch
-    assert dev.route_status(IPV4, row.key)[0] == 'INSTALLED'
+    assert dev.route_status(AddressFamily.IPV4, row.key)[0] == 'INSTALLED'
     registered = net.state
     assert nht.register(registered, dev.name, k) is registered
     client.register(k)
     assert net.state is registered
     client.unregister(k)
     assert dev.node.resolver_input_epoch is epoch
-    assert dev.route_status(IPV4, row.key)[0] == 'INSTALLED'
+    assert dev.route_status(AddressFamily.IPV4, row.key)[0] == 'INSTALLED'
     assert client.result(k) is None
     assert nht.unregister(net.state, dev.name, k) is net.state
     assert before.devices[dev.name].fibs is dev.node.fibs
@@ -284,7 +306,7 @@ def test_withdrawal_recovery_and_purge_owner(diamond):
     net, dev = diamond
     client, k = dev.nht_client(), key()
     client.register(k)
-    row = dev.rib(IPV4).rows((k.address, 32))[0]
+    row = dev.rib(AddressFamily.IPV4).rows((k.address, 32))[0]
     dev.rib_client().delete_routes([row.key])
     assert not client.result(k).eligible
     dev.rib_client().add_routes([row])
@@ -329,7 +351,7 @@ def test_dependency_changes_are_scoped(diamond, kind):
     elif kind == 'remove':
         dev.rib_client(IGP).sync([])
     elif kind == 'interface':
-        dev['Po1'].admin_down()
+        dev.interface('Po1').configure(admin=AdminState.DOWN)
     else:
         node = dev.node
         nt = node.neighbors
@@ -342,8 +364,12 @@ def test_dependency_changes_are_scoped(diamond, kind):
                 state, devices=state.devices.set(dev.name, replace(node, neighbors=nt))
             )
         )
-    assert nht.affected_by(StateDelta(before, net.state), before, dev.name, IPV4)
-    assert not nht.affected_by(StateDelta(before, net.state), before, dev.name, IPV6)
+    assert nht.affected_by(
+        StateDelta(before, net.state), before, dev.name, AddressFamily.IPV4
+    )
+    assert not nht.affected_by(
+        StateDelta(before, net.state), before, dev.name, AddressFamily.IPV6
+    )
 
 
 def test_unrelated_and_failed_recursive_dependency_ranges(diamond):
@@ -351,14 +377,18 @@ def test_unrelated_and_failed_recursive_dependency_ranges(diamond):
     client, k = dev.nht_client(), key('192.0.2.1')
     dev.add_route('192.0.2.1/32', ['2001:db8:99::1'])
     client.register(k)
-    assert (IPV6, A('2001:db8:99::1'), False) in client.result(k).queries
+    assert (AddressFamily.IPV6, A('2001:db8:99::1'), False) in client.result(k).queries
     before = net.state
     dev.add_route('203.0.113.0/24', [('eth3', '10.1.13.1')])
-    dev['eth3'].configure(metric=77)
-    assert not nht.affected_by(StateDelta(before, net.state), before, dev.name, IPV4)
+    dev.interface('eth3').configure(metric=77)
+    assert not nht.affected_by(
+        StateDelta(before, net.state), before, dev.name, AddressFamily.IPV4
+    )
     before = net.state
     dev.add_route('2001:db8:99::/64', [('Po1', '10.1.12.1')])
-    assert nht.affected_by(StateDelta(before, net.state), before, dev.name, IPV4)
+    assert nht.affected_by(
+        StateDelta(before, net.state), before, dev.name, AddressFamily.IPV4
+    )
 
 
 def test_client_ownership_invalid_addresses_and_drop_routes(diamond):
@@ -380,21 +410,23 @@ def test_rejected_best_row_does_not_contaminate_cost(diamond):
     dev.rib_client(IGP).add_routes([good])
     result = query(net, dev.name, key('192.0.2.1'))
     assert result.eligible and result.cost == 31 and result.cost_source == IGP
-    assert (IPV4, A('203.0.113.1'), False) in result.queries
+    assert (AddressFamily.IPV4, A('203.0.113.1'), False) in result.queries
     assert result.via_prefix == bad.prefix
 
 
 def test_failed_interface_dependency_and_recovery(diamond):
     net, dev = diamond
-    dev['Po1'].admin_down()
+    dev.interface('Po1').configure(admin=AdminState.DOWN)
     net.converge()
     client, k = dev.nht_client(), key()
     client.register(k)
     before = net.state
     result = client.result(k)
     assert not result.eligible and 'Po1' in result.interfaces
-    dev['Po1'].admin_up()
-    assert nht.affected_by(StateDelta(before, net.state), before, dev.name, IPV4)
+    dev.interface('Po1').configure(admin=AdminState.UP)
+    assert nht.affected_by(
+        StateDelta(before, net.state), before, dev.name, AddressFamily.IPV4
+    )
     net.converge()
     assert client.result(k).eligible
 
@@ -402,39 +434,39 @@ def test_failed_interface_dependency_and_recovery(diamond):
 def test_registration_scopes_survive_removal_without_rebinding(diamond):
     net, dev = diamond
     client = dev.nht_client()
-    k = key(interface='Po1', interface_generation=dev['Po1'].generation)
+    k = key(interface='Po1', interface_generation=dev.interface('Po1').generation)
     client.register(k)
     dev.remove_interface('Po1')
     assert client.result(k).reason == 'SCOPE_STALE'
     assert client.installed(k).adjacencies == ()
     dev.add_portchannel('Po1')
-    assert dev['Po1'].generation != k.interface_generation
+    assert dev.interface('Po1').generation != k.interface_generation
     assert client.result(k).reason == 'SCOPE_STALE'
 
 
 def test_scoped_installed_answer_and_unregistered_client(diamond):
     net, dev = diamond
-    k = key(interface='Po1', interface_generation=dev['Po1'].generation)
+    k = key(interface='Po1', interface_generation=dev.interface('Po1').generation)
     installed = dev.nht_client().installed(k)
     assert installed.adjacencies[0].interface == 'Po1'
     assert dev.nht_client().resolve(k).eligible
     with pytest.raises(ValueError, match='unregistered'):
         dev.nht_client(ClientId('absent'))
     assert not nht.affected_by(
-        StateDelta(net.state, net.state), net.state, 'absent', IPV4
+        StateDelta(net.state, net.state), net.state, 'absent', AddressFamily.IPV4
     )
 
 
 def test_bounded_prefix_probes_on_large_rib(diamond):
     from collections.abc import Mapping
 
-    from netlab_sim.model.lpm import FrozenPrefixTable
-    from netlab_sim.model.routing import RibState, rib_apply
+    from netlab_sim._model.lpm import FrozenPrefixTable
+    from netlab_sim._model.routing import RibState, rib_apply
 
     net, dev = diamond
     base = A('198.18.0.0')
     rows = tuple(route(f'198.18.{i >> 8}.{i & 255}/32') for i in range(10000))
-    rib = rib_apply(RibState.empty(IPV4), add=rows)
+    rib = rib_apply(RibState.empty(AddressFamily.IPV4), add=rows)
 
     class Probes(Mapping):
         def __init__(self, data):
@@ -461,13 +493,16 @@ def test_bounded_prefix_probes_on_large_rib(diamond):
     state = replace(
         net.state,
         devices=net.state.devices.set(
-            dev.name, replace(dev.node, ribs=dev.node.ribs.set(IPV4, rib))
+            dev.name, replace(dev.node, ribs=dev.node.ribs.set(AddressFamily.IPV4, rib))
         ),
     )
     ctx = DeviceContext(state, dev.name)
     for offset in (0, 9999, 10000):
         result = nht.resolve(
-            ctx, ResolutionPolicy(), NhtKey(STATIC, IPV4, base + offset), input_epoch=1
+            ctx,
+            ResolutionPolicy(),
+            NhtKey(STATIC, AddressFamily.IPV4, base + offset),
+            input_epoch=1,
         )
         assert result.eligible == (offset < 10000)
     assert sum(table.probes for table in tables.values()) <= 7
@@ -485,35 +520,41 @@ def benchmark_refresh():
     import statistics
     import time
 
-    from netlab_sim.model.contracts import NhtTable
-    from netlab_sim.model.routing import RibState, rib_apply
+    from netlab_sim._model.contracts import NhtTable
+    from netlab_sim._model.routing import RibState, rib_apply
 
     net, routers = build_diamond()
     net.converge()
     dev = routers['R1'].node
     base = A('198.18.0.0')
-    registrations = PMap((NhtKey(STATIC, IPV4, base + i), None) for i in range(1000))
+    registrations = PMap(
+        (NhtKey(STATIC, AddressFamily.IPV4, base + i), None) for i in range(1000)
+    )
     for count in (1000, 10000, 100000):
         rows = tuple(
             Route(
                 (base + i, 32),
-                IPV4,
+                AddressFamily.IPV4,
                 IGP,
                 110,
-                (Nexthop.via('Po1', A('10.1.12.1'), IPV4),),
+                (Nexthop.via('Po1', A('10.1.12.1'), AddressFamily.IPV4),),
                 metric=10,
             )
             for i in range(count)
         )
-        rib = rib_apply(RibState.empty(IPV4), add=rows)
+        rib = rib_apply(RibState.empty(AddressFamily.IPV4), add=rows)
         initial = replace(
             net.state,
             devices=net.state.devices.set(
                 'R1',
-                replace(dev, ribs=dev.ribs.set(IPV4, rib), nht=NhtTable(registrations)),
+                replace(
+                    dev,
+                    ribs=dev.ribs.set(AddressFamily.IPV4, rib),
+                    nht=NhtTable(registrations),
+                ),
             ),
         )
-        warm = nht.refresh(initial, 'R1', IPV4)
+        warm = nht.refresh(initial, 'R1', AddressFamily.IPV4)
         for label, root in (('initial', initial), ('unchanged', warm)):
             times = []
             gc.collect()
@@ -521,7 +562,7 @@ def benchmark_refresh():
             try:
                 for _ in range(7):
                     start = time.perf_counter()
-                    result = nht.refresh(root, 'R1', IPV4)
+                    result = nht.refresh(root, 'R1', AddressFamily.IPV4)
                     times.append(time.perf_counter() - start)
                     assert len(result.devices['R1'].nht.registrations) == 1000
             finally:
@@ -554,11 +595,13 @@ def test_unrelated_input_epoch_preserves_semantic_result_identity(diamond):
 def test_excluded_recursive_dependency_is_not_a_self_covering_candidate(diamond):
     net, dev = diamond
     child = route('192.0.2.2/32')
-    parent = route('192.0.2.1/32', nh=Nexthop.recursive(A('192.0.2.2'), IPV4))
+    parent = route(
+        '192.0.2.1/32', nh=Nexthop.recursive(A('192.0.2.2'), AddressFamily.IPV4)
+    )
     dev.rib_client(IGP).add_routes([parent, child])
     result = query(net, dev.name, key('192.0.2.1'), exclude_rows=frozenset({child.key}))
     assert not result.eligible and result.reason == 'UNRESOLVED'
-    assert (IPV4, A('192.0.2.2'), False) in result.queries
+    assert (AddressFamily.IPV4, A('192.0.2.2'), False) in result.queries
 
 
 if __name__ == '__main__':

@@ -2,11 +2,11 @@
 
 import time
 
-import netlab_sim
-from netlab_sim.model.igp import oracle_igp
-from netlab_sim.model.lpm import PrefixTable
-from netlab_sim.model.network import Network
-from netlab_sim.runtime import Simulation
+from netlab_sim._core import Environment
+from netlab_sim._model.igp import oracle_igp
+from netlab_sim._model.lpm import PrefixTable
+from netlab_sim._model.network import Network
+from netlab_sim._runtime import Simulation
 
 
 def timed(fn):
@@ -50,7 +50,7 @@ for n in (32, 64, 128, 256):
     t_build, net = timed(lambda n=n: ring(n))
     t_init, _ = timed(net.converge)
     t_noop, _ = timed(net.converge)
-    env = netlab_sim.Environment()
+    env = Environment()
     t_sim, sim = timed(lambda env=env, net=net: Simulation(env, net))
     lid = sorted(net.links)[3]
     sim.at(1, net.links[lid].fail)

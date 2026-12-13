@@ -194,7 +194,7 @@ A client profile (for example a route source's administrative distance) is
 registered network-wide today. Two devices that run the same client with the
 same profile are accepted; if one device uses distance 20 and the other 200,
 the second registration is rejected because the client "is registered with a
-different profile" (`netlab_sim/model/network.py`). Every protocol setting must
+different profile" (`netlab_sim/_model/network.py`). Every protocol setting must
 be overridable per node, so F0 adds node-local client-profile settings with a
 regression test that fails on today's code: the same client with distance 20 on
 node A and 200 on node B. No change of client identity may be used to work
@@ -275,6 +275,33 @@ and X implements.
   pending intent. Minimal provenance that explains each winning value ships
   with F7a.
 
+### Oracle timing
+
+The native oracle uses one learned topology. A timed run keeps physical
+availability separate from that topology. A surviving endpoint reports
+each link of a failed device after its own carrier debounce. Packet and
+fluid forwarding use physical availability for drops and the local
+oper state for next-hop pruning. A disabled device's derived tables stay
+intact until a surviving endpoint reports its outage. A reported failure
+clears the device's tables. Its return starts a local rebuild.
+Placement applies the same [payload capacity and load rules](../reference.md#traffic-accounting)
+to a settled state and to a state measured between events.
+Continuous class fractions are reusable only when every leg and terminal
+already lands on an exact quantum. Otherwise the placement walks each claim
+at its actual offer. Earlier priorities consume residual capacity before the
+next priority starts. When there is contention, the walk checks the
+allocation against actual downstream arrivals after upstream drops.
+
+The SPF and FIB bands keep a first deadline per device. A change to
+learned adjacencies, metrics or prefixes starts SPF, which reads the
+learned topology at its deadline and publishes the ready table, including
+connected rows and interface eligibility. The FIB resolves against that
+ready view, not a carrier transition still waiting for SPF, and publishes
+both address families in one commit. A newer ready view replaces the
+pending one without rescheduling. Synchronous convergence bypasses the
+deadlines. Model time questions set these timers from the model's
+`spf_delay`, `detection_time` and `fib_update_time`.
+
 ## F5: protocol toolkit
 
 Shared pieces both protocols use, so neither builds its own:
@@ -286,8 +313,8 @@ Shared pieces both protocols use, so neither builds its own:
   slots.
 - **SPF**: a pure ECMP Dijkstra over integer node ids returning distances,
   first hops and predecessor sets. Today the oracle IGP
-  (`netlab_sim/model/igp.py`) and the reference agent
-  (`netlab_sim/agents/reference.py`) each have their own; the toolkit gives
+  (`netlab_sim/_model/igp.py`) and the reference agent
+  (`netlab_sim/_agents/reference.py`) each have their own; the toolkit gives
   protocols one.
 - **Timers**: Open/R exponential backoff, async debounce, throttle, jitter
   drawn from a module's own stream of the agent's PRNG, and a per-module
@@ -381,7 +408,7 @@ while initialization, receipts and the PRNG stay exact.
 An agent whose run returns the same state and no operations still replaces the
 network root and adds a timeline record, because the per-run bookkeeping (`runs`,
 `receipt`, `rng`) is stored in the agent node of the tree
-(`netlab_sim/model/contracts.py`, `netlab_sim/runtime/agents.py`). This is
+(`netlab_sim/_model/contracts.py`, `netlab_sim/_runtime/agents.py`). This is
 planned work, not a fault of the current API.
 
 ### Requirements
@@ -411,7 +438,7 @@ planned work, not a fault of the current API.
   golden vectors, one counter per declared stream persisted across accepted
   runs and advanced only when drawn, stream keys from a fixed encoding hashed
   with BLAKE2b, every counter restored on a rejected run. The implementation is
-  `netlab_sim/model/prng.py`; its design and evidence are in the
+  `netlab_sim/_model/prng.py`; its design and evidence are in the
   [S0 W3 report](../history/s0-w3-prng.md).
 
 Gate: every Gate C test, plus PRNG use in a no-delta run, mixed batches, a
@@ -496,7 +523,7 @@ project name.
 |---|---|---|
 | F2a | Delivery of configuration, commands, views and change keys | [F2](archive/protocols-r8.md#f2-agent-runtime-at-scale), [roadmap](archive/protocols-r8.md#123-foundation-slices) |
 | F3 | Wildcard listeners and precedence, accept tables, hop limit from the path trace, GTSM (RFC 5082) | [F3](archive/protocols-r8.md#f3-transport-for-bgp), [listener identity](archive/protocols-r8.md#156-p1s-on-programming-sync-and-sessions) |
-| F4 | Domain-scoped oracle IGP; one spanning domain reproduces today's fingerprints | [F4](archive/protocols-r8.md#f4-domain-scoped-oracle-igp) |
+| F4 | Protocol underlay isolation, per-instance route clients and interface inclusion and passive rules. Flow eligibility and timer rules are specified separately in [Routing domains](routing-domains.md). | [F4](archive/protocols-r8.md#f4-domain-scoped-oracle-igp) |
 | F7a, F7b | Settings schema, layers and precedence, one write path, dialects and presets, FRR inheritance, the FRR 10.5 versus modern differences; F7a starts small: generated-documentation enforcement, the key-field bijection check and broad selector syntax wait for F7b or later | [settings](archive/protocols-r8.md#2a-settings-per-node-overrides-dialects-and-presets), [FRR versions](archive/protocols-r8.md#2b-frr-versions-105-versus-modern-and-what-becomes-a-setting), [revision 7](archive/protocols-r8.md#155-p1s-on-settings-and-configuration), [streamlining](archive/protocols-r8.md#158-streamlining-revised-findings-21-22) |
 | X (F1b, F2b, F8) | Two-level next-hop groups, persistent FIB storage, timeline group events, one RIB submission boundary, prefix watch index; RIB feed and NHT installed mode; programming contract and acknowledgement gating; the obligations above | [F1](archive/protocols-r8.md#f1-resolver-deterministic-semantics-persistent-fib-then-incremental), [F2](archive/protocols-r8.md#f2-agent-runtime-at-scale), [F8](archive/protocols-r8.md#f8-forwarding-programming-contract-d14-section-513), [installation gating](archive/protocols-r8.md#513-fib-programming-acknowledgement-gating-and-advertising-inactive-routes), [group versions](archive/protocols-r8.md#156-p1s-on-programming-sync-and-sessions) |
 | F1c | Dirty sets, sorted processing, measured full-rebuild fallback, the full resolver as oracle; design gate first | [F1](archive/protocols-r8.md#f1-resolver-deterministic-semantics-persistent-fib-then-incremental) |

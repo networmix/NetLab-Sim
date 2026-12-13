@@ -1,9 +1,13 @@
+from fractions import Fraction
+
 import pytest
 
-from netlab_sim.model import flows
-from netlab_sim.model import forwarding as fw
-from netlab_sim.model.addressing import to_int
-from netlab_sim.model.flows import HASH, LOSSY, UNCONSTRAINED
+from netlab_sim._core import Environment
+from netlab_sim._model import flows
+from netlab_sim._model import forwarding as fw
+from netlab_sim._model.addressing import to_int
+from netlab_sim._model.flows import FLUID, HASH
+from netlab_sim._model.interfaces import AdminState
 from tests.model.test_network import build_diamond
 
 
@@ -13,9 +17,6 @@ def A(text):
 
 def edge(net, link_id, tx_device):
     return net.links[link_id].edge(tx_device)
-
-
-WIRE = 1034 / 1000  # 14 + 20 + 1000 bytes per 1000 payload bytes
 
 
 def _loads(net, report):
@@ -31,30 +32,32 @@ def _loads(net, report):
 
 
 class TestFluid:
-    def test_diamond_split_and_wire_accounting(self):
+    def test_diamond_split_and_payload_accounting(self):
         net, R = build_diamond()
         net.add_demand('d1', 'R1', '10.0.0.4', 100e6)
         net.converge()
         report = net.placement
         loads, e = _loads(net, report)
-        assert loads['R1>R3'] == pytest.approx(50e6 * WIRE)
-        assert loads['R1>R2a'] == pytest.approx(25e6 * WIRE) and loads[
+        # Directed capacity and utilization use payload, without frame overhead.
+        assert loads['R1>R3'] == pytest.approx(50e6)
+        assert report.wire_carried[e['R1>R3']] == pytest.approx(51.7e6)
+        assert loads['R1>R2a'] == pytest.approx(25e6) and loads[
             'R1>R2b'
-        ] == pytest.approx(25e6 * WIRE)
-        assert loads['R2>R4'] == pytest.approx(50e6 * WIRE) and loads[
+        ] == pytest.approx(25e6)
+        assert loads['R2>R4'] == pytest.approx(50e6) and loads[
             'R3>R4'
-        ] == pytest.approx(50e6 * WIRE)
+        ] == pytest.approx(50e6)
         assert loads['R3>R1'] == 0.0
         assert (
             report.delivered_total == pytest.approx(100e6)
             and not report.dropped_by_reason
         )
-        assert report.utilization(e['R1>R3']) == pytest.approx(0.5 * WIRE)
+        assert report.utilization(e['R1>R3']) == pytest.approx(0.5)
         assert report.demands['d1'].delivered == pytest.approx(100e6)
         # A pure rate change rescales through the cached class.
         net.add_demand('d1', 'R1', '10.0.0.4', 50e6)
         net.converge()
-        assert net.placement.carried[e['R1>R3']] == pytest.approx(25e6 * WIRE)
+        assert net.placement.carried[e['R1>R3']] == pytest.approx(25e6)
         assert (
             net.placement.classes[(4, A('10.0.0.4'), 0, 1000)]
             is report.classes[(4, A('10.0.0.4'), 0, 1000)]
@@ -67,7 +70,7 @@ class TestFluid:
         net.links['R1:eth1--R2:eth1'].fail()
         net.converge()
         loads, e = _loads(net, net.placement)
-        assert loads['R1>R3'] == pytest.approx(100e6 * WIRE) and loads['R1>R2b'] == 0.0
+        assert loads['R1>R3'] == pytest.approx(100e6) and loads['R1>R2b'] == 0.0
         assert net.placement.delivered_total == pytest.approx(100e6)
 
     def test_stale_routing_over_failed_link_is_dropped_not_carried(self):
@@ -78,7 +81,7 @@ class TestFluid:
         net.links['R1:eth1--R2:eth1'].fail()
         report = net.place()
         loads, e = _loads(net, report)
-        assert report.offered[e['R1>R2a']] == pytest.approx(25e6 * WIRE)
+        assert report.offered[e['R1>R2a']] == pytest.approx(25e6)
         assert report.carried[e['R1>R2a']] == 0.0 and report.dropped[
             e['R1>R2a']
         ] == pytest.approx(25e6)
@@ -101,7 +104,7 @@ class TestFluid:
         assert report.delivered_total == pytest.approx(50e6)
         assert report.dropped_by_reason[fw.LOOP] == pytest.approx(50e6)
         loads, e = _loads(net, report)
-        assert loads['R3>R4'] == pytest.approx(50e6 * WIRE) and loads['R2>R4'] == 0.0
+        assert loads['R3>R4'] == pytest.approx(50e6) and loads['R2>R4'] == 0.0
 
     def test_no_route_and_mtu(self):
         net, R = build_diamond()
@@ -117,22 +120,21 @@ class TestFluid:
 class TestLossy:
     def test_sequential_clipping_and_conservation(self):
         net, R = build_diamond()
-        net.set_capacity_model(LOSSY)
-        net.add_demand('hi', 'R1', '10.0.0.4', 120e6, priority=1)
-        net.add_demand('lo', 'R1', '10.0.0.4', 80e6, priority=0)
+        net.add_demand('hi', 'R1', '10.0.0.4', 120e6, priority=0)
+        net.add_demand('lo', 'R1', '10.0.0.4', 100e6, priority=1)
         net.converge()
         r = net.placement
         loads, e = _loads(net, r)
-        # 'hi' offers 60 payload per branch: R1>R3 carries 100 Mbit/s wire max -> ~96.7 payload.
+        # Combined offers of 110 Mbit/s per branch exceed 100 Mbit/s of payload capacity.
         assert (
             r.carried[e['R1>R3']] <= 100e6 + 1e-6
             and r.carried[e['R3>R4']] <= 100e6 + 1e-6
         )
         hi, lo = r.demands['hi'], r.demands['lo']
         assert hi.delivered + sum(d[2] for d in hi.drops) == pytest.approx(120e6)
-        assert lo.delivered + sum(d[2] for d in lo.drops) == pytest.approx(80e6)
+        assert lo.delivered + sum(d[2] for d in lo.drops) == pytest.approx(100e6)
         assert hi.delivered > lo.delivered
-        assert r.dropped_by_reason[fw.CONGESTION] > 0 and r.model == LOSSY
+        assert r.dropped_by_reason[fw.CONGESTION] > 0 and r.admission == 'none'
 
 
 class TestHash:
@@ -143,12 +145,12 @@ class TestHash:
         r = net.placement
         loads, e = _loads(net, r)
         assert r.delivered_total == pytest.approx(100e6)
-        assert abs(loads['R1>R3'] - 50e6 * WIRE) < 12e6 * WIRE
+        assert abs(loads['R1>R3'] - 50e6) < 12e6
         assert loads['R1>R2a'] > 0 and loads['R1>R2b'] > 0
         assert r.demands['h'].delivered == pytest.approx(100e6)
 
     def test_hash_ttl_drop(self):
-        from netlab_sim.model.packets import PacketTemplate
+        from netlab_sim._model.packets import PacketTemplate
 
         net, R = build_diamond()
         t = PacketTemplate(4, A('10.0.0.1'), A('10.0.0.4'), ttl=1)
@@ -163,7 +165,35 @@ def test_demand_validation():
     net, R = build_diamond()
     with pytest.raises(ValueError):
         net.add_demand('x', 'R9', '10.0.0.4', 1)
-    assert net.add_demand('d', 'R1', '10.0.0.4', 1).mode == UNCONSTRAINED or True
+    assert net.add_demand('d', 'R1', '10.0.0.4', 1).mode == FLUID
+
+
+@pytest.mark.parametrize(
+    'rate, options, message',
+    [
+        (True, {}, r"demand 'x': rate must be a finite number >= 0, got True"),
+        ('5', {}, r"demand 'x': rate must be .* got '5'"),
+        (float('nan'), {}, r"demand 'x': rate must be"),
+        (float('inf'), {}, r"demand 'x': rate must be"),
+        (-1, {}, r"demand 'x': rate must be"),
+        (5, {'mode': 33}, r"demand 'x': mode must be FLUID or HASH, got 33"),
+        (5, {'mode': True}, r"demand 'x': mode must be FLUID or HASH, got True"),
+        (5, {'flows': 0}, r"demand 'x': flows must be a whole number >= 1"),
+        (5, {'flows': 1.5}, r"demand 'x': flows must be a whole number >= 1"),
+    ],
+)
+@pytest.mark.parametrize('peer', [False, True])
+def test_invalid_demand_is_refused_before_insertion(rate, options, message, peer):
+    # The same row fails alone and beside a valid fluid peer of its class.
+    net, _ = build_diamond()
+    if peer:
+        net.add_demand('peer', 'R1', '10.0.0.4', 5)
+    with pytest.raises(ValueError, match=message):
+        net.add_demand('x', 'R1', '10.0.0.4', rate, **options)
+    assert set(net.state.demands) == ({'peer'} if peer else set())
+    net.converge()
+    placed = net.placement
+    assert set(placed.demands if placed else ()) == ({'peer'} if peer else set())
 
 
 class TestPerDemandAccounting:
@@ -173,26 +203,29 @@ class TestPerDemandAccounting:
         net, R = build_diamond(min_links=2)
         net.add_demand('d1', 'R1', '10.0.0.4', 100e6)  # via R2 and R3
         net.add_demand('d2', 'R3', '10.0.0.4', 100e6)  # direct
-        R['R2'].interface('eth3').admin_down()  # R2 loses its route: R1's half drops
+        R['R2'].interface('eth3').configure(
+            admin=AdminState.DOWN
+        )  # R2 loses its route: R1's half drops
         net.converge()
         rep = net.state.placement
         d1, d2 = rep.demands['d1'], rep.demands['d2']
-        assert d1.delivered == pytest.approx(50e6)
-        assert [(r, w, pytest.approx(50e6)) for r, w, _ in d1.drops] == [
-            ('NO_ROUTE', 'R2', pytest.approx(50e6))
-        ]
-        assert d2.delivered == pytest.approx(100e6)
-        assert d2.drops == ()
-        assert rep.delivered_total == pytest.approx(150e6)
-        assert dict(rep.dropped_by_reason) == {'NO_ROUTE': pytest.approx(50e6)}
+        # Arrivals 50M and 100M contend at R3→R4. Only 100M pass, split 1:2.
+        assert (d1.delivered, d2.delivered) == (33_333_333, 66_666_667)
+        e34 = edge(net, 'R3:eth2--R4:eth2', 'R3')
+        assert d1.drops == (
+            (fw.CONGESTION, f'edge:{e34}', 16_666_667),
+            (fw.NO_ROUTE, 'R2', 50e6),
+        )
+        assert d2.drops == ((fw.CONGESTION, f'edge:{e34}', 33_333_333),)
+        assert rep.delivered_total == 100e6
+        assert dict(rep.dropped_by_reason) == {fw.NO_ROUTE: 50e6, fw.CONGESTION: 50e6}
         # per-source results are attributed edges too
         e13 = edge(net, 'R1:eth3--R3:eth1', 'R1')
-        e34 = edge(net, 'R3:eth2--R4:eth2', 'R3')
         assert dict(d1.edges)[e13] == pytest.approx(50e6)
         assert dict(d1.edges)[e34] == pytest.approx(50e6)
         assert dict(d2.edges) == {e34: pytest.approx(100e6)}
         # the class-level edge loads are the sum
-        assert rep.offered[e34] == pytest.approx(150e6 * WIRE)
+        assert rep.offered[e34] == pytest.approx(150e6)
         key = next(iter(rep.classes))
         assert [s for s, _ in rep.classes[key].per_source] == ['R1', 'R3']
 
@@ -200,7 +233,7 @@ class TestPerDemandAccounting:
         net, R = build_diamond(min_links=2)
         net.add_demand('d1', 'R1', '10.0.0.4', 100e6)
         net.add_demand('d2', 'R3', '10.0.0.4', 100e6)
-        R['R2'].interface('eth3').admin_down()
+        R['R2'].interface('eth3').configure(admin=AdminState.DOWN)
         net.converge()
         before = net.state.placement
         key = next(iter(before.classes))
@@ -226,7 +259,8 @@ class TestPerDemandAccounting:
         assert rep.demands['d2'].delivered == pytest.approx(10e6)
         assert rep.demands['d1'].drops == () and rep.demands['d2'].drops == ()
         key = next(iter(rep.classes))
-        assert rep.classes[key].per_source == ()  # nothing lost: no re-walk
+        # Discrete units and direction loads belong to individual claims.
+        assert [s for s, _ in rep.classes[key].per_source] == ['R1', 'R3']
 
     def test_removing_the_last_demand_empties_the_report(self):
         net, R = build_diamond(min_links=2)
@@ -241,12 +275,11 @@ class TestPerDemandAccounting:
         assert rep.max_utilization() == 0.0
 
     def test_removing_the_last_demand_timed(self):
-        import netlab_sim
-        from netlab_sim.runtime import Simulation
+        from netlab_sim._runtime import Simulation
 
         net, R = build_diamond(min_links=2)
         net.add_demand('d1', 'R1', '10.0.0.4', 100e6)
-        env = netlab_sim.Environment()
+        env = Environment()
         sim = Simulation(env, net)
         sim.at(5, lambda: net.remove_demand('d1'))
         sim.run_until(6)
@@ -258,43 +291,40 @@ class TestPerDemandAccounting:
 class TestReviewRegressions:
     def test_lossy_units_small_demand_fits(self):
         net, R = build_diamond()
-        net.set_capacity_model(LOSSY)
         net.add_demand('d1', 'R1', '10.0.0.3', 1e6)  # 1 Mbit/s over a 100 Mbit/s link
         net.converge()
         r = net.placement
         assert r.delivered_total == pytest.approx(1e6)
         assert dict(r.dropped_by_reason) == {}
         e = edge(net, 'R1:eth3--R3:eth1', 'R1')
-        assert r.carried[e] == pytest.approx(1e6 * WIRE)
+        assert r.carried[e] == pytest.approx(1e6)
 
-    def test_lossy_clips_at_wire_capacity(self):
+    def test_lossy_clips_at_payload_capacity(self):
         net, R = build_diamond()
-        net.set_capacity_model(LOSSY)
         net.add_demand('d1', 'R1', '10.0.0.3', 120e6)  # more than the 100 Mbit/s link
         net.converge()
         r = net.placement
         e = edge(net, 'R1:eth3--R3:eth1', 'R1')
         assert r.carried[e] == pytest.approx(100e6)
-        assert r.delivered_total == pytest.approx(100e6 / WIRE)
-        assert r.dropped_by_reason[fw.CONGESTION] == pytest.approx(120e6 - 100e6 / WIRE)
-        assert r.dropped[e] == pytest.approx(120e6 - 100e6 / WIRE)
+        assert r.delivered_total == pytest.approx(100e6)
+        assert r.dropped_by_reason[fw.CONGESTION] == pytest.approx(120e6 - 100e6)
+        assert r.dropped[e] == pytest.approx(120e6 - 100e6)
 
     def test_lossy_applies_to_hash_demands(self):
         net, R = build_diamond()
-        net.set_capacity_model(LOSSY)
         net.add_demand('h', 'R1', '10.0.0.3', 200e6, mode=HASH, flows=4)
         net.converge()
         r = net.placement
         e = edge(net, 'R1:eth3--R3:eth1', 'R1')
         assert r.carried[e] == pytest.approx(100e6)
-        assert r.delivered_total == pytest.approx(100e6 / WIRE)
-        assert r.dropped_by_reason[fw.CONGESTION] == pytest.approx(200e6 - 100e6 / WIRE)
+        assert r.delivered_total == pytest.approx(100e6)
+        assert r.dropped_by_reason[fw.CONGESTION] == pytest.approx(200e6 - 100e6)
         assert r.demands['h'].delivered + sum(
             d[2] for d in r.demands['h'].drops
         ) == pytest.approx(200e6)
 
     def test_numeric_device_names_are_not_edges(self):
-        from netlab_sim.model.network import Network
+        from netlab_sim._model.network import Network
 
         net = Network()
         a, b = net.add_device('123'), net.add_device('R2')
@@ -395,6 +425,7 @@ class TestScc:
 class TestTinyRates:
     def test_tiny_rate_alone_is_conserved(self):
         net, R = build_diamond()
+        net.q = Fraction(1, 10**12)
         net.add_demand('tiny', 'R1', '10.0.0.4', 1e-8)
         net.converge()
         r = net.placement
@@ -403,6 +434,7 @@ class TestTinyRates:
 
     def test_mixed_magnitudes_keep_every_share(self):
         net, R = build_diamond()
+        net.q = Fraction(1, 10**12)
         net.add_demand('big', 'R1', '10.0.0.4', 1e8)
         net.add_demand('tiny', 'R1', '10.0.0.4', 1e-8)
         net.add_demand('mid', 'R3', '10.0.0.4', 3.0)
@@ -417,12 +449,12 @@ class TestTinyRates:
 
     def test_lossy_tiny_share_is_not_rounded_away(self):
         net, R = build_diamond()
-        net.set_capacity_model(LOSSY)
+        net.q = Fraction(1, 10**12)
         net.add_demand(
-            'hog', 'R1', '10.0.0.3', 100e6, priority=1
+            'hog', 'R1', '10.0.0.3', 100e6, priority=0
         )  # fills the 100 Mbit/s link
         net.add_demand(
-            'tiny', 'R1', '10.0.0.3', 1e-3, priority=0
+            'tiny', 'R1', '10.0.0.3', 1e-3, priority=1
         )  # 1e-11 of the residual
         net.converge()
         r = net.placement

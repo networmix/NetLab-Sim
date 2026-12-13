@@ -3,7 +3,15 @@ bank renege). These cover real-world interaction patterns between primitives."""
 
 import random
 
-import netlab_sim
+from netlab_sim._core import AllOf, Environment, Event, Process, Timeout
+from netlab_sim._exceptions import Interrupt
+from netlab_sim._resources import (
+    Container,
+    FilterStore,
+    PreemptiveResource,
+    Resource,
+    Store,
+)
 
 # ---------------------------------------------------------------------------
 # Renege pattern: request | timeout, then check which fired
@@ -14,62 +22,62 @@ class TestRenegePattern:
     """Customer waits for a resource OR gives up after a patience timeout."""
 
     def test_customer_served_when_resource_free(self):
-        env = netlab_sim.Environment()
-        counter = netlab_sim.Resource(env, capacity=1)
+        env = Environment()
+        counter = Resource(env, capacity=1)
         log = []
 
         def customer(env):
             with counter.request() as req:
-                results = yield req | env.timeout(5)
+                results = yield req | Timeout(env, 5)
                 if req in results:
                     log.append(('served', env.now))
                 else:
                     log.append(('reneged', env.now))
 
-        env.process(customer(env))
+        Process(env, customer(env))
         env.run()
         assert log == [('served', 0)]
 
     def test_customer_reneges_when_resource_busy(self):
-        env = netlab_sim.Environment()
-        counter = netlab_sim.Resource(env, capacity=1)
+        env = Environment()
+        counter = Resource(env, capacity=1)
         log = []
 
         def holder(env):
             with counter.request() as req:
                 yield req
-                yield env.timeout(100)
+                yield Timeout(env, 100)
 
         def customer(env):
             with counter.request() as req:
-                results = yield req | env.timeout(3)
+                results = yield req | Timeout(env, 3)
                 if req in results:
                     log.append(('served', env.now))
                 else:
                     log.append(('reneged', env.now))
 
-        env.process(holder(env))
-        env.process(customer(env))
+        Process(env, holder(env))
+        Process(env, customer(env))
         env.run()
         assert log == [('reneged', 3)]
 
     def test_renege_cancels_request(self):
         """After reneging, the request should be removed from the queue."""
-        env = netlab_sim.Environment()
-        counter = netlab_sim.Resource(env, capacity=1)
+        env = Environment()
+        counter = Resource(env, capacity=1)
 
         def holder(env):
             with counter.request() as req:
                 yield req
-                yield env.timeout(100)
+                yield Timeout(env, 100)
 
         def reneging_customer(env):
             with counter.request() as req:
-                yield req | env.timeout(2)
+                yield req | Timeout(env, 2)
             # After exiting the with-block, req should be cancelled.
 
-        env.process(holder(env))
-        env.process(reneging_customer(env))
+        Process(env, holder(env))
+        Process(env, reneging_customer(env))
         env.run(until=5)
         # Only the holder should be in users; queue should be empty.
         assert counter.count == 1
@@ -85,7 +93,7 @@ class TestInterruptResume:
     """Process tracks remaining work across interrupts."""
 
     def test_remaining_work_after_interrupt(self):
-        env = netlab_sim.Environment()
+        env = Environment()
         log = []
 
         def worker(env):
@@ -93,21 +101,21 @@ class TestInterruptResume:
             while done_in > 0:
                 start = env.now
                 try:
-                    yield env.timeout(done_in)
+                    yield Timeout(env, done_in)
                     done_in = 0
-                except netlab_sim.Interrupt:
+                except Interrupt:
                     done_in -= env.now - start
                     log.append(('interrupted', env.now, done_in))
-                    yield env.timeout(5)  # repair time
+                    yield Timeout(env, 5)  # repair time
                     log.append(('resumed', env.now))
             log.append(('finished', env.now))
 
         def breaker(env, proc):
-            yield env.timeout(3)
+            yield Timeout(env, 3)
             proc.interrupt()
 
-        proc = env.process(worker(env))
-        env.process(breaker(env, proc))
+        proc = Process(env, worker(env))
+        Process(env, breaker(env, proc))
         env.run()
 
         assert log[0] == ('interrupted', 3, 7.0)
@@ -115,7 +123,7 @@ class TestInterruptResume:
         assert log[2] == ('finished', 15)
 
     def test_multiple_interrupts_track_remaining(self):
-        env = netlab_sim.Environment()
+        env = Environment()
         log = []
 
         def worker(env):
@@ -123,22 +131,22 @@ class TestInterruptResume:
             while done_in > 0:
                 start = env.now
                 try:
-                    yield env.timeout(done_in)
+                    yield Timeout(env, done_in)
                     done_in = 0
-                except netlab_sim.Interrupt:
+                except Interrupt:
                     done_in -= env.now - start
                     log.append(('break', env.now, round(done_in, 1)))
-                    yield env.timeout(2)  # repair
+                    yield Timeout(env, 2)  # repair
             log.append(('done', env.now))
 
         def breaker(env, proc):
-            yield env.timeout(5)
+            yield Timeout(env, 5)
             proc.interrupt()
-            yield env.timeout(12)  # 5 + 2(repair) + 5 more work = t=12
+            yield Timeout(env, 12)  # 5 + 2(repair) + 5 more work = t=12
             proc.interrupt()
 
-        proc = env.process(worker(env))
-        env.process(breaker(env, proc))
+        proc = Process(env, worker(env))
+        Process(env, breaker(env, proc))
         env.run()
 
         assert log[0] == ('break', 5, 15.0)
@@ -155,21 +163,21 @@ class TestResourceAndContainer:
     """Processes use both a Resource (pump) and Container (fuel tank)."""
 
     def test_pump_and_fuel(self):
-        env = netlab_sim.Environment()
-        pumps = netlab_sim.Resource(env, capacity=2)
-        tank = netlab_sim.Container(env, capacity=100, init=100)
+        env = Environment()
+        pumps = Resource(env, capacity=2)
+        tank = Container(env, capacity=100, init=100)
         log = []
 
         def refuel(env, name, amount):
             with pumps.request() as req:
                 yield req
                 yield tank.get(amount)
-                yield env.timeout(amount / 2)  # 2 liters/sec
+                yield Timeout(env, amount / 2)  # 2 liters/sec
                 log.append((name, env.now, tank.level))
 
-        env.process(refuel(env, 'A', 30))
-        env.process(refuel(env, 'B', 40))
-        env.process(refuel(env, 'C', 20))  # waits for pump
+        Process(env, refuel(env, 'A', 30))
+        Process(env, refuel(env, 'B', 40))
+        Process(env, refuel(env, 'C', 20))  # waits for pump
         env.run()
 
         # t=0: A,B get pumps. A draws 30L (tank→70), B draws 40L (tank→30).
@@ -179,8 +187,8 @@ class TestResourceAndContainer:
         assert log == [('A', 15.0, 30), ('B', 20.0, 10), ('C', 25.0, 10)]
 
     def test_container_blocks_until_refilled(self):
-        env = netlab_sim.Environment()
-        tank = netlab_sim.Container(env, capacity=50, init=10)
+        env = Environment()
+        tank = Container(env, capacity=50, init=10)
         log = []
 
         def consumer(env):
@@ -188,12 +196,12 @@ class TestResourceAndContainer:
             log.append(('consumed', env.now))
 
         def supplier(env):
-            yield env.timeout(5)
+            yield Timeout(env, 5)
             yield tank.put(40)
             log.append(('supplied', env.now))
 
-        env.process(consumer(env))
-        env.process(supplier(env))
+        Process(env, consumer(env))
+        Process(env, supplier(env))
         env.run()
 
         assert log[0] == ('supplied', 5)
@@ -210,8 +218,8 @@ class TestPreemptiveRepairCycle:
     """Machine breaks, preempts repairman's other job, gets repaired."""
 
     def test_repair_preempts_other_job(self):
-        env = netlab_sim.Environment()
-        repairman = netlab_sim.PreemptiveResource(env, capacity=1)
+        env = Environment()
+        repairman = PreemptiveResource(env, capacity=1)
         log = []
 
         def other_job(env):
@@ -219,20 +227,20 @@ class TestPreemptiveRepairCycle:
                 with repairman.request(priority=2) as req:
                     yield req
                     try:
-                        yield env.timeout(30)
+                        yield Timeout(env, 30)
                         log.append(('other_done', env.now))
-                    except netlab_sim.Interrupt:
+                    except Interrupt:
                         log.append(('other_preempted', env.now))
 
         def machine(env):
-            yield env.timeout(10)  # break at t=10
+            yield Timeout(env, 10)  # break at t=10
             with repairman.request(priority=1) as req:
                 yield req
-                yield env.timeout(5)  # repair takes 5
+                yield Timeout(env, 5)  # repair takes 5
                 log.append(('repaired', env.now))
 
-        env.process(other_job(env))
-        env.process(machine(env))
+        Process(env, other_job(env))
+        Process(env, machine(env))
         env.run(until=50)
 
         assert log == [('other_preempted', 10), ('repaired', 15), ('other_done', 45)]
@@ -248,23 +256,23 @@ class TestCarwashPatterns:
 
     def test_yield_process_while_holding_resource(self):
         """A process holds a resource and yields a sub-process inside."""
-        env = netlab_sim.Environment()
-        machine = netlab_sim.Resource(env, capacity=1)
+        env = Environment()
+        machine = Resource(env, capacity=1)
         log = []
 
         def wash(env, name):
-            yield env.timeout(5)
+            yield Timeout(env, 5)
             log.append(('washed', name, env.now))
 
         def car(env, name):
             with machine.request() as req:
                 yield req
                 log.append(('enter', name, env.now))
-                yield env.process(wash(env, name))
+                yield Process(env, wash(env, name))
                 log.append(('leave', name, env.now))
 
-        env.process(car(env, 'A'))
-        env.process(car(env, 'B'))
+        Process(env, car(env, 'A'))
+        Process(env, car(env, 'B'))
         env.run()
 
         assert log == [
@@ -278,19 +286,19 @@ class TestCarwashPatterns:
 
     def test_continuous_spawning(self):
         """A generator process continuously spawns new processes."""
-        env = netlab_sim.Environment()
+        env = Environment()
         arrived = []
 
         def visitor(env, name):
             arrived.append((name, env.now))
-            yield env.timeout(1)
+            yield Timeout(env, 1)
 
         def source(env):
             for i in range(5):
-                yield env.timeout(3)
-                env.process(visitor(env, f'V{i}'))
+                yield Timeout(env, 3)
+                Process(env, visitor(env, f'V{i}'))
 
-        env.process(source(env))
+        Process(env, source(env))
         env.run()
 
         assert arrived == [
@@ -311,7 +319,7 @@ class TestRepeatedFailures:
     """A worker process is repeatedly interrupted by a separate failure process."""
 
     def test_worker_with_failure_generator(self):
-        env = netlab_sim.Environment()
+        env = Environment()
         parts_made = [0]
         repairs = [0]
 
@@ -321,22 +329,22 @@ class TestRepeatedFailures:
                 while done_in > 0:
                     start = env.now
                     try:
-                        yield env.timeout(done_in)
+                        yield Timeout(env, done_in)
                         done_in = 0
-                    except netlab_sim.Interrupt:
+                    except Interrupt:
                         done_in -= env.now - start
-                        yield env.timeout(5)  # repair
+                        yield Timeout(env, 5)  # repair
                         repairs[0] += 1
                 parts_made[0] += 1
 
         def failures(env, proc):
             while True:
-                yield env.timeout(25)
+                yield Timeout(env, 25)
                 if proc.is_alive:
                     proc.interrupt()
 
-        proc = env.process(worker(env))
-        env.process(failures(env, proc))
+        proc = Process(env, worker(env))
+        Process(env, failures(env, proc))
         env.run(until=100)
 
         assert parts_made[0] > 0
@@ -353,30 +361,30 @@ class TestMultipleCustomerRenege:
 
     def test_mixed_serve_and_renege(self):
         random.seed(42)
-        env = netlab_sim.Environment()
-        counter = netlab_sim.Resource(env, capacity=1)
+        env = Environment()
+        counter = Resource(env, capacity=1)
         log = []
 
         def customer(env, name, patience, service_time):
             with counter.request() as req:
-                results = yield req | env.timeout(patience)
+                results = yield req | Timeout(env, patience)
                 if req in results:
-                    yield env.timeout(service_time)
+                    yield Timeout(env, service_time)
                     log.append(('served', name, env.now))
                 else:
                     log.append(('reneged', name, env.now))
 
         def source(env):
             # Customer 0: patient (patience=100), long service (20)
-            env.process(customer(env, 'C0', 100, 20))
-            yield env.timeout(1)
+            Process(env, customer(env, 'C0', 100, 20))
+            yield Timeout(env, 1)
             # Customer 1: impatient (patience=2), arrives while C0 is served
-            env.process(customer(env, 'C1', 2, 5))
-            yield env.timeout(1)
+            Process(env, customer(env, 'C1', 2, 5))
+            yield Timeout(env, 1)
             # Customer 2: patient (patience=50), arrives while C0 is served
-            env.process(customer(env, 'C2', 50, 3))
+            Process(env, customer(env, 'C2', 50, 3))
 
-        env.process(source(env))
+        Process(env, source(env))
         env.run()
 
         served = [e for e in log if e[0] == 'served']
@@ -398,27 +406,27 @@ class TestContainerMonitoring:
     """A monitoring process watches a container level and triggers refill."""
 
     def test_monitor_triggers_refill(self):
-        env = netlab_sim.Environment()
-        tank = netlab_sim.Container(env, capacity=100, init=100)
+        env = Environment()
+        tank = Container(env, capacity=100, init=100)
         log = []
 
         def consumer(env):
             for _ in range(3):
                 yield tank.get(40)
                 log.append(('consumed', env.now, tank.level))
-                yield env.timeout(10)
+                yield Timeout(env, 10)
 
         def monitor(env):
             while True:
                 if tank.level < 30:
                     log.append(('refill_start', env.now))
-                    yield env.timeout(5)  # truck travel time
+                    yield Timeout(env, 5)  # truck travel time
                     yield tank.put(tank.capacity - tank.level)
                     log.append(('refilled', env.now, tank.level))
-                yield env.timeout(1)
+                yield Timeout(env, 1)
 
-        env.process(consumer(env))
-        env.process(monitor(env))
+        Process(env, consumer(env))
+        Process(env, monitor(env))
         env.run(until=50)  # monitor runs forever; bound the simulation
 
         assert log == [
@@ -439,23 +447,23 @@ class TestSequentialResources:
     """A job acquires multiple resources in sequence."""
 
     def test_patient_registration_then_doctor(self):
-        env = netlab_sim.Environment()
-        desk = netlab_sim.Resource(env, capacity=1)
-        doctor = netlab_sim.Resource(env, capacity=1)
+        env = Environment()
+        desk = Resource(env, capacity=1)
+        doctor = Resource(env, capacity=1)
         log = []
 
         def patient(env, name):
             with desk.request() as req:
                 yield req
-                yield env.timeout(2)  # registration
+                yield Timeout(env, 2)  # registration
                 log.append(('registered', name, env.now))
             with doctor.request() as req:
                 yield req
-                yield env.timeout(5)  # consultation
+                yield Timeout(env, 5)  # consultation
                 log.append(('treated', name, env.now))
 
-        env.process(patient(env, 'P1'))
-        env.process(patient(env, 'P2'))
+        Process(env, patient(env, 'P1'))
+        Process(env, patient(env, 'P2'))
         env.run()
 
         # P1: register 0-2, doctor 2-7
@@ -477,22 +485,22 @@ class TestFilterStoreScenario:
     """Processes request specific item types from a shared store."""
 
     def test_workers_request_specific_parts(self):
-        env = netlab_sim.Environment()
-        warehouse = netlab_sim.FilterStore(env)
+        env = Environment()
+        warehouse = FilterStore(env)
         log = []
 
         def supplier(env):
             for item in ['bolt', 'nut', 'bolt', 'washer', 'nut']:
                 yield warehouse.put(item)
-                yield env.timeout(1)
+                yield Timeout(env, 1)
 
         def worker(env, name, needed):
             item = yield warehouse.get(filter=lambda x: x == needed)
             log.append((name, item, env.now))
 
-        env.process(supplier(env))
-        env.process(worker(env, 'W1', 'nut'))
-        env.process(worker(env, 'W2', 'washer'))
+        Process(env, supplier(env))
+        Process(env, worker(env, 'W1', 'nut'))
+        Process(env, worker(env, 'W2', 'washer'))
         env.run()
 
         # W1 wants 'nut' and gets it at t=1 (second item supplied)
@@ -510,28 +518,28 @@ class TestBarrierSync:
     """N workers must all complete before any proceeds to next phase."""
 
     def test_barrier_with_processes(self):
-        env = netlab_sim.Environment()
+        env = Environment()
         log = []
 
         def worker(env, name, duration):
-            yield env.timeout(duration)
+            yield Timeout(env, duration)
             log.append(('done', name, env.now))
 
         def coordinator(env):
             # Phase 1: start 3 workers with different durations
-            w1 = env.process(worker(env, 'A', 3))
-            w2 = env.process(worker(env, 'B', 5))
-            w3 = env.process(worker(env, 'C', 1))
+            w1 = Process(env, worker(env, 'A', 3))
+            w2 = Process(env, worker(env, 'B', 5))
+            w3 = Process(env, worker(env, 'C', 1))
 
             # Wait for all to finish
-            yield env.all_of([w1, w2, w3])
+            yield AllOf(env, [w1, w2, w3])
             log.append(('barrier', env.now))
 
             # Phase 2
-            yield env.timeout(2)
+            yield Timeout(env, 2)
             log.append(('phase2_done', env.now))
 
-        env.process(coordinator(env))
+        Process(env, coordinator(env))
         env.run()
 
         # All workers finish by t=5 (slowest is B), barrier at t=5
@@ -553,15 +561,15 @@ class TestMessagePassing:
     """Processes communicate by passing messages through a Store."""
 
     def test_request_response(self):
-        env = netlab_sim.Environment()
-        requests = netlab_sim.Store(env)
-        responses = netlab_sim.Store(env)
+        env = Environment()
+        requests = Store(env)
+        responses = Store(env)
         log = []
 
         def server(env):
             while True:
                 msg = yield requests.get()
-                yield env.timeout(2)  # processing time
+                yield Timeout(env, 2)  # processing time
                 yield responses.put(f'reply to {msg}')
 
         def client(env, msg):
@@ -569,9 +577,9 @@ class TestMessagePassing:
             reply = yield responses.get()
             log.append((msg, reply, env.now))
 
-        env.process(server(env))
-        env.process(client(env, 'hello'))
-        env.process(client(env, 'world'))
+        Process(env, server(env))
+        Process(env, client(env, 'hello'))
+        Process(env, client(env, 'world'))
         env.run(until=20)
 
         assert log[0] == ('hello', 'reply to hello', 2)
@@ -587,14 +595,14 @@ class TestBatchProcessing:
     """Accumulate items in a store, process them in batches."""
 
     def test_batch_of_three(self):
-        env = netlab_sim.Environment()
-        buffer = netlab_sim.Store(env)
+        env = Environment()
+        buffer = Store(env)
         log = []
 
         def producer(env):
             for i in range(7):
                 yield buffer.put(i)
-                yield env.timeout(1)
+                yield Timeout(env, 1)
 
         def batch_processor(env, batch_size):
             while True:
@@ -602,11 +610,11 @@ class TestBatchProcessing:
                 for _ in range(batch_size):
                     item = yield buffer.get()
                     batch.append(item)
-                yield env.timeout(3)  # process batch
+                yield Timeout(env, 3)  # process batch
                 log.append((batch, env.now))
 
-        env.process(producer(env))
-        env.process(batch_processor(env, 3))
+        Process(env, producer(env))
+        Process(env, batch_processor(env, 3))
         env.run(until=30)
 
         # Items produced at t=0,1,2,3,4,5,6
@@ -627,18 +635,18 @@ class TestDeterministicOrdering:
     def test_same_time_resource_claim(self):
         """Two processes arrive at t=0 for a capacity-1 resource.
         First created process wins."""
-        env = netlab_sim.Environment()
-        res = netlab_sim.Resource(env, capacity=1)
+        env = Environment()
+        res = Resource(env, capacity=1)
         log = []
 
         def worker(env, name):
             with res.request() as req:
                 yield req
                 log.append(('got', name, env.now))
-                yield env.timeout(5)
+                yield Timeout(env, 5)
 
-        env.process(worker(env, 'first'))
-        env.process(worker(env, 'second'))
+        Process(env, worker(env, 'first'))
+        Process(env, worker(env, 'second'))
         env.run()
 
         assert log[0] == ('got', 'first', 0)
@@ -647,7 +655,7 @@ class TestDeterministicOrdering:
     def test_timeout_and_event_at_same_time(self):
         """A timeout and a manual event trigger at the same time.
         Order follows scheduling order."""
-        env = netlab_sim.Environment()
+        env = Environment()
         log = []
 
         def waiter(env, evt):
@@ -655,18 +663,18 @@ class TestDeterministicOrdering:
             log.append(('event', env.now))
 
         def timer(env):
-            yield env.timeout(5)
+            yield Timeout(env, 5)
             log.append(('timeout', env.now))
 
-        evt = env.event()
-        env.process(waiter(env, evt))
-        env.process(timer(env))
+        evt = Event(env)
+        Process(env, waiter(env, evt))
+        Process(env, timer(env))
 
         def trigger(env, evt):
-            yield env.timeout(5)
+            yield Timeout(env, 5)
             evt.succeed('fired')
 
-        env.process(trigger(env, evt))
+        Process(env, trigger(env, evt))
         env.run()
 
         # Both happen at t=5
@@ -684,9 +692,9 @@ class TestCascadingStall:
     """A blockage in one stage stalls the entire pipeline."""
 
     def test_blocked_stage_stalls_upstream(self):
-        env = netlab_sim.Environment()
-        s1 = netlab_sim.Store(env, capacity=2)
-        s2 = netlab_sim.Store(env, capacity=2)
+        env = Environment()
+        s1 = Store(env, capacity=2)
+        s2 = Store(env, capacity=2)
         log = []
 
         def producer(env):
@@ -697,18 +705,18 @@ class TestCascadingStall:
         def stage(env, inp, out):
             while True:
                 item = yield inp.get()
-                yield env.timeout(1)
+                yield Timeout(env, 1)
                 yield out.put(item)
 
         def slow_consumer(env):
             while True:
                 item = yield s2.get()
-                yield env.timeout(10)  # very slow
+                yield Timeout(env, 10)  # very slow
                 log.append(('consumed', item, env.now))
 
-        env.process(producer(env))
-        env.process(stage(env, s1, s2))
-        env.process(slow_consumer(env))
+        Process(env, producer(env))
+        Process(env, stage(env, s1, s2))
+        Process(env, slow_consumer(env))
         env.run(until=30)
 
         assert log == [
@@ -732,15 +740,15 @@ class TestFirstAvailableResource:
     """Process waits for whichever of two resources is free first."""
 
     def test_any_of_two_resources(self):
-        env = netlab_sim.Environment()
-        res_a = netlab_sim.Resource(env, capacity=1)
-        res_b = netlab_sim.Resource(env, capacity=1)
+        env = Environment()
+        res_a = Resource(env, capacity=1)
+        res_b = Resource(env, capacity=1)
         log = []
 
         def holder(env, res, name, duration):
             with res.request() as req:
                 yield req
-                yield env.timeout(duration)
+                yield Timeout(env, duration)
 
         def flexible_worker(env):
             req_a = res_a.request()
@@ -749,19 +757,19 @@ class TestFirstAvailableResource:
 
             if req_a in result:
                 log.append(('got_a', env.now))
-                yield env.timeout(1)
+                yield Timeout(env, 1)
                 res_a.release(req_a)
                 req_b.cancel()
             else:
                 log.append(('got_b', env.now))
-                yield env.timeout(1)
+                yield Timeout(env, 1)
                 res_b.release(req_b)
                 req_a.cancel()
 
         # A is busy for 10, B is busy for 3
-        env.process(holder(env, res_a, 'holder_a', 10))
-        env.process(holder(env, res_b, 'holder_b', 3))
-        env.process(flexible_worker(env))
+        Process(env, holder(env, res_a, 'holder_a', 10))
+        Process(env, holder(env, res_b, 'holder_b', 3))
+        Process(env, flexible_worker(env))
         env.run()
 
         # Worker should get B first (free at t=3) since A is held until t=10
@@ -777,34 +785,34 @@ class TestPreemptionChain:
     """Three priority levels: each preempts the one below."""
 
     def test_three_level_preemption(self):
-        env = netlab_sim.Environment()
-        res = netlab_sim.PreemptiveResource(env, capacity=1)
+        env = Environment()
+        res = PreemptiveResource(env, capacity=1)
         log = []
 
         def job(env, name, prio, duration):
             with res.request(priority=prio) as req:
                 yield req
                 try:
-                    yield env.timeout(duration)
+                    yield Timeout(env, duration)
                     log.append(('done', name, env.now))
-                except netlab_sim.Interrupt:
+                except Interrupt:
                     log.append(('preempted', name, env.now))
 
         # Low priority starts at t=0
-        env.process(job(env, 'low', 3, 100))
+        Process(env, job(env, 'low', 3, 100))
 
         # Medium arrives at t=2, preempts low
         def spawn_med(env):
-            yield env.timeout(2)
-            env.process(job(env, 'med', 2, 100))
+            yield Timeout(env, 2)
+            Process(env, job(env, 'med', 2, 100))
 
         # High arrives at t=4, preempts medium
         def spawn_high(env):
-            yield env.timeout(4)
-            env.process(job(env, 'high', 1, 5))
+            yield Timeout(env, 4)
+            Process(env, job(env, 'high', 1, 5))
 
-        env.process(spawn_med(env))
-        env.process(spawn_high(env))
+        Process(env, spawn_med(env))
+        Process(env, spawn_high(env))
         env.run(until=20)
 
         assert ('preempted', 'low', 2) in log
@@ -821,14 +829,14 @@ class TestAdaptiveRate:
     """Consumer slows down when queue is deep, speeds up when shallow."""
 
     def test_rate_adapts_to_queue_depth(self):
-        env = netlab_sim.Environment()
-        queue = netlab_sim.Store(env, capacity=100)
+        env = Environment()
+        queue = Store(env, capacity=100)
         rates = []
 
         def producer(env):
             for i in range(20):
                 yield queue.put(i)
-                yield env.timeout(1)
+                yield Timeout(env, 1)
 
         def adaptive_consumer(env):
             while True:
@@ -836,10 +844,10 @@ class TestAdaptiveRate:
                 depth = len(queue.items)
                 delay = 0.5 if depth > 5 else 2.0
                 rates.append((env.now, depth, delay))
-                yield env.timeout(delay)
+                yield Timeout(env, delay)
 
-        env.process(producer(env))
-        env.process(adaptive_consumer(env))
+        Process(env, producer(env))
+        Process(env, adaptive_consumer(env))
         env.run(until=30)
 
         assert rates == [
@@ -874,15 +882,15 @@ class TestConditionalDispatch:
     """Dispatcher assigns jobs to workers based on current load."""
 
     def test_load_based_routing(self):
-        env = netlab_sim.Environment()
-        q1 = netlab_sim.Store(env, capacity=10)
-        q2 = netlab_sim.Store(env, capacity=10)
+        env = Environment()
+        q1 = Store(env, capacity=10)
+        q2 = Store(env, capacity=10)
         log = []
 
         def worker(env, name, queue):
             while True:
                 item = yield queue.get()
-                yield env.timeout(3)
+                yield Timeout(env, 3)
                 log.append((name, item, env.now))
 
         def dispatcher(env):
@@ -892,11 +900,11 @@ class TestConditionalDispatch:
                     yield q1.put(i)
                 else:
                     yield q2.put(i)
-                yield env.timeout(1)
+                yield Timeout(env, 1)
 
-        env.process(worker(env, 'W1', q1))
-        env.process(worker(env, 'W2', q2))
-        env.process(dispatcher(env))
+        Process(env, worker(env, 'W1', q1))
+        Process(env, worker(env, 'W2', q2))
+        Process(env, dispatcher(env))
         env.run(until=30)
 
         assert log == [
@@ -919,26 +927,26 @@ class TestDynamicTopology:
 
     def test_result_driven_spawning(self):
         """Process return value determines what gets spawned next."""
-        env = netlab_sim.Environment()
+        env = Environment()
         log = []
 
         def probe(env, target):
-            yield env.timeout(2)
+            yield Timeout(env, 2)
             return target > 3  # True if target is "interesting"
 
         def deep_analysis(env, target):
-            yield env.timeout(5)
+            yield Timeout(env, 5)
             log.append(('analyzed', target, env.now))
 
         def controller(env):
             for t in [1, 5, 2, 7]:
-                interesting = yield env.process(probe(env, t))
+                interesting = yield Process(env, probe(env, t))
                 if interesting:
-                    yield env.process(deep_analysis(env, t))
+                    yield Process(env, deep_analysis(env, t))
                 else:
                     log.append(('skipped', t, env.now))
 
-        env.process(controller(env))
+        Process(env, controller(env))
         env.run()
 
         assert log == [
@@ -950,23 +958,23 @@ class TestDynamicTopology:
 
     def test_fan_out_fan_in_with_dynamic_count(self):
         """Spawn variable number of workers, wait for all, use results."""
-        env = netlab_sim.Environment()
+        env = Environment()
         log = []
 
         def worker(env, wid, duration):
-            yield env.timeout(duration)
+            yield Timeout(env, duration)
             return wid * 10
 
         def manager(env):
             for batch_size in [2, 3]:
                 workers = [
-                    env.process(worker(env, i, i + 1)) for i in range(batch_size)
+                    Process(env, worker(env, i, i + 1)) for i in range(batch_size)
                 ]
-                results = yield env.all_of(workers)
+                results = yield AllOf(env, workers)
                 values = [results[w] for w in workers]
                 log.append(('batch', batch_size, values, env.now))
 
-        env.process(manager(env))
+        Process(env, manager(env))
         env.run()
 
         assert log[0] == ('batch', 2, [0, 10], 2)  # workers take 1,2 → done at t=2
@@ -979,13 +987,13 @@ class TestDynamicTopology:
 
     def test_dynamic_resource_creation(self):
         """Resources created mid-simulation based on demand."""
-        env = netlab_sim.Environment()
+        env = Environment()
         pools = {}
         log = []
 
         def get_pool(env, name):
             if name not in pools:
-                pools[name] = netlab_sim.Resource(env, capacity=1)
+                pools[name] = Resource(env, capacity=1)
                 log.append(('created', name, env.now))
             return pools[name]
 
@@ -993,17 +1001,17 @@ class TestDynamicTopology:
             pool = get_pool(env, pool_name)
             with pool.request() as req:
                 yield req
-                yield env.timeout(3)
+                yield Timeout(env, 3)
                 log.append(('done', pool_name, jid, env.now))
 
         def scheduler(env):
-            env.process(job(env, 'gpu', 1))
-            yield env.timeout(1)
-            env.process(job(env, 'cpu', 2))
-            yield env.timeout(1)
-            env.process(job(env, 'gpu', 3))  # queues behind job 1
+            Process(env, job(env, 'gpu', 1))
+            yield Timeout(env, 1)
+            Process(env, job(env, 'cpu', 2))
+            yield Timeout(env, 1)
+            Process(env, job(env, 'gpu', 3))  # queues behind job 1
 
-        env.process(scheduler(env))
+        Process(env, scheduler(env))
         env.run()
 
         assert ('created', 'gpu', 0) in log
@@ -1014,24 +1022,24 @@ class TestDynamicTopology:
 
     def test_process_death_triggers_respawn(self):
         """When a worker dies, a watcher spawns a replacement."""
-        env = netlab_sim.Environment()
+        env = Environment()
         log = []
         generation = [0]
 
         def worker(env, gen):
-            yield env.timeout(5)
+            yield Timeout(env, 5)
             log.append(('finished', gen, env.now))
             return gen
 
         def supervisor(env):
             while generation[0] < 3:
                 gen = generation[0]
-                proc = env.process(worker(env, gen))
+                proc = Process(env, worker(env, gen))
                 result = yield proc
                 log.append(('respawning', result, env.now))
                 generation[0] += 1
 
-        env.process(supervisor(env))
+        Process(env, supervisor(env))
         env.run()
 
         assert log == [
@@ -1045,40 +1053,40 @@ class TestDynamicTopology:
 
     def test_process_watching_multiple_processes(self):
         """A coordinator watches process A, then conditionally starts B or C."""
-        env = netlab_sim.Environment()
+        env = Environment()
         log = []
 
         def fast_task(env):
-            yield env.timeout(3)
+            yield Timeout(env, 3)
             return 'fast'
 
         def slow_task(env):
-            yield env.timeout(10)
+            yield Timeout(env, 10)
             return 'slow'
 
         def fallback(env):
-            yield env.timeout(2)
+            yield Timeout(env, 2)
             log.append(('fallback_done', env.now))
 
         def followup(env):
-            yield env.timeout(1)
+            yield Timeout(env, 1)
             log.append(('followup_done', env.now))
 
         def coordinator(env):
-            p = env.process(fast_task(env))
-            t = env.timeout(5)  # deadline
+            p = Process(env, fast_task(env))
+            t = Timeout(env, 5)  # deadline
             result = yield p | t
 
             if p in result:
                 # Finished before the deadline: do the follow-up
                 log.append(('on_time', result[p], env.now))
-                yield env.process(followup(env))
+                yield Process(env, followup(env))
             else:
                 # Missed the deadline: fall back
                 log.append(('late', env.now))
-                yield env.process(fallback(env))
+                yield Process(env, fallback(env))
 
-        env.process(coordinator(env))
+        Process(env, coordinator(env))
         env.run()
 
         # fast_task finishes at t=3, before deadline t=5

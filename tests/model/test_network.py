@@ -1,14 +1,14 @@
 import pytest
 
-from netlab_sim.model import forwarding as fw
-from netlab_sim.model.addressing import IPV4, to_int
-from netlab_sim.model.contracts import CONNECTED, LOCAL, STATIC
-from netlab_sim.model.entities import StaleHandleError
-from netlab_sim.model.interfaces import OperState, StateReason
-from netlab_sim.model.links import LINK_FAILED
-from netlab_sim.model.network import Network
-from netlab_sim.model.routing import Nexthop
-from netlab_sim.model.state import PMap
+from netlab_sim._model import forwarding as fw
+from netlab_sim._model.addressing import AddressFamily, to_int
+from netlab_sim._model.contracts import CONNECTED, LOCAL, STATIC
+from netlab_sim._model.entities import StaleHandleError
+from netlab_sim._model.interfaces import AdminState, OperState, StateReason
+from netlab_sim._model.links import LINK_FAILED
+from netlab_sim._model.network import Network
+from netlab_sim._model.routing import Nexthop
+from netlab_sim._model.state import PMap
 
 
 def A(text):
@@ -69,17 +69,17 @@ class TestBuildAndConverge:
         net.converge()
         r1 = R['R1']
         assert (
-            r1['eth3'].oper.oper == OperState.UP
-            and r1['eth1'].oper.oper == OperState.UP
+            r1.interface('eth3').oper.oper == OperState.UP
+            and r1.interface('eth1').oper.oper == OperState.UP
         )
-        po = r1['Po1']
+        po = r1.interface('Po1')
         assert po.oper.oper == OperState.UP and po.oper.bandwidth == 200e6
-        assert R['R2']['Po1'].oper.members['eth2'].active
-        rib = r1.rib(IPV4)
+        assert R['R2'].interface('Po1').oper.members['eth2'].active
+        rib = r1.rib(AddressFamily.IPV4)
         assert (
             len(rib.rows_of(CONNECTED)) == 2 and len(rib.rows_of(LOCAL)) == 3
         )  # /31s + lo0/32 host routes
-        fib = r1.fib(IPV4)
+        fib = r1.fib(AddressFamily.IPV4)
         e = fib.lookup(A('10.0.0.4'))
         g = fib.group(e)
         assert [(a.interface, a.nexthop) for a in g.adjacencies] == [
@@ -87,18 +87,18 @@ class TestBuildAndConverge:
             ('eth3', A('10.1.13.1')),
         ]
         assert (
-            g.adjacencies[0].mac == R['R2']['Po1'].mac
-            and g.adjacencies[1].mac == R['R3']['eth1'].mac
+            g.adjacencies[0].mac == R['R2'].interface('Po1').mac
+            and g.adjacencies[1].mac == R['R3'].interface('eth1').mac
         )
         assert fib.lookup(A('10.0.0.1')).action == fw.RECEIVE
         assert R['R4'].node.oper.router_id == A('10.0.0.4')
         nt = r1.node.neighbors
         assert (
-            nt.mac('Po1', A('10.1.12.1')) == R['R2']['Po1'].mac
-            and nt.peer_mac('eth3') == R['R3']['eth1'].mac
+            nt.mac('Po1', A('10.1.12.1')) == R['R2'].interface('Po1').mac
+            and nt.peer_mac('eth3') == R['R3'].interface('eth1').mac
         )
         key = (A('10.0.0.4'), 32, STATIC, ())
-        assert r1.route_status(IPV4, key) == ('INSTALLED', None)
+        assert r1.route_status(AddressFamily.IPV4, key) == ('INSTALLED', None)
         # Converging again changes nothing (canonical tree).
         v = net.state.version
         net.converge()
@@ -112,18 +112,20 @@ class TestBuildAndConverge:
         net.converge()
         key = (A('10.0.0.4'), 32, STATIC, ())
         net.links['R1:eth1--R2:eth1'].fail()
-        assert R['R1'].route_status(IPV4, key) == (
+        assert R['R1'].route_status(AddressFamily.IPV4, key) == (
             'INSTALLED',
             None,
         )  # a link failure is not a FIB input until CARRIER runs
         net.converge()
         r1 = R['R1']
         assert (
-            r1['eth1'].oper.oper == OperState.DOWN
-            and r1['eth1'].oper.reason == StateReason.CARRIER
+            r1.interface('eth1').oper.oper == OperState.DOWN
+            and r1.interface('eth1').oper.reason == StateReason.CARRIER
         )
-        po = r1['Po1'].oper
-        g = r1.fib(IPV4).group(r1.fib(IPV4).lookup(A('10.0.0.4')))
+        po = r1.interface('Po1').oper
+        g = r1.fib(AddressFamily.IPV4).group(
+            r1.fib(AddressFamily.IPV4).lookup(A('10.0.0.4'))
+        )
         assert [a.interface for a in g.adjacencies] == expected_ifaces
         if min_links == 2:
             assert (po.oper, po.reason) == (
@@ -131,9 +133,11 @@ class TestBuildAndConverge:
                 StateReason.MIN_LINKS,
             )
             assert (
-                R['R2']['Po1'].oper.reason == StateReason.MIN_LINKS
+                R['R2'].interface('Po1').oper.reason == StateReason.MIN_LINKS
             )  # add_lag applies min_links to both ends
-            assert r1.route_status(IPV4, (A('10.0.0.2'), 32, STATIC, ())) == (
+            assert r1.route_status(
+                AddressFamily.IPV4, (A('10.0.0.2'), 32, STATIC, ())
+            ) == (
                 'NOT_INSTALLED',
                 'UNRESOLVED',
             )
@@ -141,25 +145,32 @@ class TestBuildAndConverge:
             assert po.oper == OperState.UP and po.bandwidth == 100e6
         net.links['R1:eth1--R2:eth1'].restore()
         net.converge()
-        assert r1['Po1'].oper.oper == OperState.UP and r1['Po1'].oper.bandwidth == 200e6
+        assert (
+            r1.interface('Po1').oper.oper == OperState.UP
+            and r1.interface('Po1').oper.bandwidth == 200e6
+        )
 
     def test_admin_down_and_device_disable(self):
         net, R = build_diamond()
         net.converge()
-        R['R3']['eth1'].admin_down()
+        R['R3'].interface('eth1').configure(admin=AdminState.DOWN)
         net.converge()
-        assert R['R1']['eth3'].oper.reason == StateReason.PEER_ADMIN
-        g = R['R1'].fib(IPV4).group(R['R1'].fib(IPV4).lookup(A('10.0.0.4')))
+        assert R['R1'].interface('eth3').oper.reason == StateReason.PEER_ADMIN
+        g = (
+            R['R1']
+            .fib(AddressFamily.IPV4)
+            .group(R['R1'].fib(AddressFamily.IPV4).lookup(A('10.0.0.4')))
+        )
         assert [a.interface for a in g.adjacencies] == ['Po1']
-        R['R3']['eth1'].admin_up()
+        R['R3'].interface('eth1').configure(admin=AdminState.UP)
         R['R2'].configure(enabled=False)
         net.converge()
-        assert R['R1']['eth1'].oper.reason == StateReason.PEER_ADMIN
+        assert R['R1'].interface('eth1').oper.reason == StateReason.PEER_ADMIN
         assert [
             a.interface
             for a in R['R1']
-            .fib(IPV4)
-            .group(R['R1'].fib(IPV4).lookup(A('10.0.0.4')))
+            .fib(AddressFamily.IPV4)
+            .group(R['R1'].fib(AddressFamily.IPV4).lookup(A('10.0.0.4')))
             .adjacencies
         ] == ['eth3']
 
@@ -180,7 +191,7 @@ class TestUpdateSemantics:
             assert net.state is delta.new
             calls.append((name, delta))
             with pytest.raises(RuntimeError, match='nested Network.update'):
-                device.configure(fib_delay=2)
+                device.configure(fib_update_time=2)
 
         def fail_first(time, origin, delta):
             record('first', delta)
@@ -196,16 +207,16 @@ class TestUpdateSemantics:
         net.on_delta.extend((fail_first, observe, fail_last))
         with pytest.raises(ValueError) as error:
             with net.batch() if batched else nullcontext():
-                device.configure(fib_delay=1)
+                device.configure(fib_update_time=1)
         assert error.value is first
         assert [name for name, _ in calls] == ['first', 'middle', 'last']
         delta = calls[0][1]
         assert all(d is delta for _, d in calls)
         assert delta.old is old and delta.new is net.state
-        assert device.node.config.fib_delay == 1
+        assert device.node.config.fib_update_time == 1
         net.on_delta.clear()
-        device.configure(fib_delay=3)
-        assert device.node.config.fib_delay == 3
+        device.configure(fib_update_time=3)
+        assert device.node.config.fib_update_time == 3
 
     def test_failed_update_leaves_root_and_allocators(self):
         net = Network()
@@ -238,7 +249,7 @@ class TestUpdateSemantics:
         r1 = net.add_device('R1')
         r1.add_loopback('lo0', ipv4=['10.0.0.1/32'])
         v = net.state.version
-        r1['lo0'].configure(description='')
+        r1.interface('lo0').configure(description='')
         assert net.state.version == v
         assert net.update(lambda s: s) is None
 
@@ -247,12 +258,12 @@ class TestUpdateSemantics:
         r1, r2, r3 = (net.add_device(n) for n in ('R1', 'R2', 'R3'))
         r1.add_ethernet('e1')
         r2.add_ethernet('e1')
-        net.add_link(r1['e1'], r2['e1'])
+        net.add_link(r1.interface('e1'), r2.interface('e1'))
         with pytest.raises(ValueError):
-            net.add_link(r1['e1'], r2['e1'])
+            net.add_link(r1.interface('e1'), r2.interface('e1'))
         r1.add_ethernet('e2')
         with pytest.raises(ValueError):
-            net.add_link(r1['e2'], r1['e1'])
+            net.add_link(r1.interface('e2'), r1.interface('e1'))
         with pytest.raises(ValueError):
             r1.add_loopback('lo0', ipv4=['2001:db8::1/128'])
         r1.add_portchannel('Po1')
@@ -273,30 +284,32 @@ class TestUpdateSemantics:
         r1.add_ethernet('m2', aggregate_id='Po1')
         r2.add_ethernet('m1', aggregate_id='Po1')
         r3.add_ethernet('m1', aggregate_id='Po1')
-        net.add_link(r1['m1'], r2['m1'])
+        net.add_link(r1.interface('m1'), r2.interface('m1'))
         with pytest.raises(ValueError):
-            net.add_link(r1['m2'], r3['m1'])
+            net.add_link(r1.interface('m2'), r3.interface('m1'))
 
     def test_handles_and_generations(self):
         net = Network()
         r1 = net.add_device('R1')
         e = r1.add_ethernet('e1')
-        assert e == r1['e1'] and hash(e) == hash(r1['e1']) and e.exists
+        assert (
+            e == r1.interface('e1') and hash(e) == hash(r1.interface('e1')) and e.exists
+        )
         assert r1.interfaces == [e]
         with pytest.raises(KeyError):
-            r1['nope']
-        assert net['R1'] is r1
+            r1.interface('nope')
+        assert net.device('R1') is r1
         stale = net.device('R1')
         assert stale.generation == r1.generation
         assert isinstance(net.state.devices, PMap)
 
     def test_parse_nexthops(self):
-        from netlab_sim.model.entities import parse_nexthop
+        from netlab_sim._model.entities import parse_nexthop
 
         assert parse_nexthop('10.0.0.2').is_recursive
         assert parse_nexthop('eth3') == Nexthop.via('eth3')
         assert parse_nexthop(('eth3', '10.1.13.1')) == Nexthop.via(
-            'eth3', A('10.1.13.1'), IPV4
+            'eth3', A('10.1.13.1'), AddressFamily.IPV4
         )
         assert parse_nexthop('blackhole').special is not None
         with pytest.raises(TypeError):
@@ -324,7 +337,7 @@ class TestFork:
         base = net.state
         f = net.fork()
         assert f.state is base
-        assert f.sources == net.sources and f.capacity_model == net.capacity_model
+        assert (f.sources, f.admission, f.q) == (net.sources, net.admission, net.q)
         f.links['R1:eth3--R3:eth1'].fail()
         f.converge()
         assert net.state is base  # the original is untouched

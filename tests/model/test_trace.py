@@ -1,7 +1,7 @@
-from netlab_sim.model import forwarding as fw
-from netlab_sim.model.addressing import IPV4, to_int
-from netlab_sim.model.igp import oracle_igp
-from netlab_sim.model.packets import PacketTemplate
+from netlab_sim._model import forwarding as fw
+from netlab_sim._model.addressing import AddressFamily, to_int
+from netlab_sim._model.igp import oracle_igp
+from netlab_sim._model.packets import PacketTemplate
 from tests.model.test_network import build_diamond
 
 
@@ -10,7 +10,9 @@ def A(text):
 
 
 def probe(dst='10.0.0.4', sport=49152, **kw):
-    return PacketTemplate(IPV4, A('10.0.0.1'), A(dst), sport=sport, **kw).to_packet()
+    return PacketTemplate(
+        AddressFamily.IPV4, A('10.0.0.1'), A(dst), sport=sport, **kw
+    ).to_packet()
 
 
 class TestTrace:
@@ -71,7 +73,7 @@ class TestTrace:
         net, R = build_diamond()
         net.add_source(oracle_igp)
         net.converge()
-        from netlab_sim.model.packets import ETHERTYPE_IPV4, EthernetFrame
+        from netlab_sim._model.packets import ETHERTYPE_IPV4, EthernetFrame
 
         view = net.view('R3')
         frame = EthernetFrame(0x1234, 0x5678, ETHERTYPE_IPV4, probe())

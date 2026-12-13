@@ -1,14 +1,14 @@
 import pytest
 
-import netlab_sim
-from netlab_sim.model import forwarding as fw
-from netlab_sim.model.addressing import IPV4, to_int
-from netlab_sim.model.contracts import STATIC
-from netlab_sim.model.interfaces import OperState, StateReason
-from netlab_sim.model.packets import PacketTemplate
-from netlab_sim.runtime import Simulation
-from netlab_sim.runtime.pipeline import ConvergenceError
-from tests.model.test_flows import WIRE, _loads
+from netlab_sim._core import Environment, Process
+from netlab_sim._model import forwarding as fw
+from netlab_sim._model.addressing import AddressFamily, to_int
+from netlab_sim._model.contracts import STATIC
+from netlab_sim._model.interfaces import OperState, StateReason
+from netlab_sim._model.packets import PacketTemplate
+from netlab_sim._runtime import Simulation
+from netlab_sim._runtime.pipeline import ConvergenceError
+from tests.model.test_flows import _loads
 from tests.model.test_network import build_diamond
 
 
@@ -20,7 +20,7 @@ def bound(min_links=2, demand=True, **kw):
     net, R = build_diamond(min_links=min_links, **kw)
     if demand:
         net.add_demand('d1', 'R1', '10.0.0.4', 100e6)
-    env = netlab_sim.Environment()
+    env = Environment()
     sim = Simulation(env, net)
     return env, net, R, sim
 
@@ -36,28 +36,28 @@ class TestRounds:
         sim.at(10, lambda: net.links['R1:eth1--R2:eth1'].fail())
         sim.run_until(20)
         assert kind_origins(sim, 10) == ['carrier', 'lag', 'l3', 'fib', 'placement']
-        fib = R['R1'].fib(IPV4)
+        fib = R['R1'].fib(AddressFamily.IPV4)
         assert [
             a.interface for a in fib.group(fib.lookup(A('10.0.0.4'))).adjacencies
         ] == ['eth3']
         loads, e = _loads(net, net.placement)
-        assert loads['R1>R3'] == pytest.approx(100e6 * WIRE)
+        assert loads['R1>R3'] == pytest.approx(100e6)
         assert net.placement.delivered_total == pytest.approx(100e6)
         assert env.now == 20
 
-    def test_fib_delay_shows_stale_forwarding(self):
+    def test_fib_update_time_shows_stale_forwarding(self):
         env, net, R, sim = bound()
-        R['R1'].configure(fib_delay=0.05)
+        R['R1'].configure(fib_update_time=0.05)
         sim.settle()
         sim.at(10, lambda: net.links['R1:eth1--R2:eth1'].fail())
         sim.run_until(10)
         key = (A('10.0.0.4'), 32, STATIC, ())
-        assert R['R1'].route_status(IPV4, key) == ('PENDING', None)
+        assert R['R1'].route_status(AddressFamily.IPV4, key) == ('PENDING', None)
         rep = net.placement
         assert rep.dropped_by_reason.get(fw.EGRESS_DOWN, 0) == pytest.approx(50e6)
         assert rep.delivered_total == pytest.approx(50e6)
         sim.run_until(10.05)
-        assert R['R1'].route_status(IPV4, key) == ('INSTALLED', None)
+        assert R['R1'].route_status(AddressFamily.IPV4, key) == ('INSTALLED', None)
         assert net.placement.delivered_total == pytest.approx(100e6)
         assert 'fib' in kind_origins(sim, 10.05) and 'placement' in kind_origins(
             sim, 10.05
@@ -66,15 +66,15 @@ class TestRounds:
     def test_carrier_delay_debounce(self):
         env, net, R, sim = bound(min_links=2)
         for dev, name in (('R1', 'eth1'), ('R2', 'eth1')):
-            R[dev][name].configure(carrier_delay_down=1.0)
+            R[dev].interface(name).configure(carrier_delay_down=1.0)
         sim.settle()
         link = net.links['R1:eth1--R2:eth1']
         sim.at(10, link.fail)
         sim.at(10.5, link.restore)
         sim.run_until(12)
         assert (
-            R['R1']['eth1'].oper.oper == OperState.UP
-            and R['R1']['eth1'].oper.since == 0.0
+            R['R1'].interface('eth1').oper.oper == OperState.UP
+            and R['R1'].interface('eth1').oper.since == 0.0
         )
         assert 'lag' not in kind_origins(sim, 10) and 'lag' not in kind_origins(sim, 11)
         # Physical failure during the window: stale routing offers 25 on the failed member and drops it.
@@ -82,7 +82,7 @@ class TestRounds:
         sim.run_until(20.5)
         rep = net.placement
         loads, e = _loads(net, rep)
-        assert rep.offered[e['R1>R2a']] == pytest.approx(25e6 * WIRE)
+        assert rep.offered[e['R1>R2a']] == pytest.approx(25e6)
         assert rep.carried[e['R1>R2a']] == 0.0 and rep.dropped[
             e['R1>R2a']
         ] == pytest.approx(25e6)
@@ -91,25 +91,28 @@ class TestRounds:
         ) and rep.delivered_total == pytest.approx(75e6)
         sim.run_until(21)
         assert (
-            R['R1']['eth1'].oper.oper == OperState.DOWN
-            and R['R1']['eth1'].oper.since == 21
+            R['R1'].interface('eth1').oper.oper == OperState.DOWN
+            and R['R1'].interface('eth1').oper.since == 21
         )
         assert net.placement.delivered_total == pytest.approx(100e6)
 
     def test_asymmetric_delays_partner_check(self):
         env, net, R, sim = bound(min_links=2)
-        R['R1']['eth1'].configure(carrier_delay_down=0.2)
+        R['R1'].interface('eth1').configure(carrier_delay_down=0.2)
         sim.settle()
         sim.at(10, net.links['R1:eth1--R2:eth1'].fail)
         sim.run_until(10)
-        assert R['R2']['Po1'].oper.reason == StateReason.MIN_LINKS
-        assert R['R1']['eth1'].oper.oper == OperState.UP
-        assert (R['R1']['Po1'].oper.oper, R['R1']['Po1'].oper.reason) == (
+        assert R['R2'].interface('Po1').oper.reason == StateReason.MIN_LINKS
+        assert R['R1'].interface('eth1').oper.oper == OperState.UP
+        assert (
+            R['R1'].interface('Po1').oper.oper,
+            R['R1'].interface('Po1').oper.reason,
+        ) == (
             OperState.LOWER_LAYER_DOWN,
             StateReason.PARTNER,
         )
         sim.run_until(10.2)
-        assert R['R1']['Po1'].oper.reason == StateReason.MIN_LINKS
+        assert R['R1'].interface('Po1').oper.reason == StateReason.MIN_LINKS
 
     def test_reactive_process_sees_settled_root(self):
         env, net, R, sim = bound()
@@ -127,12 +130,12 @@ class TestRounds:
                 'R1:eth3--R3:eth1'
             ].fail()  # a write from a settled delivery opens new rounds
 
-        env.process(waiter(env))
+        Process(env, waiter(env))
         sim.at(10, net.links['R1:eth1--R2:eth1'].fail)
         sim.run_until(11)
         assert seen == [(10, OperState.LOWER_LAYER_DOWN, pytest.approx(100e6))]
         assert net.placement.delivered_total == 0.0  # both branches gone
-        assert R['R1']['eth3'].oper.oper == OperState.DOWN
+        assert R['R1'].interface('eth3').oper.oper == OperState.DOWN
 
     def test_failed_derivation_retries(self):
         env, net, R, sim = bound()
@@ -149,7 +152,7 @@ class TestRounds:
         with pytest.raises(RuntimeError, match='boom'):
             sim.run_until(20)
         assert env.now == 10 and 'fib' not in kind_origins(sim, 10)
-        sim.retry()
+        sim.pipeline.retry()
         sim.run_until(20)
         assert 'fib' in kind_origins(sim, 10) and len(calls) == 2
 
@@ -174,7 +177,9 @@ class TestRounds:
 
     def test_send_honours_link_delay(self):
         env, net, R, sim = bound(demand=False)
-        pkt = PacketTemplate(IPV4, A('10.0.0.1'), A('10.0.0.4')).to_packet()
+        pkt = PacketTemplate(
+            AddressFamily.IPV4, A('10.0.0.1'), A('10.0.0.4')
+        ).to_packet()
         proc = sim.send('R1', pkt)
         env.run()
         trace = proc.value
@@ -195,12 +200,12 @@ def test_round_bookkeeping_does_not_grow_with_time():
 def test_kind_that_dirties_itself_runs_again_in_a_successor_round():
     import dataclasses
 
-    from netlab_sim.model.network import Network
-    from netlab_sim.runtime.pipeline import COALESCE, Kind, Pipeline
+    from netlab_sim._model.network import Network
+    from netlab_sim._runtime.pipeline import COALESCE, Kind, Pipeline
 
     net = Network()
     net.add_device('A')
-    env = netlab_sim.Environment()
+    env = Environment()
     runs = []
 
     def run(state, now, entities):
@@ -235,14 +240,14 @@ def test_observer_failure_after_commit_does_not_re_execute_the_run():
     retry() has nothing to re-run and the committed state stands."""
     import dataclasses
 
-    from netlab_sim.model import derive
-    from netlab_sim.model.network import Network, published_failure
-    from netlab_sim.runtime.pipeline import COALESCE, Kind, Pipeline
+    from netlab_sim._model import derive
+    from netlab_sim._model.network import Network, published_failure
+    from netlab_sim._runtime.pipeline import COALESCE, Kind, Pipeline
 
     net = Network()
     net.add_device('R')
     net.converge()
-    env = netlab_sim.Environment()
+    env = Environment()
     runs = []
 
     def run(root, now, due):
@@ -281,3 +286,25 @@ def test_observer_failure_after_commit_does_not_re_execute_the_run():
     with pytest.raises(ValueError):
         env.run()
     assert kind.retryable
+
+
+def test_failed_baseline_releases_network_clock_binding_and_hooks():
+    from netlab_sim._model.derive import ConvergenceLimit
+
+    net, _ = build_diamond()
+    net.add_demand('d1', 'R1', '10.0.0.4', 100e6)
+    clock = net.clock
+
+    def observer(*_):
+        return None
+
+    net.on_delta.append(observer)
+    env = Environment(initial_time=7)
+    with pytest.raises(ConvergenceLimit):
+        Simulation(env, net, baseline_iterations=1)
+    assert net.clock is clock
+    assert net.on_delta == [observer]
+    assert getattr(net, '_simulation', None) is None
+    sim = Simulation(env, net)
+    assert net.clock() == 7
+    assert sim.network is net and sim.state.placement.delivered_total == 100e6

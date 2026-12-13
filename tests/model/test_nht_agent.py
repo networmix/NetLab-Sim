@@ -3,12 +3,12 @@
 from dataclasses import dataclass, replace
 from ipaddress import IPv6Address
 
-from netlab_sim import Environment
-from netlab_sim.model import contracts as c
-from netlab_sim.model import srv6 as sr
-from netlab_sim.model.routing import Nexthop, Route
-from netlab_sim.model.state import validate_immutable
-from netlab_sim.runtime import Simulation
+from netlab_sim._core import Environment
+from netlab_sim._model import contracts as c
+from netlab_sim._model import srv6 as sr
+from netlab_sim._model.routing import Nexthop, Route
+from netlab_sim._model.state import validate_immutable
+from netlab_sim._runtime import Simulation
 from tests.model.test_network import A, build_diamond
 from tests.model.test_nht import route
 from tests.model.test_nht_context import scoped_pair
@@ -197,7 +197,9 @@ def test_agent_registration_binds_scope_and_never_rebinds_after_recreation():
     net.on_delta.insert(0, observe)
     sim.settle()
     ((bound, answer),) = publications[0].items()
-    assert bound == replace(plugin.key, interface_generation=head['e'].generation)
+    assert bound == replace(
+        plugin.key, interface_generation=head.interface('e').generation
+    )
     assert answer.eligible  # Already bound and answered in the initial publication.
     assert samples(head, plugin)[-1][0] == (c.CAUSE_NHT,)
     head.remove_interface('e')
@@ -209,15 +211,17 @@ def test_agent_registration_binds_scope_and_never_rebinds_after_recreation():
     head.add_ethernet('e', unnumbered=True)
     net.add_link(('a', 'e'), ('b', 'e'))
     sim.settle()
-    assert head['e'].generation != bound.interface_generation
+    assert head.interface('e').generation != bound.interface_generation
     assert head.node.nht.registrations[bound] is stale
     assert head.node.agents[plugin.client.name] is agent
     assert head.nht_client(plugin.client).resolve(plugin.key).eligible
     # Explicit purge/re-registration is a new scope, not resurrection of the old one.
-    sim.reset_agent(head.name, plugin.client.name, purge=True)
+    sim.agents.reset_agent(head.name, plugin.client.name, purge=True)
     sim.settle()
     ((fresh, answer),) = head.node.nht.registrations.items()
-    assert fresh.interface_generation == head['e'].generation and fresh != bound
+    assert (
+        fresh.interface_generation == head.interface('e').generation and fresh != bound
+    )
     assert answer.eligible
 
 

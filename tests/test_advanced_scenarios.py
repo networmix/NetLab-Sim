@@ -1,7 +1,8 @@
 """Advanced scenario tests exercising complex multi-primitive interactions,
 emergent behavior, and real-world modeling patterns."""
 
-import netlab_sim
+from netlab_sim._core import AllOf, Environment, Process, Timeout
+from netlab_sim._resources import Container, Resource, Store
 
 # ---------------------------------------------------------------------------
 # Circuit breaker: disable resource after too many failures
@@ -12,8 +13,8 @@ class TestCircuitBreaker:
     """Monitor failure rate and disable/re-enable a service."""
 
     def test_circuit_breaker_trips_and_recovers(self):
-        env = netlab_sim.Environment()
-        service = netlab_sim.Resource(env, capacity=1)
+        env = Environment()
+        service = Resource(env, capacity=1)
         log = []
         circuit_open = [False]
 
@@ -23,7 +24,7 @@ class TestCircuitBreaker:
                 return
             with service.request() as req:
                 yield req
-                yield env.timeout(1)
+                yield Timeout(env, 1)
                 # Simulate: requests 3,4,5 fail
                 if 3 <= rid <= 5:
                     log.append(('failed', rid, env.now))
@@ -33,24 +34,24 @@ class TestCircuitBreaker:
         def breaker_monitor(env):
             """Open circuit after 3 failures in window, close after cooldown."""
             while True:
-                yield env.timeout(1)
+                yield Timeout(env, 1)
                 recent_fails = sum(
                     1 for e in log if e[0] == 'failed' and e[2] > env.now - 10
                 )
                 if not circuit_open[0] and recent_fails >= 3:
                     circuit_open[0] = True
                     log.append(('circuit_opened', env.now))
-                    yield env.timeout(10)  # cooldown
+                    yield Timeout(env, 10)  # cooldown
                     circuit_open[0] = False
                     log.append(('circuit_closed', env.now))
 
         def traffic(env):
             for i in range(10):
-                env.process(request_handler(env, i))
-                yield env.timeout(2)
+                Process(env, request_handler(env, i))
+                yield Timeout(env, 2)
 
-        env.process(traffic(env))
-        env.process(breaker_monitor(env))
+        Process(env, traffic(env))
+        Process(env, breaker_monitor(env))
         env.run(until=40)
 
         assert log == [
@@ -78,13 +79,13 @@ class TestRetryWithBackoff:
     """Process retries a failing operation with increasing delays."""
 
     def test_retry_succeeds_on_third_attempt(self):
-        env = netlab_sim.Environment()
+        env = Environment()
         log = []
         attempt_count = [0]
 
         def unreliable_service(env):
             attempt_count[0] += 1
-            yield env.timeout(1)
+            yield Timeout(env, 1)
             if attempt_count[0] < 3:
                 raise ValueError(f'attempt {attempt_count[0]} failed')
             return 'success'
@@ -93,16 +94,16 @@ class TestRetryWithBackoff:
             backoff = 1
             for attempt in range(5):
                 try:
-                    result = yield env.process(unreliable_service(env))
+                    result = yield Process(env, unreliable_service(env))
                     log.append(('success', result, env.now))
                     return
                 except ValueError:
                     log.append(('retry', attempt + 1, env.now))
-                    yield env.timeout(backoff)
+                    yield Timeout(env, backoff)
                     backoff *= 2
             log.append(('gave_up', env.now))
 
-        env.process(client(env))
+        Process(env, client(env))
         env.run()
 
         assert log == [
@@ -112,24 +113,24 @@ class TestRetryWithBackoff:
         ]
 
     def test_retry_gives_up(self):
-        env = netlab_sim.Environment()
+        env = Environment()
         log = []
 
         def always_fails(env):
-            yield env.timeout(1)
+            yield Timeout(env, 1)
             raise ValueError('nope')
 
         def client(env):
             for attempt in range(3):
                 try:
-                    yield env.process(always_fails(env))
+                    yield Process(env, always_fails(env))
                     return
                 except ValueError:
                     log.append(('retry', attempt + 1, env.now))
-                    yield env.timeout(1)
+                    yield Timeout(env, 1)
             log.append(('gave_up', env.now))
 
-        env.process(client(env))
+        Process(env, client(env))
         env.run()
 
         assert log[-1] == ('gave_up', 6)
@@ -144,9 +145,9 @@ class TestMultiPhaseJob:
     """Job has multiple phases; failure mid-way triggers cleanup."""
 
     def test_failure_triggers_cleanup(self):
-        env = netlab_sim.Environment()
-        res_a = netlab_sim.Resource(env, capacity=1)
-        res_b = netlab_sim.Resource(env, capacity=1)
+        env = Environment()
+        res_a = Resource(env, capacity=1)
+        res_b = Resource(env, capacity=1)
         log = []
 
         def job(env, fail_at_phase):
@@ -154,7 +155,7 @@ class TestMultiPhaseJob:
             req_a = res_a.request()
             yield req_a
             log.append(('acquired_a', env.now))
-            yield env.timeout(2)
+            yield Timeout(env, 2)
 
             if fail_at_phase == 2:
                 log.append(('failed_phase2', env.now))
@@ -166,14 +167,14 @@ class TestMultiPhaseJob:
             req_b = res_b.request()
             yield req_b
             log.append(('acquired_b', env.now))
-            yield env.timeout(3)
+            yield Timeout(env, 3)
 
             # Phase 3: release both
             res_b.release(req_b)
             res_a.release(req_a)
             log.append(('completed', env.now))
 
-        env.process(job(env, fail_at_phase=2))
+        Process(env, job(env, fail_at_phase=2))
         env.run()
 
         assert log == [
@@ -185,16 +186,16 @@ class TestMultiPhaseJob:
         assert res_b.count == 0
 
     def test_successful_multi_phase(self):
-        env = netlab_sim.Environment()
-        res_a = netlab_sim.Resource(env, capacity=1)
-        res_b = netlab_sim.Resource(env, capacity=1)
+        env = Environment()
+        res_a = Resource(env, capacity=1)
+        res_b = Resource(env, capacity=1)
         log = []
 
         def job(env, fail_at_phase):
             req_a = res_a.request()
             yield req_a
             log.append(('acquired_a', env.now))
-            yield env.timeout(2)
+            yield Timeout(env, 2)
 
             if fail_at_phase == 2:
                 res_a.release(req_a)
@@ -203,13 +204,13 @@ class TestMultiPhaseJob:
             req_b = res_b.request()
             yield req_b
             log.append(('acquired_b', env.now))
-            yield env.timeout(3)
+            yield Timeout(env, 3)
 
             res_b.release(req_b)
             res_a.release(req_a)
             log.append(('completed', env.now))
 
-        env.process(job(env, fail_at_phase=None))
+        Process(env, job(env, fail_at_phase=None))
         env.run()
 
         assert log == [
@@ -230,9 +231,9 @@ class TestWorkStealing:
     """Idle workers steal work from other workers' queues."""
 
     def test_steal_balances_load(self):
-        env = netlab_sim.Environment()
-        q1 = netlab_sim.Store(env)
-        q2 = netlab_sim.Store(env)
+        env = Environment()
+        q1 = Store(env)
+        q2 = Store(env)
         log = []
 
         def worker(env, name, own_queue, other_queue):
@@ -251,7 +252,7 @@ class TestWorkStealing:
                     own_req.cancel()
                     source = 'stolen'
 
-                yield env.timeout(2)
+                yield Timeout(env, 2)
                 log.append((name, item, source, env.now))
 
         def loader(env):
@@ -259,9 +260,9 @@ class TestWorkStealing:
             for i in range(4):
                 yield q1.put(f'job{i}')
 
-        env.process(loader(env))
-        env.process(worker(env, 'W1', q1, q2))
-        env.process(worker(env, 'W2', q2, q1))
+        Process(env, loader(env))
+        Process(env, worker(env, 'W1', q1, q2))
+        Process(env, worker(env, 'W2', q2, q1))
         env.run(until=15)
 
         assert log == [
@@ -281,8 +282,8 @@ class TestBackpressure:
     """Producer slows down when downstream buffer is nearly full."""
 
     def test_producer_respects_buffer_depth(self):
-        env = netlab_sim.Environment()
-        buffer = netlab_sim.Store(env, capacity=5)
+        env = Environment()
+        buffer = Store(env, capacity=5)
         log = []
 
         def producer(env):
@@ -290,19 +291,19 @@ class TestBackpressure:
                 # Backpressure: wait if buffer > 3
                 while len(buffer.items) >= 3:
                     log.append(('backpressure', i, env.now))
-                    yield env.timeout(2)
+                    yield Timeout(env, 2)
                 yield buffer.put(i)
                 log.append(('produced', i, env.now))
-                yield env.timeout(1)
+                yield Timeout(env, 1)
 
         def slow_consumer(env):
             while True:
                 item = yield buffer.get()
-                yield env.timeout(3)
+                yield Timeout(env, 3)
                 log.append(('consumed', item, env.now))
 
-        env.process(producer(env))
-        env.process(slow_consumer(env))
+        Process(env, producer(env))
+        Process(env, slow_consumer(env))
         env.run(until=40)
 
         assert log == [
@@ -354,8 +355,8 @@ class TestMM1Queue:
         import random
 
         random.seed(42)
-        env = netlab_sim.Environment()
-        server = netlab_sim.Resource(env, capacity=1)
+        env = Environment()
+        server = Resource(env, capacity=1)
 
         lam = 0.8  # arrival rate
         mu = 1.0  # service rate
@@ -368,15 +369,15 @@ class TestMM1Queue:
             arrive = env.now
             with server.request() as req:
                 yield req
-                yield env.timeout(random.expovariate(mu))
+                yield Timeout(env, random.expovariate(mu))
             sojourn_times.append(env.now - arrive)
 
         def arrivals(env):
             while True:
-                yield env.timeout(random.expovariate(lam))
-                env.process(customer(env))
+                yield Timeout(env, random.expovariate(lam))
+                Process(env, customer(env))
 
-        env.process(arrivals(env))
+        Process(env, arrivals(env))
         env.run(until=50_000)
 
         measured_W = sum(sojourn_times) / len(sojourn_times)
@@ -397,16 +398,16 @@ class TestAssemblyStation:
     """Assembly requires one part from each of N suppliers before proceeding."""
 
     def test_assembly_waits_for_all_parts(self):
-        env = netlab_sim.Environment()
-        part_a = netlab_sim.Store(env)
-        part_b = netlab_sim.Store(env)
-        part_c = netlab_sim.Store(env)
+        env = Environment()
+        part_a = Store(env)
+        part_b = Store(env)
+        part_c = Store(env)
         log = []
 
         def supplier(env, store, name, interval):
             i = 0
             while True:
-                yield env.timeout(interval)
+                yield Timeout(env, interval)
                 yield store.put(f'{name}{i}')
                 i += 1
 
@@ -416,15 +417,15 @@ class TestAssemblyStation:
                 ga = part_a.get()
                 gb = part_b.get()
                 gc = part_c.get()
-                result = yield env.all_of([ga, gb, gc])
+                result = yield AllOf(env, [ga, gb, gc])
                 a, b, c = result[ga], result[gb], result[gc]
-                yield env.timeout(2)  # assembly time
+                yield Timeout(env, 2)  # assembly time
                 log.append(('assembled', a, b, c, env.now))
 
-        env.process(supplier(env, part_a, 'A', 3))
-        env.process(supplier(env, part_b, 'B', 4))
-        env.process(supplier(env, part_c, 'C', 5))
-        env.process(assembler(env))
+        Process(env, supplier(env, part_a, 'A', 3))
+        Process(env, supplier(env, part_b, 'B', 4))
+        Process(env, supplier(env, part_c, 'C', 5))
+        Process(env, assembler(env))
         env.run(until=30)
 
         assert len(log) == 5
@@ -442,14 +443,14 @@ class TestTokenBucket:
     Requests exceeding the rate are delayed until tokens are available."""
 
     def test_burst_then_rate_limit(self):
-        env = netlab_sim.Environment()
-        bucket = netlab_sim.Container(env, capacity=5, init=5)  # burst of 5
+        env = Environment()
+        bucket = Container(env, capacity=5, init=5)  # burst of 5
         log = []
 
         def token_refill(env):
             """Add one token per time unit."""
             while True:
-                yield env.timeout(1)
+                yield Timeout(env, 1)
                 if bucket.level < bucket.capacity:
                     yield bucket.put(1)
 
@@ -459,8 +460,8 @@ class TestTokenBucket:
                 yield bucket.get(1)  # consume a token
                 log.append(('sent', i, env.now))
 
-        env.process(token_refill(env))
-        env.process(sender(env))
+        Process(env, token_refill(env))
+        Process(env, sender(env))
         env.run(until=20)
 
         assert log == [
@@ -485,9 +486,9 @@ class TestLinkFailover:
     After repair, traffic returns to primary."""
 
     def test_failover_and_recovery(self):
-        env = netlab_sim.Environment()
-        primary = netlab_sim.Store(env, capacity=10)
-        backup = netlab_sim.Store(env, capacity=10)
+        env = Environment()
+        primary = Store(env, capacity=10)
+        backup = Store(env, capacity=10)
         primary_up = [True]
         log = []
 
@@ -497,26 +498,26 @@ class TestLinkFailover:
                 path = 'primary' if primary_up[0] else 'backup'
                 yield link.put(i)
                 log.append(('sent', i, path, env.now))
-                yield env.timeout(1)
+                yield Timeout(env, 1)
 
         def link_consumer(env, store, name):
             while True:
                 item = yield store.get()
-                yield env.timeout(0.5)
+                yield Timeout(env, 0.5)
                 log.append(('delivered', item, name, env.now))
 
         def failure_event(env):
-            yield env.timeout(3)
+            yield Timeout(env, 3)
             primary_up[0] = False
             log.append(('link_down', env.now))
-            yield env.timeout(5)
+            yield Timeout(env, 5)
             primary_up[0] = True
             log.append(('link_up', env.now))
 
-        env.process(traffic_source(env))
-        env.process(link_consumer(env, primary, 'primary'))
-        env.process(link_consumer(env, backup, 'backup'))
-        env.process(failure_event(env))
+        Process(env, traffic_source(env))
+        Process(env, link_consumer(env, primary, 'primary'))
+        Process(env, link_consumer(env, backup, 'backup'))
+        Process(env, failure_event(env))
         env.run(until=20)
 
         sent_events = [e for e in log if e[0] == 'sent']

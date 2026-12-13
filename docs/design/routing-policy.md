@@ -82,14 +82,14 @@ constructs.
 
 | Current code | Consequence |
 |---|---|
-| `Route`, `RibState`, `rib_apply` in [`routing.py`](../../netlab_sim/model/routing.py) | Route identity is `(prefix, source, distinguisher)` within a family; local route attributes differ from BGP wire attributes. Policy preserves identity and provenance |
-| `ResolutionPolicy` in [`routing.py`](../../netlab_sim/model/routing.py) | Already owns default-route, fall-through, depth and ECMP behaviour; it is extended rather than duplicated |
-| `DeviceConfig` and immutable records in [`state.py`](../../netlab_sim/model/state.py) | Published configuration holds admitted frozen records, tuples and persistent maps; no functions or compiled opaque objects |
-| `AgentConfig.params` in [`contracts.py`](../../netlab_sim/model/contracts.py) | Holds immutable protocol settings; policy types are shared without importing BGP into model code |
-| `Network.add_agent` in [`network.py`](../../netlab_sim/model/network.py), `RibClient` in [`entities.py`](../../netlab_sim/model/entities.py), agent route submission in [`agents.py`](../../netlab_sim/runtime/agents.py) | Client profiles are network-wide today; the node-local split covers every consumer, not only agent registration ([per-node profiles](protocols.md#per-node-client-profiles)) |
-| NHT in [`nht.py`](../../netlab_sim/model/nht.py), FIB derivation in [`derive.py`](../../netlab_sim/model/derive.py) | Resolver policy is device-wide today; client-scoped filters need explicit identity and invalidation |
+| `Route`, `RibState`, `rib_apply` in [`routing.py`](../../netlab_sim/_model/routing.py) | Route identity is `(prefix, source, distinguisher)` within a family; local route attributes differ from BGP wire attributes. Policy preserves identity and provenance |
+| `ResolutionPolicy` in [`routing.py`](../../netlab_sim/_model/routing.py) | Already owns default-route, fall-through, depth and ECMP behaviour; it is extended rather than duplicated |
+| `DeviceConfig` and immutable records in [`state.py`](../../netlab_sim/_model/state.py) | Published configuration holds admitted frozen records, tuples and persistent maps; no functions or compiled opaque objects |
+| `AgentConfig.params` in [`contracts.py`](../../netlab_sim/_model/contracts.py) | Holds immutable protocol settings; policy types are shared without importing BGP into model code |
+| `Network.add_agent` in [`network.py`](../../netlab_sim/_model/network.py), `RibClient` in [`entities.py`](../../netlab_sim/_model/entities.py), agent route submission in [`agents.py`](../../netlab_sim/_runtime/agents.py) | Client profiles are network-wide today; the node-local split covers every consumer, not only agent registration ([per-node profiles](protocols.md#per-node-client-profiles)) |
+| NHT in [`nht.py`](../../netlab_sim/_model/nht.py), FIB derivation in [`derive.py`](../../netlab_sim/_model/derive.py) | Resolver policy is device-wide today; client-scoped filters need explicit identity and invalidation |
 
-The planned package is `netlab_sim.model.route_policy`, with public entry
+The planned package is `netlab_sim._model.route_policy`, with public entry
 points prefixed `RoutePolicy`; short syntax names such as `Term` stay scoped to
 it. Its first modules hold immutable syntax and results, validation and
 reference resolution, and pure execution. Protocol-specific access code and
@@ -291,7 +291,7 @@ new submission deletes the previously submitted row.
   model-owned submission helper: connected, local and SR-local routes in
   `derive.py`, the oracle IGP in `igp.py`, `RibClient` in `entities.py`, batch
   reconciliation in `network.py` and agent route operations in
-  `runtime/agents.py`. `rib_apply` stays the pure table primitive and never runs
+  `_runtime/agents.py`. `rib_apply` stays the pure table primitive and never runs
   policy for unrelated internal uses; an audit test fails on a new direct call
   from production code. New route sources use the same boundary.
 - Generated connected, local and SR-local routes stay trusted, unbound sources

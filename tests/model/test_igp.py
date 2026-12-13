@@ -4,14 +4,14 @@ from collections import Counter
 
 import pytest
 
-from netlab_sim.model import forwarding as fw
-from netlab_sim.model import igp
-from netlab_sim.model.addressing import IPV4, IPV6, to_int
-from netlab_sim.model.contracts import IGP, IGP_PROFILE
-from netlab_sim.model.igp import oracle_igp, shortest_path_routes
-from netlab_sim.model.network import Network
-from netlab_sim.model.routing import Nexthop, RibState, Route, rib_apply
-from netlab_sim.model.state import NetworkState
+from netlab_sim._model import forwarding as fw
+from netlab_sim._model import igp
+from netlab_sim._model.addressing import AddressFamily, to_int
+from netlab_sim._model.contracts import IGP, IGP_PROFILE
+from netlab_sim._model.igp import oracle_igp, shortest_path_routes
+from netlab_sim._model.network import Network
+from netlab_sim._model.routing import Nexthop, RibState, Route, rib_apply
+from netlab_sim._model.state import NetworkState
 from tests.model.clos import build_clos
 
 
@@ -76,7 +76,7 @@ class TestOracleIgp:
     def test_ecmp_rows_and_fib(self):
         net, R = build()
         net.converge()
-        rows = shortest_path_routes(net.state, 'R1', IPV4)
+        rows = shortest_path_routes(net.state, 'R1', AddressFamily.IPV4)
         by_prefix = {r.prefix: r for r in rows}
         r4 = by_prefix[(A('10.0.0.4'), 32)]
         assert r4.metric == 2 and r4.source == IGP and r4.distance == 110
@@ -84,14 +84,14 @@ class TestOracleIgp:
             ('Po1', A('10.1.12.1')),
             ('eth3', A('10.1.13.1')),
         ]
-        fib = R['R1'].fib(IPV4)
+        fib = R['R1'].fib(AddressFamily.IPV4)
         g = fib.group(fib.lookup(A('10.0.0.4')))
         assert [a.interface for a in g.adjacencies] == ['Po1', 'eth3']
         # Interface subnets of remote devices are reachable too, own subnets are connected not igp.
         assert fib.lookup(A('10.1.24.1')).action == fw.FORWARD
         assert (A('10.1.13.0'), 31) not in {r.prefix for r in rows}
         # IPv6 loopbacks are unreachable: no IPv6 forwarding on the links (Gate A IPv4-only fixture).
-        assert not shortest_path_routes(net.state, 'R1', IPV6)
+        assert not shortest_path_routes(net.state, 'R1', AddressFamily.IPV6)
 
     def test_reconverges_after_failure_and_is_canonical(self):
         net, R = build()
@@ -101,25 +101,25 @@ class TestOracleIgp:
         assert net.state.version == v
         net.links['R1:eth1--R2:eth1'].fail()
         net.converge()
-        fib = R['R1'].fib(IPV4)
+        fib = R['R1'].fib(AddressFamily.IPV4)
         g = fib.group(fib.lookup(A('10.0.0.4')))
         assert [a.interface for a in g.adjacencies] == ['eth3']
         assert fib.lookup(A('10.0.0.2')).group_id == fib.lookup(A('10.0.0.4')).group_id
         assert (
-            R['R1'].rib(IPV4).rows((A('10.0.0.2'), 32))[0].metric == 3
+            R['R1'].rib(AddressFamily.IPV4).rows((A('10.0.0.2'), 32))[0].metric == 3
         )  # via R3, R4: three hops
 
     def test_unnumbered_uses_interface_nexthops(self):
         net, R = build(unnumbered=True)
         net.converge()
-        fib4 = R['R1'].fib(IPV4)
+        fib4 = R['R1'].fib(AddressFamily.IPV4)
         g = fib4.group(fib4.lookup(A('10.0.0.4')))
         assert [(a.interface, a.nexthop) for a in g.adjacencies] == [
             ('Po1', None),
             ('eth3', None),
         ]
-        assert g.adjacencies[0].mac == R['R2']['Po1'].mac
-        fib6 = R['R1'].fib(IPV6)
+        assert g.adjacencies[0].mac == R['R2'].interface('Po1').mac
+        fib6 = R['R1'].fib(AddressFamily.IPV6)
         assert fib6.lookup(to_int('2001:db8::4')[0]).action == fw.FORWARD
 
 
@@ -133,7 +133,7 @@ def reference_shortest_path_routes(
     graph: dict[str, list[tuple[str, str, int, int | None, int | None]]] = {}
     for name, dev in state.devices.items():
         if dev.config.enabled:
-            graph[name] = igp._egresses(state, name, af)
+            graph[name] = [row[:5] for row in igp._egresses(state, name, af)]
     dist: dict[str, int] = {device: 0}
     first_hops: dict[str, set[tuple[str, int | None, int | None]]] = {device: set()}
     heap = [(0, device)]
@@ -153,7 +153,7 @@ def reference_shortest_path_routes(
             elif nd == dist[v]:
                 first_hops[v] |= hops
     rows: list[Route] = []
-    local = set(igp._destinations(state, device, af))
+    local = {prefix for prefix, _ in igp._destinations(state, device, af)}
     for target in sorted(dist):
         if target == device:
             continue
@@ -161,7 +161,7 @@ def reference_shortest_path_routes(
         if not hops:
             continue
         nexthops = tuple(Nexthop.via(iface, addr, paf) for iface, addr, paf in hops)
-        for prefix in igp._destinations(state, target, af):
+        for prefix, metric in igp._destinations(state, target, af):
             if prefix in local:
                 continue
             rows.append(
@@ -171,7 +171,7 @@ def reference_shortest_path_routes(
                     IGP,
                     IGP_PROFILE.distance,
                     nexthops,
-                    metric=dist[target],
+                    metric=dist[target] + metric,
                     distinguisher=(target,),
                 )
             )
@@ -185,7 +185,7 @@ def reference_oracle(state: NetworkState, now: float) -> NetworkState:
     for name, dev in state.devices.sorted_items():
         new_dev = dev
         ribs = dev.ribs.builder()
-        for af in (IPV4, IPV6):
+        for af in (AddressFamily.IPV4, AddressFamily.IPV6):
             rib = dev.ribs.get(af) or RibState.empty(af)
             rows = reference_shortest_path_routes(state, name, af)
             new_rib = rib_apply(rib, sync=(IGP, rows))
@@ -246,7 +246,7 @@ def assert_same_routes(actual, expected):
     for name, dev in actual.devices.items():
         other = expected.devices[name]
         assert dev.ribs == other.ribs
-        for af in (IPV4, IPV6):
+        for af in (AddressFamily.IPV4, AddressFamily.IPV6):
             assert shortest_path_routes(actual, name, af) == (
                 reference_shortest_path_routes(actual, name, af)
             )
@@ -260,7 +260,11 @@ class TestOracleReuse:
         egresses = mocker.spy(igp, '_egresses')
         destinations = mocker.spy(igp, '_destinations')
         assert oracle_igp(net.state, 0) is net.state
-        expected = Counter((name, af) for name in net.devices for af in (IPV4, IPV6))
+        expected = Counter(
+            (name, af)
+            for name in net.devices
+            for af in (AddressFamily.IPV4, AddressFamily.IPV6)
+        )
         assert Counter(c.args[1:] for c in egresses.call_args_list) == expected
         assert Counter(c.args[1:] for c in destinations.call_args_list) == expected
 
@@ -271,10 +275,12 @@ class TestOracleReuse:
         destinations = mocker.spy(igp, '_destinations')
         assert oracle_igp(net.state, 0) is net.state
         assert Counter(c.args[1:] for c in egresses.call_args_list) == Counter(
-            (name, IPV4) for name in net.devices
+            (name, AddressFamily.IPV4) for name in net.devices
         )
         assert Counter(c.args[1:] for c in destinations.call_args_list) == Counter(
-            (name, af) for name in net.devices for af in (IPV4, IPV6)
+            (name, af)
+            for name in net.devices
+            for af in (AddressFamily.IPV4, AddressFamily.IPV6)
         )
 
     @pytest.mark.parametrize('topology', ['diamond', 'unnumbered', 'clos', 'ring'])
@@ -298,21 +304,25 @@ class TestOracleReuse:
                 assert dev.fibs == reference.state.devices[name].fibs
             assert net.placement == reference.placement
 
-    @pytest.mark.parametrize('af, field', [(IPV4, 'ipv4'), (IPV6, 'ipv6')])
+    @pytest.mark.parametrize(
+        'af, field', [(AddressFamily.IPV4, 'ipv4'), (AddressFamily.IPV6, 'ipv6')]
+    )
     def test_last_destination_withdraws_only_igp(self, mocker, af, field):
         net, devices = build(unnumbered=True)
-        prefix = '192.0.2.0/24' if af == IPV4 else '2001:db8:ffff::/64'
+        prefix = '192.0.2.0/24' if af == AddressFamily.IPV4 else '2001:db8:ffff::/64'
         devices['R1'].add_route(prefix, [Nexthop.blackhole()])
         net.converge()
         assert devices['R1'].rib(af).rows_of(IGP)
         for dev in devices.values():
-            dev['lo0'].configure(**{field: []})
+            dev.interface('lo0').configure(**{field: []})
         before = net.state
         egresses = mocker.spy(igp, '_egresses')
         after = oracle_igp(before, 0)
         assert all(call.args[2] != af for call in egresses.call_args_list)
         assert_same_routes(after, reference_oracle(before, 0))
-        other_af = IPV6 if af == IPV4 else IPV4
+        other_af = (
+            AddressFamily.IPV6 if af == AddressFamily.IPV4 else AddressFamily.IPV4
+        )
         for name, dev in after.devices.items():
             assert not dev.ribs[af].rows_of(IGP)
             assert dev.ribs[other_af] is before.devices[name].ribs[other_af]
@@ -336,7 +346,10 @@ class TestOracleReuse:
         net.add_p2p(transit, 'to-b', b, 'to-t', unnumbered=True)
         net.add_source(oracle_igp)
         net.converge()
-        for af, addr, plen in ((IPV4, '10.0.0.2', 32), (IPV6, '2001:db8::2', 128)):
+        for af, addr, plen in (
+            (AddressFamily.IPV4, '10.0.0.2', 32),
+            (AddressFamily.IPV6, '2001:db8::2', 128),
+        ):
             rows = a.rib(af).rows((A(addr), plen))
             assert len(rows) == 1 and rows[0].metric == 2
             assert rows[0].nexthops == (Nexthop.via('to-t'),)
@@ -348,11 +361,14 @@ class TestOracleReuse:
         net.converge()
         before = net.state
         assert oracle_igp(before, 1) is before
-        stable = devices['R1'].rib(IPV4).rows((A('10.0.0.2'), 32))[0]
-        devices['R1']['eth3'].configure(metric=5)
+        stable = devices['R1'].rib(AddressFamily.IPV4).rows((A('10.0.0.2'), 32))[0]
+        devices['R1'].interface('eth3').configure(metric=5)
         net.converge()
-        assert devices['R1'].rib(IPV4) is not before.devices['R1'].ribs[IPV4]
-        assert devices['R1'].rib(IPV4).rows(stable.prefix)[0] is stable
+        assert (
+            devices['R1'].rib(AddressFamily.IPV4)
+            is not before.devices['R1'].ribs[AddressFamily.IPV4]
+        )
+        assert devices['R1'].rib(AddressFamily.IPV4).rows(stable.prefix)[0] is stable
         unchanged = net.state.devices['R4']
         assert unchanged.ribs is before.devices['R4'].ribs
         assert (
@@ -363,20 +379,20 @@ class TestOracleReuse:
         net, devices = build()
         devices['R2'].add_loopback('anycast', ipv4=['192.0.2.1/32'])
         devices['R4'].add_loopback('anycast', ipv4=['192.0.2.1/32'])
-        devices['R1']['eth3'].configure(metric=3)
+        devices['R1'].interface('eth3').configure(metric=3)
         net.add_device('isolated').add_loopback('lo', ipv4=['192.0.2.2/32'])
         # Exercise numbered IPv6 peer addresses as well as the IPv4 diamond.
-        devices['R1']['eth3'].configure(ipv6=['2001:db8:13::/127'])
-        devices['R3']['eth1'].configure(ipv6=['2001:db8:13::1/127'])
+        devices['R1'].interface('eth3').configure(ipv6=['2001:db8:13::/127'])
+        devices['R3'].interface('eth1').configure(ipv6=['2001:db8:13::1/127'])
         net.converge()
-        rows = devices['R1'].rib(IPV4).rows((A('192.0.2.1'), 32))
+        rows = devices['R1'].rib(AddressFamily.IPV4).rows((A('192.0.2.1'), 32))
         assert {r.distinguisher for r in rows} == {('R2',), ('R4',)}
         assert_same_routes(net.state, reference_oracle(net.state, 0))
         devices['R2'].configure(enabled=False)
         # The pure public function also preserves behavior before oper is rederived.
         assert_same_routes(oracle_igp(net.state, 0), reference_oracle(net.state, 0))
         net.converge()
-        assert not devices['R2'].rib(IPV4).rows_of(IGP)
+        assert not devices['R2'].rib(AddressFamily.IPV4).rows_of(IGP)
         assert_same_routes(net.state, reference_oracle(net.state, 0))
 
     def test_forks_recompute_from_their_own_tree(self):

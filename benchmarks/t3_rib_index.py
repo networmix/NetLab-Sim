@@ -25,14 +25,16 @@ def main():
     sys.path[:0] = [str(args.source.resolve()), str(project)]
 
     import netlab_sim
-    from netlab_sim.model.addressing import IPV4
-    from netlab_sim.model.contracts import STATIC
-    from netlab_sim.model.routing import Nexthop, RibState, Route, rib_apply
+    from netlab_sim._model.addressing import AddressFamily
+    from netlab_sim._model.contracts import STATIC
+    from netlab_sim._model.routing import Nexthop, RibState, Route, rib_apply
     from tests.model.test_routing import routing_fingerprints
 
     nh = (Nexthop.blackhole(),)
-    rows = tuple(Route((i, 32), IPV4, STATIC, 1, nh) for i in range(10_000))
-    empty = RibState.empty(IPV4)
+    rows = tuple(
+        Route((i, 32), AddressFamily.IPV4, STATIC, 1, nh) for i in range(10_000)
+    )
+    empty = RibState.empty(AddressFamily.IPV4)
     rib = rib_apply(empty, sync=(STATIC, rows))
     prefixes = tuple(((i * 7919) % 10_000, 32) for i in range(200))
 

@@ -1,5 +1,10 @@
 """Forwarding oracle captured on network-layer-gate-a c2d658e67e62.
 
+The FIB baseline is unchanged. The failed diamond now caps 125 Mb/s at
+100 Mb/s, failed directions have zero effective capacity, and directed
+attempts are attributed per demand in shared classes. Whole-bit group
+splits shift the Clos's per-wire rates by a few bit/s.
+
 The digest includes sorted FIB entries AND groups (including dependencies),
 all four placement arrays, edge labels and per-demand results. Test both the
 normal promotion threshold and forced sharding of even the tiny diamond.
@@ -11,8 +16,8 @@ from pathlib import Path
 
 import pytest
 
-from netlab_sim.model.flows import HASH
-from netlab_sim.model.state import PMap
+from netlab_sim._model.flows import HASH
+from netlab_sim._model.state import PMap
 from tests.model.clos import build_clos
 from tests.model.test_network import build_diamond
 
@@ -40,10 +45,12 @@ def fingerprints(topology):
             for af, fib in dev.fibs.sorted_items()
         ]
         report = net.placement
+        # Retain frame rates in this fingerprint so whole-bit load shifts
+        # and per-hop header changes both remain visible.
         placement = (
             report.edge_count,
-            report.offered.tolist(),
-            report.carried.tolist(),
+            report.wire_offered.tolist(),
+            report.wire_carried.tolist(),
             report.dropped.tolist(),
             report.capacity.tolist(),
             report.edge_links.sorted_items(),

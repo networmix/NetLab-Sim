@@ -1,18 +1,20 @@
 """Integration tests: multi-process interactions and complex scenarios."""
 
-import netlab_sim
+from netlab_sim._core import Environment, Process, Timeout
+from netlab_sim._exceptions import Interrupt
+from netlab_sim._resources import PreemptiveResource, Resource, Store
 
 
 class TestProducerConsumerThroughStore:
     def test_multi_process_producer_consumer(self):
-        env = netlab_sim.Environment()
-        store = netlab_sim.Store(env)
+        env = Environment()
+        store = Store(env)
         produced = []
         consumed = []
 
         def producer(env, name, items):
             for item in items:
-                yield env.timeout(1)
+                yield Timeout(env, 1)
                 yield store.put(f'{name}:{item}')
                 produced.append(f'{name}:{item}')
 
@@ -20,12 +22,12 @@ class TestProducerConsumerThroughStore:
             for _ in range(count):
                 item = yield store.get()
                 consumed.append((name, item))
-                yield env.timeout(2)
+                yield Timeout(env, 2)
 
-        env.process(producer(env, 'P1', [1, 2, 3]))
-        env.process(producer(env, 'P2', [4, 5, 6]))
-        env.process(consumer(env, 'C1', 3))
-        env.process(consumer(env, 'C2', 3))
+        Process(env, producer(env, 'P1', [1, 2, 3]))
+        Process(env, producer(env, 'P2', [4, 5, 6]))
+        Process(env, consumer(env, 'C1', 3))
+        Process(env, consumer(env, 'C2', 3))
         env.run()
 
         assert len(produced) == 6
@@ -38,18 +40,18 @@ class TestProducerConsumerThroughStore:
 
 class TestComplexSynchronization:
     def test_allof_anyof_sync(self):
-        env = netlab_sim.Environment()
+        env = Environment()
         log = []
 
         def task(env, name, duration):
-            yield env.timeout(duration)
+            yield Timeout(env, duration)
             log.append((name, env.now))
             return name
 
         def coordinator(env):
-            t1 = env.process(task(env, 'fast', 2))
-            t2 = env.process(task(env, 'medium', 5))
-            t3 = env.process(task(env, 'slow', 10))
+            t1 = Process(env, task(env, 'fast', 2))
+            t2 = Process(env, task(env, 'medium', 5))
+            t3 = Process(env, task(env, 'slow', 10))
 
             # Wait for any one to finish
             yield t1 | t2 | t3
@@ -59,7 +61,7 @@ class TestComplexSynchronization:
             yield t1 & t2 & t3
             log.append(('all_done', env.now))
 
-        env.process(coordinator(env))
+        Process(env, coordinator(env))
         env.run()
 
         assert ('any_done', 2) in log
@@ -68,15 +70,15 @@ class TestComplexSynchronization:
 
 class TestInterruptDuringResourceWait:
     def test_interrupt_while_waiting_for_resource(self):
-        env = netlab_sim.Environment()
-        res = netlab_sim.Resource(env, capacity=1)
+        env = Environment()
+        res = Resource(env, capacity=1)
         log = []
 
         def holder(env):
             req = res.request()
             yield req
             log.append(('holder_acquired', env.now))
-            yield env.timeout(100)
+            yield Timeout(env, 100)
             res.release(req)
 
         def waiter(env):
@@ -84,17 +86,17 @@ class TestInterruptDuringResourceWait:
             try:
                 yield req
                 log.append(('waiter_acquired', env.now))
-            except netlab_sim.Interrupt as e:
+            except Interrupt as e:
                 log.append(('waiter_interrupted', env.now, e.cause))
                 req.cancel()
 
         def interrupter(env, target):
-            yield env.timeout(5)
+            yield Timeout(env, 5)
             target.interrupt('abort')
 
-        env.process(holder(env))
-        w = env.process(waiter(env))
-        env.process(interrupter(env, w))
+        Process(env, holder(env))
+        w = Process(env, waiter(env))
+        Process(env, interrupter(env, w))
         env.run(until=20)
 
         assert ('holder_acquired', 0) in log
@@ -104,20 +106,20 @@ class TestInterruptDuringResourceWait:
 
 class TestProcessWaitingForProcess:
     def test_yield_process_gets_return_value(self):
-        env = netlab_sim.Environment()
+        env = Environment()
         results = []
 
         def child1(env):
-            yield env.timeout(3)
+            yield Timeout(env, 3)
             return 'child1_done'
 
         def child2(env):
-            yield env.timeout(5)
+            yield Timeout(env, 5)
             return 'child2_done'
 
         def parent(env):
-            p1 = env.process(child1(env))
-            p2 = env.process(child2(env))
+            p1 = Process(env, child1(env))
+            p2 = Process(env, child2(env))
 
             r1 = yield p1
             results.append((r1, env.now))
@@ -125,7 +127,7 @@ class TestProcessWaitingForProcess:
             r2 = yield p2
             results.append((r2, env.now))
 
-        env.process(parent(env))
+        Process(env, parent(env))
         env.run()
 
         assert results == [('child1_done', 3), ('child2_done', 5)]
@@ -133,20 +135,20 @@ class TestProcessWaitingForProcess:
 
 class TestPipelineProcessing:
     def test_multi_stage_pipeline(self):
-        env = netlab_sim.Environment()
-        stage1_out = netlab_sim.Store(env)
-        stage2_out = netlab_sim.Store(env)
+        env = Environment()
+        stage1_out = Store(env)
+        stage2_out = Store(env)
         final_results = []
 
         def stage1(env):
             for i in range(5):
-                yield env.timeout(1)
+                yield Timeout(env, 1)
                 yield stage1_out.put(i * 10)
 
         def stage2(env):
             for _ in range(5):
                 item = yield stage1_out.get()
-                yield env.timeout(2)
+                yield Timeout(env, 2)
                 yield stage2_out.put(item + 1)
 
         def collector(env):
@@ -154,9 +156,9 @@ class TestPipelineProcessing:
                 item = yield stage2_out.get()
                 final_results.append(item)
 
-        env.process(stage1(env))
-        env.process(stage2(env))
-        env.process(collector(env))
+        Process(env, stage1(env))
+        Process(env, stage2(env))
+        Process(env, collector(env))
         env.run()
 
         assert final_results == [1, 11, 21, 31, 41]
@@ -164,8 +166,8 @@ class TestPipelineProcessing:
 
 class TestResourcePreemptionChain:
     def test_preemption_chain(self):
-        env = netlab_sim.Environment()
-        res = netlab_sim.PreemptiveResource(env, capacity=1)
+        env = Environment()
+        res = PreemptiveResource(env, capacity=1)
         log = []
 
         def user(env, name, priority, duration):
@@ -173,19 +175,19 @@ class TestResourcePreemptionChain:
             try:
                 yield req
                 log.append((name, 'start', env.now))
-                yield env.timeout(duration)
+                yield Timeout(env, duration)
                 log.append((name, 'finish', env.now))
-            except netlab_sim.Interrupt:
+            except Interrupt:
                 log.append((name, 'preempted', env.now))
             finally:
                 res.release(req)
 
         # Low priority starts first
-        env.process(user(env, 'low', 10, 100))
+        Process(env, user(env, 'low', 10, 100))
         # Medium arrives, preempts low
-        env.process(user(env, 'med', 5, 50))
+        Process(env, user(env, 'med', 5, 50))
         # High arrives, preempts medium
-        env.process(user(env, 'high', 1, 5))
+        Process(env, user(env, 'high', 1, 5))
 
         env.run()
 

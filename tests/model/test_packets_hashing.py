@@ -3,10 +3,10 @@ import dataclasses
 
 import pytest
 
-from netlab_sim.model import hashing as h
-from netlab_sim.model import packets as pk
-from netlab_sim.model.addressing import IPV4, IPV6
-from netlab_sim.model.state import validate_immutable
+from netlab_sim._model import hashing as h
+from netlab_sim._model import packets as pk
+from netlab_sim._model.addressing import AddressFamily
+from netlab_sim._model.state import validate_immutable
 
 
 class TestPackets:
@@ -21,9 +21,9 @@ class TestPackets:
         validate_immutable(p)
         with pytest.raises(dataclasses.FrozenInstanceError):
             p.ttl = 1  # type: ignore[misc]
-        assert pk.ip_bytes(p) == 1020 and pk.frame_bytes(p) == 1034
+        assert pk.ip_size(p) == 1020 and pk.frame_size(p) == 1034
         outer = pk.IPv6Packet(1, 2, pk.PROTO_IPV4, srh=pk.SRH((5, 6), 1, 1), payload=p)
-        assert pk.ip_bytes(outer) == 40 + 8 + 32 + 1020
+        assert pk.ip_size(outer) == 40 + 8 + 32 + 1020
         assert (
             outer.dscp == 0
             and pk.IPv6Packet(1, 2, 17, traffic_class=0b101000_00).dscp == 40
@@ -38,19 +38,21 @@ class TestPackets:
         assert pk.SRH((1, 2), 0, 0).validate() == 'SRH_MALFORMED'
 
     def test_flow_key_and_template(self):
-        t = pk.PacketTemplate(IPV4, 0x0A000001, 0x0A000004)
+        t = pk.PacketTemplate(AddressFamily.IPV4, 0x0A000001, 0x0A000004)
         k0, k1 = t.flow_key(0), t.flow_key(1)
         assert k0 == pk.FlowKey(4, 0x0A000001, 0x0A000004, 17, 49152, 4789, 0)
         assert k1.sport == 49153 and len(k0.to_bytes()) == 42
         assert (
             t.flow_key(0).to_bytes()
-            == pk.PacketTemplate(IPV4, 0x0A000001, 0x0A000004).flow_key(0).to_bytes()
+            == pk.PacketTemplate(AddressFamily.IPV4, 0x0A000001, 0x0A000004)
+            .flow_key(0)
+            .to_bytes()
         )
-        t6 = pk.PacketTemplate(IPV6, 1, 2, flow_label=7, dscp=3)
+        t6 = pk.PacketTemplate(AddressFamily.IPV6, 1, 2, flow_label=7, dscp=3)
         p6 = t6.to_packet()
         assert isinstance(p6, pk.IPv6Packet) and p6.flow_label == 7 and p6.dscp == 3
         assert pk.FlowKey.from_packet(p6).flow_label == 7
-        assert pk.af_of_packet(p6) is IPV6
+        assert pk.af_of_packet(p6) is AddressFamily.IPV6
 
 
 class TestHashing:
@@ -60,7 +62,7 @@ class TestHashing:
         assert lb.hash(key) == h.flow_hash(lb.hashed_bytes(key), 1, b'ecmp')
         # Pin the value: any change here changes every HASH placement.
         assert lb.hash(key) == 0x573C3000FB06CA6F
-        assert h.flow_label_for(key, 0) == 0x56EA3
+        assert h.flow_label_for(key) == 0x56EA3
 
     def test_personalization_seed_and_fields_matter(self):
         key = pk.FlowKey(4, 1, 2, 6, 10, 20, 0)
@@ -80,10 +82,37 @@ class TestHashing:
         assert h.select_region(third, (1, 1, 1)) == 1
         assert h.select_region(2 * third, (1, 1, 1)) == 2
         assert h.select_region(3, (0, 1)) == 1
-        with pytest.raises(ValueError):
+        with pytest.raises(ValueError, match='positive total'):
             h.select_region(1, (0, 0))
-        with pytest.raises(ValueError):
+        with pytest.raises(ValueError, match='64-bit'):
             h.select_region(1 << 64, (1,))
+
+    @pytest.mark.parametrize(
+        'weights, last', [((1, 2, 0), 1), ((0, 3, 0, 1, 0), 3), ((5,), 0)]
+    )
+    def test_remainder_goes_to_the_last_positive_member(self, weights, last):
+        top = (1 << 64) - 1
+        assert h.select_region(top, weights) == last
+        assert h.select_region(top - 1, weights) == last
+        hits = {h.select_region(v, weights) for v in (0, top // 3, top // 2, top)}
+        assert all(weights[i] > 0 for i in hits)
+
+    @pytest.mark.parametrize(
+        'weights, index',
+        [((-1, 2), 0), ((3, -1), 1), ((1, 2.0), 1), ((1, '2'), 1)],
+    )
+    def test_weights_are_nonnegative_whole_numbers(self, weights, index):
+        with pytest.raises(ValueError, match=rf'weights\[{index}\]: expected a nonneg'):
+            h.select_region(0, weights)
+
+    def test_balancer_carries_only_the_settings_it_uses(self):
+        assert set(h.LoadBalancer.__dataclass_fields__) == {
+            'kind',
+            'ipv4_fields',
+            'ipv6_fields',
+            'seed',
+        }
+        assert not hasattr(h, 'HashMode')
 
     def test_distribution_is_roughly_uniform(self):
         lb = h.LoadBalancer(seed=42)

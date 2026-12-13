@@ -2,13 +2,34 @@ import ipaddress
 
 import pytest
 
-from netlab_sim.model import addressing as a
+from netlab_sim._model import addressing as a
 
 
 class TestMacAddress:
     def test_parse_formats(self):
         for text in ('34:56:78:9a:bc:de', '34-56-78-9A-BC-DE', '3456.789a.bcde'):
             assert str(a.MacAddress.parse(text)) == '34:56:78:9a:bc:de'
+
+    @pytest.mark.parametrize(
+        'text',
+        [
+            '34:56:78:9a:bc',
+            '34:56-78:9a:bc:de',
+            '3456:789a:bcde',
+            '34.56.78.9a.bc.de',
+            '345678.9abcde',
+            '3456789abcde',
+            ':34:56:78:9a:bc:de',
+            '34:56:78:9a:bc:de:',
+            '34::56:78:9a:bc:de',
+            '3456.789a.bcde.',
+            '34:56:78:9a:bc:+e',
+            ' 34:56:78:9a:bc:de',
+        ],
+    )
+    def test_parse_needs_one_complete_syntax(self, text):
+        with pytest.raises(ValueError, match='invalid MAC address'):
+            a.MacAddress.parse(text)
 
     def test_rejects_bad_values(self):
         with pytest.raises(ValueError):
@@ -42,26 +63,51 @@ class TestMacAddress:
 
 
 class TestConversions:
+    @pytest.mark.parametrize('af', [9, 0, 5, True, '4', 4.0, None])
+    def test_family_is_four_or_six(self, af):
+        with pytest.raises(ValueError, match='address family must be 4 or 6'):
+            a.address_family(af)
+        with pytest.raises(ValueError, match='address family must be 4 or 6'):
+            a.to_address(1, af)
+        with pytest.raises(ValueError, match='address family must be 4 or 6'):
+            a.to_network(0, 0, af)
+
+    def test_family_accepts_the_two_numbers(self):
+        assert (
+            a.address_family(4) is a.AddressFamily.IPV4
+            and a.address_family(6) is a.AddressFamily.IPV6
+        )
+        assert a.to_address(1, 6) == ipaddress.IPv6Address('::1')
+        assert a.to_network(0, 8, 4) == ipaddress.IPv4Network('0.0.0.0/8')
+
     def test_to_int_and_back(self):
         v, af = a.to_int('10.1.2.3')
-        assert (v, af) == (0x0A010203, a.IPV4)
+        assert (v, af) == (0x0A010203, a.AddressFamily.IPV4)
         assert a.to_address(v, af) == ipaddress.IPv4Address('10.1.2.3')
         v6, af6 = a.to_int(ipaddress.IPv6Address('2001:db8::4'))
-        assert af6 is a.IPV6 and a.to_address(v6, af6) == ipaddress.IPv6Address(
-            '2001:db8::4'
-        )
+        assert af6 is a.AddressFamily.IPV6 and a.to_address(
+            v6, af6
+        ) == ipaddress.IPv6Address('2001:db8::4')
 
     def test_prefix_and_interface(self):
-        assert a.prefix_to_int('10.1.13.0/31') == (0x0A010D00, 31, a.IPV4)
-        assert a.prefix_to_int('10.1.13.1/31', strict=False) == (0x0A010D00, 31, a.IPV4)
+        assert a.prefix_to_int('10.1.13.0/31') == (0x0A010D00, 31, a.AddressFamily.IPV4)
+        assert a.prefix_to_int('10.1.13.1/31', strict=False) == (
+            0x0A010D00,
+            31,
+            a.AddressFamily.IPV4,
+        )
         with pytest.raises(ValueError):
             a.prefix_to_int('10.1.13.1/31')
         with pytest.raises(ValueError):
             a.prefix_to_int('10.1.13.1')
-        assert a.interface_to_int('10.1.13.1/31') == (0x0A010D01, 31, a.IPV4)
-        assert a.to_network(0x0A010D00, 31, a.IPV4) == ipaddress.IPv4Network(
-            '10.1.13.0/31'
+        assert a.interface_to_int('10.1.13.1/31') == (
+            0x0A010D01,
+            31,
+            a.AddressFamily.IPV4,
         )
+        assert a.to_network(
+            0x0A010D00, 31, a.AddressFamily.IPV4
+        ) == ipaddress.IPv4Network('10.1.13.0/31')
 
     def test_mask_for(self):
         assert a.mask_for(0, 32) == 0
@@ -72,5 +118,5 @@ class TestConversions:
             a.mask_for(33, 32)
 
     def test_family_bits(self):
-        assert a.IPV4.bits == 32 and a.IPV6.bits == 128
-        assert int(a.IPV6) == 6
+        assert a.AddressFamily.IPV4.bits == 32 and a.AddressFamily.IPV6.bits == 128
+        assert int(a.AddressFamily.IPV6) == 6

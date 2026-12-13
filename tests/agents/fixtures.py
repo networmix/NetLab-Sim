@@ -1,12 +1,12 @@
 """Independent protocol/oracle twins and forwarding-normalized comparisons."""
 
-from netlab_sim import Environment
-from netlab_sim.agents import ReferenceAgent, ReferenceConfig
-from netlab_sim.model import contracts as c
-from netlab_sim.model.addressing import MacAddress
-from netlab_sim.model.igp import oracle_igp
-from netlab_sim.model.network import Network
-from netlab_sim.runtime import Simulation
+from netlab_sim._agents import ReferenceAgent, ReferenceConfig
+from netlab_sim._core import Environment
+from netlab_sim._model import contracts as c
+from netlab_sim._model.addressing import MacAddress
+from netlab_sim._model.igp import oracle_igp
+from netlab_sim._model.network import Network
+from netlab_sim._runtime import Simulation
 
 
 def topology(
@@ -17,14 +17,16 @@ def topology(
     families=(4, 6),
     agent=True,
     config=None,
-    fib_delay=0,
+    fib_update_time=0,
     demands=True,
     sr=False,
 ):
     if edges is None:
         edges = ((0, 1), (0, 2), (1, 3), (2, 3))
     net = Network(seed=71)
-    devices = [net.add_device(f'r{i}', fib_delay=fib_delay) for i in range(size)]
+    devices = [
+        net.add_device(f'r{i}', fib_update_time=fib_update_time) for i in range(size)
+    ]
     for i, dev in enumerate(devices):
         dev.configure(router_id=i + 1)
         dev.add_loopback(
@@ -33,7 +35,7 @@ def topology(
             ipv6=[f'2001:db8::{i + 1}/128'] if 6 in families else (),
         )
         if sr:
-            from netlab_sim.model import srv6
+            from netlab_sim._model import srv6
 
             dev.add_locator('sr', prefix=f'2001:db8:{i + 1}::/64')
             dev.add_local_sid(srv6.END_DT46, structure=srv6.UNCOMPRESSED)
@@ -53,7 +55,7 @@ def topology(
             unnumbered=not numbered,
         )
         for dev, name in ((devices[a], f'e{b}'), (devices[b], f'e{a}')):
-            dev[name].configure(
+            dev.interface(name).configure(
                 forwarding_v4=4 in families, forwarding_v6=6 in families
             )
     if demands:

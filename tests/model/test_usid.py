@@ -10,23 +10,23 @@ from ipaddress import IPv6Address
 
 import pytest
 
-from netlab_sim.model import forwarding as fw
-from netlab_sim.model import srv6 as sr
-from netlab_sim.model.contracts import SRV6_LOCAL, STATIC
-from netlab_sim.model.hashing import flow_label_for
-from netlab_sim.model.igp import oracle_igp
-from netlab_sim.model.network import Network
-from netlab_sim.model.packets import (
+from netlab_sim._model import forwarding as fw
+from netlab_sim._model import srv6 as sr
+from netlab_sim._model.contracts import SRV6_LOCAL, STATIC
+from netlab_sim._model.hashing import flow_label_for
+from netlab_sim._model.igp import oracle_igp
+from netlab_sim._model.network import Network
+from netlab_sim._model.packets import (
     ORIGINATED,
     TRANSIT,
     FlowKey,
     PacketTemplate,
     encapsulate,
-    frame_bytes,
+    frame_size,
 )
-from netlab_sim.model.routing import Nexthop
-from netlab_sim.model.srv6_compress import compress, csid_arg
-from netlab_sim.model.state import validate_immutable
+from netlab_sim._model.routing import Nexthop
+from netlab_sim._model.srv6_compress import compress, csid_arg
+from netlab_sim._model.state import validate_immutable
 from tests.model.test_forwarding_srv6 import interpreted_trace
 
 
@@ -44,9 +44,9 @@ def diamond(*, mtu=1500, delay=0, numbered=False):
     links = {}
     for a, b in ((1, 2), (1, 3), (2, 4), (3, 4), (4, 9)):
         links[a, b] = net.add_p2p(
-            net[f'R{a}'],
+            net.device(f'R{a}'),
             f'toR{b}',
-            net[f'R{b}'],
+            net.device(f'R{b}'),
             f'toR{a}',
             unnumbered=True,
             ipv6=(f'2001:db8:{a}{b}::1/64', f'2001:db8:{a}{b}::2/64')
@@ -61,7 +61,7 @@ def diamond(*, mtu=1500, delay=0, numbered=False):
 
 
 def ua(net, node, peer, value, *, structure=sr.F3216_LIB, flavors=0, locator='loc'):
-    return net[f'R{node}'].add_local_sid(
+    return net.device(f'R{node}').add_local_sid(
         sr.END_X,
         sid=value,
         structure=structure,
@@ -72,7 +72,7 @@ def ua(net, node, peer, value, *, structure=sr.F3216_LIB, flavors=0, locator='lo
 
 
 def un(net, node, *, flavors=0):
-    return net[f'R{node}'].add_local_sid(
+    return net.device(f'R{node}').add_local_sid(
         sr.END,
         structure=sr.F3216_GIB,
         flavors=sr.NEXT_CSID | flavors,
@@ -80,7 +80,7 @@ def un(net, node, *, flavors=0):
 
 
 def terminal(net, *, node=4, value='5f00:0:e104::', locator='loc'):
-    return net[f'R{node}'].add_local_sid(
+    return net.device(f'R{node}').add_local_sid(
         sr.END_DT46,
         sid=value,
         structure=sr.F3216_TERMINAL,
@@ -98,7 +98,9 @@ def strict_sids(net):
 
 
 def loose_sids(net, *, delay=0, psp=sr.PSP):
-    net.add_p2p(net['R2'], 'toR3', net['R3'], 'toR2', unnumbered=True, delay=delay)
+    net.add_p2p(
+        net.device('R2'), 'toR3', net.device('R3'), 'toR2', unnumbered=True, delay=delay
+    )
     return (
         un(net, 1),
         ua(net, 1, 2, '5f00:0:e001::'),
@@ -118,7 +120,7 @@ def install_path(net, sids, *, compressed=True, destination=4):
     )
     encap = sr.Srv6Encap(entries=entries)
     for prefix in (f'10.0.0.{destination}/32', f'2001:db8::{destination}/128'):
-        net['R1'].add_route(prefix, [Nexthop(srv6=encap)])
+        net.device('R1').add_route(prefix, [Nexthop(srv6=encap)])
     net.converge()
     return encap
 
@@ -139,7 +141,7 @@ def outer(inner, encap):
         behavior=encap.behavior,
         source=ip('2001:db8::1'),
         hop_limit=64,
-        flow_label=flow_label_for(FlowKey.from_packet(inner), 0),
+        flow_label=flow_label_for(FlowKey.from_packet(inner)),
         transit=False,
     )
 
@@ -166,10 +168,10 @@ def test_strict_path_from_srdb_through_compiled_and_interpreted_actions(af):
             None,
         )
         assert hop.packet.payload == packet
-        assert frame_bytes(hop.packet) == (1074 if af == 4 else 1094)
+        assert frame_size(hop.packet) == (1074 if af == 4 else 1094)
     assert trace.hops[-1].packet == packet
     for name, sid in zip(('R1', 'R2', 'R4'), sids, strict=True):
-        dev = net[name]
+        dev = net.device(name)
         current = dev.node.srv6_sids.sids[sid.sid]
         assert current.adjacency_up
         entry = dev.fib(6).lookup(sid.sid)
@@ -179,7 +181,7 @@ def test_strict_path_from_srdb_through_compiled_and_interpreted_actions(af):
             row.nexthops[0].behavior == current
             for row in dev.rib(6).rows_of(SRV6_LOCAL)
         )
-    fib = net['R1'].fib(af)
+    fib = net.device('R1').fib(af)
     entry = fib.lookup(packet.dst)
     (leg,) = fib.group(entry).adjacencies
     assert (leg.interface, leg.encap) == ('toR2', encap)
@@ -203,7 +205,7 @@ def test_equivalent_encodings_have_explicit_sizes_and_hop_limits(compressed, af)
     assert (trace.outcome, trace.path) == (fw.DELIVER, ('R1', 'R2', 'R4', 'R9'))
     # Raw three-SID H.Encaps.Red carries two 16-byte entries plus 8-byte base.
     size = (1074 if compressed else 1114) + (20 if af == 6 else 0)
-    assert [frame_bytes(h.packet) for h in trace.hops[:2]] == [size, size]
+    assert [frame_size(h.packet) for h in trace.hops[:2]] == [size, size]
     assert [h.packet.hop_limit for h in trace.hops[:2]] == [63, 62]
     if compressed:
         assert all(h.packet.srh is None for h in trace.hops[:2])
@@ -214,7 +216,7 @@ def test_equivalent_encodings_have_explicit_sizes_and_hop_limits(compressed, af)
             h.packet.srh.entries == (sids[2].sid, sids[1].sid) for h in trace.hops[:2]
         )
     assert trace.hops[2].packet == trace.hops[3].packet == packet
-    assert frame_bytes(trace.hops[2].packet) == (1034 if af == 4 else 1054)
+    assert frame_size(trace.hops[2].packet) == (1034 if af == 4 else 1054)
 
 
 @pytest.mark.parametrize('af', [4, 6])
@@ -257,7 +259,7 @@ def test_seven_csids_consume_two_containers_and_pop_at_sixth(af):
         ip('5f00:0:e104::'),
     ]
     delta = 20 if af == 6 else 0
-    assert [frame_bytes(h.packet) for h in trace.hops[:3]] == [
+    assert [frame_size(h.packet) for h in trace.hops[:3]] == [
         1098 + delta,
         1098 + delta,
         1074 + delta,
@@ -283,7 +285,7 @@ def test_composite_routes_to_node_but_same_bare_function_executes_at_ingress(
         (composite, ('R1', 'R2', 'R4'), '5f00:0:2:e002:4::', [64, 63]),
     ):
         encap = install_path(net, (first, last))
-        fib = net['R1'].fib(af)
+        fib = net.device('R1').fib(af)
         entry = fib.lookup(packet.dst)
         (leg,) = fib.group(entry).adjacencies
         assert leg.encap == encap
@@ -292,7 +294,7 @@ def test_composite_routes_to_node_but_same_bare_function_executes_at_ingress(
             assert (6, encap.entries[0]) in entry.depends_on.lookups
             if not numbered:
                 assert leg.nexthop is None
-                assert leg.mac == net['R2']['toR1'].mac
+                assert leg.mac == net.device('R2').interface('toR1').mac
                 assert net.view('R1').neighbor_mac('toR2', encap.entries[0]) is None
         trace = net.trace('R1', packet)
         assert trace == interpreted_trace(net, packet, encap)
@@ -300,11 +302,11 @@ def test_composite_routes_to_node_but_same_bare_function_executes_at_ingress(
         assert trace.hops[0].packet.dst == ip(first_da)
         assert [h.packet.hop_limit for h in trace.hops[:2]] == limits
         assert trace.hops[-1].packet == packet
-    route = net['R1'].fib(6).lookup(composite.sid)
+    route = net.device('R1').fib(6).lookup(composite.sid)
     assert route.prefix == (ip('5f00:0:2::'), 48) and route.action == fw.FORWARD
-    assert net['R2'].fib(6).lookup(composite.sid).sid.sid == composite.sid
-    assert net['R1'].fib(6).lookup(local.sid).sid.interface == 'toR3'
-    assert net['R2'].fib(6).lookup(remote.sid).sid.interface == 'toR4'
+    assert net.device('R2').fib(6).lookup(composite.sid).sid.sid == composite.sid
+    assert net.device('R1').fib(6).lookup(local.sid).sid.interface == 'toR3'
+    assert net.device('R2').fib(6).lookup(remote.sid).sid.interface == 'toR4'
 
 
 def test_end_relookup_and_end_x_cross_connect_are_distinct_continuations():
@@ -325,7 +327,7 @@ def test_end_relookup_and_end_x_cross_connect_are_distinct_continuations():
     assert trace == interpreted_trace(net, packet, encap)
     assert (trace.outcome, trace.path) == (fw.DELIVER, ('R1', 'R2', 'R4'))
     assert [h.packet.hop_limit for h in trace.hops[:2]] == [62, 61]
-    entry = net['R1'].fib(4).lookup(packet.dst)
+    entry = net.device('R1').fib(4).lookup(packet.dst)
     assert set(entry.depends_on.lookups) == {
         (6, encap.entries[0]),
         (6, ip('5f00:0:e001:e002:e104::')),
@@ -354,14 +356,14 @@ def test_mixed_widths_use_the_active_srdb_structure(wide_first):
     assert [h.packet.dst for h in trace.hops[:2]] == [ip(shifted), ip('5f00:0:e104::')]
     assert [h.packet.hop_limit for h in trace.hops[:2]] == [63, 62]
     assert all(
-        h.packet.srh is None and frame_bytes(h.packet) == 1074 for h in trace.hops[:2]
+        h.packet.srh is None and frame_size(h.packet) == 1074 for h in trace.hops[:2]
     )
 
 
 def test_block_boundary_starts_new_container_and_keeps_local_scope():
     net, _ = diamond()
     for node in (2, 4):
-        net[f'R{node}'].add_locator(
+        net.device(f'R{node}').add_locator(
             'other', block='5f00:1::/32', structure=sr.F3216_GIB, node_id=node
         )
     sids = (
@@ -387,7 +389,7 @@ def test_block_boundary_starts_new_container_and_keeps_local_scope():
         62,
         0,
     )
-    assert frame_bytes(first) == frame_bytes(second) == 1098
+    assert frame_size(first) == frame_size(second) == 1098
 
 
 @pytest.mark.parametrize('compressed', [True, False])
@@ -397,7 +399,7 @@ def test_composite_terminal_retains_node_function_and_ends_srh(compressed, flavo
     sids = (
         ua(net, 1, 2, '5f00:0:e001::'),
         ua(net, 2, 4, '5f00:0:2:e002::', structure=sr.F3216_COMPOSITE),
-        net['R4'].add_local_sid(
+        net.device('R4').add_local_sid(
             sr.END_DT46,
             sid='5f00:0:4:e104::',
             structure=sr.F3216_COMPOSITE,
@@ -428,10 +430,10 @@ def test_composite_terminal_retains_node_function_and_ends_srh(compressed, flavo
         assert all(h.packet.srh is None for h in trace.hops[:2])
     else:
         assert [h.packet.srh.segments_left for h in trace.hops[:2]] == [1, 0]
-    assert [frame_bytes(h.packet) for h in trace.hops[:2]] == [
+    assert [frame_size(h.packet) for h in trace.hops[:2]] == [
         1074 if single else 1098 if compressed else 1114
     ] * 2
-    assert net['R4'].fib(6).lookup(sids[2].sid).prefix == (sids[2].sid, 64)
+    assert net.device('R4').fib(6).lookup(sids[2].sid).prefix == (sids[2].sid, 64)
     assert trace.hops[-1].packet == packet
 
 
@@ -459,18 +461,18 @@ def test_custom_local_range_cover_has_no_holes_and_does_not_shadow_summary():
 )
 def test_unknown_local_lib_and_wlib_drop_instead_of_following_summary(value):
     net, _ = diamond()
-    net['R1'].add_route('5f00::/32', ['toR2'])
-    net['R2'].add_route('5f00::/32', [Nexthop.receive()])
+    net.device('R1').add_route('5f00::/32', ['toR2'])
+    net.device('R2').add_route('5f00::/32', [Nexthop.receive()])
     net.converge()
     packet = PacketTemplate(6, ip('2001:db8::1'), ip(value)).to_packet()
     trace = net.trace('R1', packet)
     assert (trace.path, trace.reason) == (('R1',), sr.SID_UNKNOWN)
-    assert net['R1'].fib(6).lookup(ip(value)).prefix[1] > 32
+    assert net.device('R1').fib(6).lookup(ip(value)).prefix[1] > 32
     # GIB and outside-block addresses must not be caught by the LIB cover.
     other = replace(packet, dst=ip('5f00:0:100::'))
     assert net.trace('R1', other).outcome == fw.DELIVER
-    assert net['R1'].fib(6).lookup(other.dst).prefix[1] == 32
-    assert net['R1'].fib(6).lookup(ip('5f00:1:e000::')) is None
+    assert net.device('R1').fib(6).lookup(other.dst).prefix[1] == 32
+    assert net.device('R1').fib(6).lookup(ip('5f00:1:e000::')) is None
 
 
 def test_multiblock_exhaustion_collision_and_rollback_preserve_live_path():
@@ -478,7 +480,7 @@ def test_multiblock_exhaustion_collision_and_rollback_preserve_live_path():
     encap = install_path(net, strict_sids(net))
     before_trace = net.trace('R1', inner_template().to_packet())
     ranges = sr.SidRanges(gib=(1, 1), lib=(0xE000, 0xE003), wlib=(0xFFFE, 0xFFFF))
-    dev = net['R1']
+    dev = net.device('R1')
     for name, block in (('tiny', '5f01::/32'), ('tiny2', '5f02::/32')):
         dev.add_locator(name, block=block, structure=sr.F3216_GIB, ranges=ranges)
         sid = dev.add_local_sid(
@@ -505,12 +507,12 @@ def test_multiblock_exhaustion_collision_and_rollback_preserve_live_path():
             )
         assert net.state is old
         with pytest.raises(ValueError, match='exhausted'):
-            net['R3'].add_locator(
+            net.device('R3').add_locator(
                 name, block=block, structure=sr.F3216_GIB, ranges=ranges
             )
         assert net.state is old
         with pytest.raises(ValueError, match='unique'):
-            net['R3'].add_locator(
+            net.device('R3').add_locator(
                 name, block=block, structure=sr.F3216_GIB, ranges=ranges, node_id=1
             )
         assert net.state is old
@@ -553,9 +555,9 @@ def test_transit_inner_decrement_and_outer_sid_budget_are_separate(compressed, a
     originated = fw.forward_ip(net.view('R1'), packet, None, ORIGINATED, encap=encap)
     assert originated.packet.payload == packet
     # Two uA actions need two outer decrements even with no SRH.
-    net['R1'].configure(srv6_hop_limit=2)
+    net.device('R1').configure(srv6_hop_limit=2)
     assert net.trace('R1', packet).reason == fw.TTL_EXPIRED
-    net['R1'].configure(srv6_hop_limit=3)
+    net.device('R1').configure(srv6_hop_limit=3)
     assert net.trace('R1', packet).outcome == fw.DELIVER
 
 
@@ -572,9 +574,9 @@ def install_policy_path(net, sids, *, symbolic=False, destination=4):
         ip('2001:db8::4'),
         candidate_paths=(sr.CandidatePath(segment_lists=(sr.SegmentList(segments),)),),
     )
-    net['R1'].policy_client().add(policy)
+    net.device('R1').policy_client().add(policy)
     for prefix in (f'10.0.0.{destination}/32', f'2001:db8::{destination}/128'):
-        net['R1'].add_route(prefix, [Nexthop(policy=sr.PolicyRef(*policy.key))])
+        net.device('R1').add_route(prefix, [Nexthop(policy=sr.PolicyRef(*policy.key))])
     net.converge()
     return policy
 
@@ -584,7 +586,7 @@ def test_policy_counterpart_compresses_and_delivers_the_configured_path(path):
     net, _ = diamond()
     sids = loose_sids(net) if path == 'loose' else strict_sids(net)
     policy = install_policy_path(net, sids, symbolic=path == 'strict-symbolic')
-    state = net['R1'].node.srv6_policies.states[policy.key]
+    state = net.device('R1').node.srv6_policies.states[policy.key]
     expected = (
         (ip('5f00:0:1:e001:2:e002:3:e003'), ip('5f00:0:e104::'))
         if path == 'loose'
@@ -617,7 +619,7 @@ def form_path(net, form):
         expected, path = (ip('5f00:0:e001:fff7:1234:e104::'),), ('R1', 'R2', 'R4')
     else:
         for node in (2, 4):
-            net[f'R{node}'].add_locator(
+            net.device(f'R{node}').add_locator(
                 'other', block='5f00:1::/32', structure=sr.F3216_GIB, node_id=node
             )
         sids = (
@@ -635,7 +637,7 @@ def test_policy_counterpart_preserves_forms_widths_and_blocks(form):
     net, _ = diamond(numbered=True)
     sids, expected, path = form_path(net, form)
     policy = install_policy_path(net, sids)
-    state = net['R1'].node.srv6_policies.states[policy.key]
+    state = net.device('R1').node.srv6_policies.states[policy.key]
     assert state.status == sr.POLICY_UP and state.valid_lists == ((0, 0, expected),)
     trace = net.trace('R1', inner_template().to_packet())
     assert (trace.outcome, trace.path) == (fw.DELIVER, path)

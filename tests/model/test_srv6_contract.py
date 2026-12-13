@@ -1,15 +1,15 @@
-"""The Gate B contract records: constructible, frozen, and the behaviour set."""
+"""The SRv6 contract records: constructible, frozen, and the supported behaviours."""
 
 import dataclasses
 
 import pytest
 
-from netlab_sim.model import srv6
-from netlab_sim.model.state import validate_immutable
+from netlab_sim._model import srv6
+from netlab_sim._model.state import validate_immutable
 
 
 def test_structures_and_formats():
-    assert srv6.UNCOMPRESSED.total_bits == 128
+    assert srv6.UNCOMPRESSED.total_length == 128
     assert srv6.F3216_GIB.lnfl == 16 and srv6.F3216_GIB.installed_length == 48
     assert srv6.F3216_COMPOSITE.installed_length == 64
     assert srv6.F3216_TERMINAL.al == 0
@@ -19,15 +19,18 @@ def test_structures_and_formats():
         srv6.SidStructure(-1, 0, 0, 0)
 
 
-def test_gate_b_behaviour_set():
-    assert srv6.check_gate_b(srv6.END, srv6.PSP | srv6.NEXT_CSID) is None
-    assert srv6.check_gate_b(srv6.END_X, srv6.USD) is None
-    assert srv6.check_gate_b(srv6.END_DT46, srv6.NEXT_CSID) is None
-    assert srv6.check_gate_b(srv6.END_B6_ENCAPS, 0) == srv6.UNSUPPORTED_BEHAVIOR
-    assert srv6.check_gate_b(srv6.END_DT4, 0) == srv6.UNSUPPORTED_BEHAVIOR
-    assert srv6.check_gate_b(srv6.END, srv6.USP) == srv6.UNSUPPORTED_FLAVOR
-    assert srv6.check_gate_b(srv6.END_DT46, srv6.PSP) == srv6.UNSUPPORTED_FLAVOR
+def test_supported_behaviours_and_flavors():
+    assert srv6.check_behavior(srv6.END, srv6.PSP | srv6.NEXT_CSID) is None
+    assert srv6.check_behavior(srv6.END_X, srv6.USD) is None
+    assert srv6.check_behavior(srv6.END_DT46, srv6.NEXT_CSID) is None
+    assert srv6.check_behavior(srv6.END_B6_ENCAPS, 0) == srv6.UNSUPPORTED_BEHAVIOR
+    assert srv6.check_behavior(srv6.END_DT4, 0) == srv6.UNSUPPORTED_BEHAVIOR
+    assert srv6.check_behavior(srv6.END, srv6.USP) == srv6.UNSUPPORTED_FLAVOR
+    assert srv6.check_behavior(srv6.END_DT46, srv6.PSP) == srv6.UNSUPPORTED_FLAVOR
     assert srv6.behavior_name(srv6.END_X) == 'End.X'
+    assert srv6.SUPPORTED_BEHAVIORS == {srv6.END, srv6.END_X, srv6.END_DT46}
+    assert srv6.SUPPORTED_FLAVORS == srv6.PSP | srv6.USD | srv6.NEXT_CSID
+    assert not [name for name in dir(srv6) if 'gate' in name.lower()]
 
 
 def test_records_are_immutable_tree_leaves():
@@ -41,7 +44,7 @@ def test_records_are_immutable_tree_leaves():
     )
     policy = srv6.SrPolicy(
         srv6.SrPolicy.__dataclass_fields__['owner'].type
-        and __import__('netlab_sim.model.contracts', fromlist=['STATIC']).STATIC,
+        and __import__('netlab_sim._model.contracts', fromlist=['STATIC']).STATIC,
         10,
         0x20010DB8 << 96 | 4,
         candidate_paths=(

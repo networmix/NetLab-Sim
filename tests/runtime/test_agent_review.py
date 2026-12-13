@@ -6,16 +6,17 @@ from dataclasses import dataclass, replace
 
 import pytest
 
-from netlab_sim import Environment
-from netlab_sim.model import contracts as c
-from netlab_sim.model import nht, srv6
-from netlab_sim.model.network import published_failure
-from netlab_sim.model.routing import Nexthop, Route
-from netlab_sim.model.state import NetworkState, PMap, StateDelta
-from netlab_sim.runtime import agents
-from netlab_sim.runtime.events import Stats
-from netlab_sim.runtime.pipeline import ConvergenceError
-from netlab_sim.runtime.simulation import Simulation
+from netlab_sim._core import Environment
+from netlab_sim._model import contracts as c
+from netlab_sim._model import nht, srv6
+from netlab_sim._model.network import published_failure
+from netlab_sim._model.routing import Nexthop, Route
+from netlab_sim._model.state import NetworkState, PMap, StateDelta
+from netlab_sim._runtime import agents
+from netlab_sim._runtime import agents as agents_module
+from netlab_sim._runtime.events import Stats
+from netlab_sim._runtime.pipeline import ConvergenceError
+from netlab_sim._runtime.simulation import Simulation
 from tests.model.test_network import A, build_diamond
 from tests.model.test_policies import diamond, policy
 from tests.runtime.inbox import deliver_now, stamped
@@ -62,7 +63,7 @@ def test_commit_time_sr_validation_rejects_only_its_journal(malformed):
     sim.settle()  # successful FIB work can generate a fresh CAUSE_ROUTES for a
     a_calls = [call[0] for call in calls].count('a')
     bad = False
-    sim.retry()
+    sim.pipeline.retry()
     sim.settle()
     assert [call[0] for call in calls].count('a') == a_calls
     retries = [call for call in calls if call[0] == 'b']
@@ -119,7 +120,7 @@ def test_finalization_failure_consumes_every_receipt_and_finishes_peers(
     assert all(len(entries) == 1 for _, entries in acknowledged)
     assert sim.agents.budget()['armed_timers'] == 2
     assert all(n.runs == 1 for n in sim.state.devices['r'].agents.values())
-    sim.retry()
+    sim.pipeline.retry()
     sim.settle()
     assert calls == ['a', 'b'] and sent == ['a', 'b']
     assert len(acknowledged) == 2
@@ -154,7 +155,7 @@ def test_only_published_captured_prefixes_are_acknowledged(monkeypatch):
     assert acknowledgements == [('a', (first['a'],))]
     deliver_now(sim, 'r', 'b', later)
     bad = False
-    sim.retry()
+    sim.pipeline.retry()
     sim.settle()
     assert acknowledgements == [
         ('a', (first['a'],)),
@@ -477,7 +478,7 @@ def test_all_finalization_errors_are_reported_without_replaying_receipts(
     assert sorted(leaves) == sorted(
         ['stat-a', 'send-a', 'stat-b', 'send-b'] + (['observer'] if observer else [])
     )
-    sim.retry()
+    sim.pipeline.retry()
     sim.settle()
     assert calls == sent == ['a', 'b']
 
@@ -493,15 +494,15 @@ def test_timer_finalization_failure_does_not_skip_other_outboxes(monkeypatch):
         )
 
     sim = fixture(*(Plugin(c.ClientId(name), callback=callback) for name in ('a', 'b')))
-    timeout = sim.env.timeout
+    timeout = agents_module.Timeout
 
-    def fail_once(delay, *args, **kwargs):
+    def fail_once(env, delay, *args, **kwargs):
         attempts.append(delay)
         if len(attempts) == 1:
             raise RuntimeError('timer creation')
-        return timeout(delay, *args, **kwargs)
+        return timeout(env, delay, *args, **kwargs)
 
-    monkeypatch.setattr(sim.env, 'timeout', fail_once)
+    monkeypatch.setattr(agents_module, 'Timeout', fail_once)
     monkeypatch.setattr(
         sim.transport, 'send_message', lambda *args: sent.append(args[-1].payload)
     )
@@ -510,7 +511,7 @@ def test_timer_finalization_failure_does_not_skip_other_outboxes(monkeypatch):
     assert published_failure(caught.value)
     assert attempts == [1, 2, 1, 2]
     assert sim.agents.budget()['armed_timers'] == 3
-    sim.retry()
+    sim.pipeline.retry()
     sim.settle()
     assert calls == sent == ['a', 'b']
 
@@ -548,7 +549,7 @@ def test_context_uses_only_the_owners_connection_index(monkeypatch, unrelated):
 
     def counters(cid):
         seen.append(cid)
-        return ({'messages': 2, 'bytes': 5}, {'messages': 3, 'bytes': 9})
+        return ({'messages': 2, 'size': 5}, {'messages': 3, 'size': 9})
 
     monkeypatch.setattr(sim.transport, 'connections_of', owners, raising=False)
     monkeypatch.setattr(sim.transport, 'connection_counters', counters, raising=False)
@@ -562,7 +563,7 @@ def test_context_uses_only_the_owners_connection_index(monkeypatch, unrelated):
     assert (
         view.remote.scope == 'local'
         and view.queued_messages == 2
-        and view.queued_bytes == 5
+        and view.queued_size == 5
     )
 
 
@@ -604,7 +605,7 @@ def _mutable_values():
 def test_validators_are_fail_closed(name):
     """RC3 finding 1: C-level containers, mutable PMap keys and scalar
     subclasses with instance attributes are rejected by both validators."""
-    from netlab_sim.model.state import validate_admitted, validate_immutable
+    from netlab_sim._model.state import validate_admitted, validate_immutable
 
     value = _mutable_values()[name]
     with pytest.raises(TypeError):
@@ -665,7 +666,7 @@ def test_causes_arriving_while_parked_get_a_run_after_retry():
     sim.network.device('r').configure(enabled=False)
     sim.settle()
     bad['value'] = False
-    sim.retry()
+    sim.pipeline.retry()
     sim.settle()
     assert calls == [('init',), ('timer',), ('timer',), ('subscription',)]
     assert sim.state.devices['r'].agents['test'].state == ('enabled', False)
@@ -676,8 +677,8 @@ def test_causes_arriving_while_parked_get_a_run_after_retry():
 def test_nht_cost_change_while_parked_is_delivered_after_retry():
     from dataclasses import replace
 
-    from netlab_sim import Environment
-    from netlab_sim.runtime import Simulation
+    from netlab_sim._core import Environment
+    from netlab_sim._runtime import Simulation
     from tests.model.test_network import A, build_diamond
     from tests.model.test_nht import route
 
@@ -716,7 +717,7 @@ def test_nht_cost_change_while_parked_is_delivered_after_retry():
     sim.settle()
     assert dev.fib(4) is before  # metric-only change: FIB object unchanged
     bad['value'] = False
-    sim.retry()
+    sim.pipeline.retry()
     sim.settle()
     assert seen[-1][0] == ('nht',) and seen[-1][1] == 20
     assert dev.node.agents['test'].state == ('cost', 20)
@@ -782,7 +783,7 @@ def _round4_cases():
 )
 def test_classifier_rejects_storage_carrying_subclasses_and_enum_values(name):
     """RC4: absence of __dict__ is not immutability; enum values are walked."""
-    from netlab_sim.model.state import validate_admitted, validate_immutable
+    from netlab_sim._model.state import validate_admitted, validate_immutable
 
     value = _round4_cases()[name]
     with pytest.raises(TypeError):
@@ -804,8 +805,12 @@ def test_classifier_accepts_audited_leaves_records_and_named_tuples():
     from fractions import Fraction
     from typing import NamedTuple
 
-    from netlab_sim.model.addressing import MacAddress
-    from netlab_sim.model.state import FloatArray, validate_admitted, validate_immutable
+    from netlab_sim._model.addressing import MacAddress
+    from netlab_sim._model.state import (
+        FloatArray,
+        validate_admitted,
+        validate_immutable,
+    )
 
     class Pair(NamedTuple):
         a: int
@@ -830,8 +835,8 @@ def test_classifier_accepts_audited_leaves_records_and_named_tuples():
 
 def test_prefix_table_owns_exact_keys_and_float_array_exact_bytes():
     """RC4: keys and array bytes never alias caller subclasses."""
-    from netlab_sim.model.lpm import FrozenPrefixTable, PrefixTable
-    from netlab_sim.model.state import FloatArray, validate_immutable
+    from netlab_sim._model.lpm import FrozenPrefixTable, PrefixTable
+    from netlab_sim._model.state import FloatArray, validate_immutable
 
     class Net(int):
         pass
@@ -953,7 +958,7 @@ def _round5_cases():
 def test_classifier_reads_real_storage_and_components(name):
     """RC5: enum instance attributes, Fraction components and descriptor-level
     slot storage are checked; a __slots__ declaration alone is not trusted."""
-    from netlab_sim.model.state import validate_admitted, validate_immutable
+    from netlab_sim._model.state import validate_admitted, validate_immutable
 
     value = _round5_cases()[name]
     if callable(value):
@@ -973,8 +978,8 @@ def test_classifier_reads_real_storage_and_components(name):
 
 
 def test_prefix_table_bits_and_float_array_bytes_are_owned():
-    from netlab_sim.model.lpm import PrefixTable
-    from netlab_sim.model.state import FloatArray, validate_immutable
+    from netlab_sim._model.lpm import PrefixTable
+    from netlab_sim._model.state import FloatArray, validate_immutable
 
     class Number(int):
         pass
@@ -999,8 +1004,8 @@ def test_prefix_table_bits_and_float_array_bytes_are_owned():
 def test_plain_enums_remain_admitted():
     from enum import Enum, IntEnum
 
-    from netlab_sim.model.interfaces import OperState
-    from netlab_sim.model.state import validate_immutable
+    from netlab_sim._model.interfaces import OperState
+    from netlab_sim._model.state import validate_immutable
 
     class Kind(IntEnum):
         ONE = 1
@@ -1051,7 +1056,7 @@ def _round6_cases():
 def test_classifier_composes_fraction_and_enum_rules(name):
     """RC6: component checks apply to every Fraction, enum values go through
     the classifier, and enum slot storage counts as instance attributes."""
-    from netlab_sim.model.state import validate_admitted, validate_immutable
+    from netlab_sim._model.state import validate_admitted, validate_immutable
 
     value = _round6_cases()[name]
     if callable(value):
@@ -1073,8 +1078,8 @@ def test_classifier_composes_fraction_and_enum_rules(name):
 
 
 def test_prefix_table_metadata_is_exact_even_for_empty_shards():
-    from netlab_sim.model.lpm import FrozenPrefixTable
-    from netlab_sim.model.state import validate_admitted, validate_immutable
+    from netlab_sim._model.lpm import FrozenPrefixTable
+    from netlab_sim._model.state import validate_admitted, validate_immutable
 
     class Length(int):
         pass
@@ -1137,7 +1142,7 @@ def _round7_cases():
 )
 def test_records_admit_only_field_storage(name):
     """RC7: a frozen record's instance storage must be its walked fields."""
-    from netlab_sim.model.state import validate_admitted, validate_immutable
+    from netlab_sim._model.state import validate_admitted, validate_immutable
 
     value = _round7_cases()[name]
     with pytest.raises(TypeError):
@@ -1159,7 +1164,7 @@ def test_records_admit_only_field_storage(name):
 def test_legitimate_record_inheritance_still_validates():
     from typing import Generic, TypeVar
 
-    from netlab_sim.model.state import record, validate_admitted, validate_immutable
+    from netlab_sim._model.state import record, validate_admitted, validate_immutable
 
     T = TypeVar('T')
 
@@ -1219,7 +1224,7 @@ def _round8_cases():
 @pytest.mark.parametrize('name', ['initvar-shadow', 'classvar-shadow'])
 def test_inherited_slots_must_be_effective_fields(name):
     """RC8: a slot left behind by a redeclared field is unvisited storage."""
-    from netlab_sim.model.state import validate_admitted, validate_immutable
+    from netlab_sim._model.state import validate_admitted, validate_immutable
 
     value = _round8_cases()[name]
     assert dataclasses.fields(value) == () and value.pending == [1]
@@ -1240,7 +1245,7 @@ def test_inherited_slots_must_be_effective_fields(name):
 
 
 def test_slotted_record_inheritance_with_kept_fields_validates():
-    from netlab_sim.model.state import validate_admitted, validate_immutable
+    from netlab_sim._model.state import validate_admitted, validate_immutable
 
     @dataclass(frozen=True, slots=True)
     class Base:

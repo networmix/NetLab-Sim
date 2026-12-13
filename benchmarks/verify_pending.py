@@ -1,30 +1,26 @@
-"""Manual deadline benchmark; run old/new/old with the same Python executable.
+"""Manual deadline benchmark on the working tree.
 
-Save the baseline with ``git show <base>:netlab_sim/runtime/pipeline.py > /tmp/old.py``.
-Run ``python benchmarks/verify_pending.py --pipeline-source /tmp/old.py``,
-then without that option, then with it again. Add ``--carrier --repeats 1``
+Compare revisions by running this script in each revision's own checkout
+with the same Python executable, old/new/old. Add ``--carrier --repeats 1``
 to run the carrier-debounce workload (which also measures derivations,
 commits and delta dispatch). Construction and initial convergence are untimed.
 Link handles are captured once, before timing.
 --deadline-only excludes the initial failures and zero-delay work from timing.
---derive-source can accompany --pipeline-source to compare scoped L3 changes.
 """
 
 import argparse
 import dataclasses
 import hashlib
 import json
-import runpy
 import statistics
 import sys
 import time
 
-from netlab_sim import Environment
-from netlab_sim.model import derive
-from netlab_sim.model.lpm import FrozenPrefixTable
-from netlab_sim.model.network import Network
-from netlab_sim.model.state import FloatArray, PMap
-from netlab_sim.runtime import pipeline, simulation
+from netlab_sim._core import Environment
+from netlab_sim._model.lpm import FrozenPrefixTable
+from netlab_sim._model.network import Network
+from netlab_sim._model.state import FloatArray, PMap
+from netlab_sim._runtime import pipeline, simulation
 
 
 def freeze(value):
@@ -112,8 +108,6 @@ def carrier(n, *, deadline_only=False):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--pipeline-source')
-    parser.add_argument('--derive-source')
     parser.add_argument('--carrier', action='store_true')
     parser.add_argument('--deadline-only', action='store_true')
     parser.add_argument('--repeats', type=int, default=7)
@@ -121,23 +115,10 @@ def main():
         '--sizes', type=int, nargs='+', default=[250, 500, 1000, 2000, 4000]
     )
     args = parser.parse_args()
-    if args.derive_source:
-        old = runpy.run_path(args.derive_source)
-        for name, value in old.items():
-            if not name.startswith('__'):
-                setattr(derive, name, value)
-    if args.pipeline_source:
-        old = runpy.run_path(args.pipeline_source)
-        for name in ('Kind', 'Pipeline', 'build_kinds', 'dirty_everything'):
-            setattr(pipeline, name, old[name])
-        for name in ('Pipeline', 'build_kinds', 'dirty_everything'):
-            setattr(simulation, name, old[name])
     print(
         json.dumps(
             {
                 'python': sys.version,
-                'pipeline': args.pipeline_source or 'working tree',
-                'derive': args.derive_source or 'working tree',
                 'workload': 'carrier' if args.carrier else 'isolated',
                 'deadline_only': args.deadline_only,
             }

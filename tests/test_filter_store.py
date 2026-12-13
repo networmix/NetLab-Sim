@@ -1,12 +1,13 @@
 """Tests for FilterStore resource."""
 
-import netlab_sim
+from netlab_sim._core import Environment, Process, Timeout
+from netlab_sim._resources import FilterStore
 
 
 class TestFilteredGet:
     def test_filter_matches(self):
-        env = netlab_sim.Environment()
-        store = netlab_sim.FilterStore(env)
+        env = Environment()
+        store = FilterStore(env)
         results = []
 
         def producer(env):
@@ -15,33 +16,33 @@ class TestFilteredGet:
             yield store.put({'type': 'apple', 'weight': 3})
 
         def consumer(env):
-            yield env.timeout(1)
+            yield Timeout(env, 1)
             item = yield store.get(filter=lambda x: x['type'] == 'banana')
             results.append(item)
 
-        env.process(producer(env))
-        env.process(consumer(env))
+        Process(env, producer(env))
+        Process(env, consumer(env))
         env.run()
         assert results == [{'type': 'banana', 'weight': 2}]
 
 
 class TestFilterNoMatchKeepsWaiting:
     def test_no_match_waits(self):
-        env = netlab_sim.Environment()
-        store = netlab_sim.FilterStore(env)
+        env = Environment()
+        store = FilterStore(env)
         results = []
 
         def producer(env):
             yield store.put('apple')
-            yield env.timeout(5)
+            yield Timeout(env, 5)
             yield store.put('banana')
 
         def consumer(env):
             item = yield store.get(filter=lambda x: x == 'banana')
             results.append((item, env.now))
 
-        env.process(producer(env))
-        env.process(consumer(env))
+        Process(env, producer(env))
+        Process(env, consumer(env))
         env.run()
         assert results == [('banana', 5)]
 
@@ -50,13 +51,13 @@ class TestFilterStoreOutOfOrder:
     def test_out_of_order_service(self):
         """A later get request whose filter matches should be served before
         an earlier request that doesn't match yet."""
-        env = netlab_sim.Environment()
-        store = netlab_sim.FilterStore(env)
+        env = Environment()
+        store = FilterStore(env)
         log = []
 
         def producer(env):
             yield store.put('red')
-            yield env.timeout(5)
+            yield Timeout(env, 5)
             yield store.put('blue')
 
         def consumer_blue(env):
@@ -67,10 +68,10 @@ class TestFilterStoreOutOfOrder:
             item = yield store.get(filter=lambda x: x == 'red')
             log.append(('red_consumer', env.now, item))
 
-        env.process(producer(env))
+        Process(env, producer(env))
         # blue consumer registers first but red item arrives first
-        env.process(consumer_blue(env))
-        env.process(consumer_red(env))
+        Process(env, consumer_blue(env))
+        Process(env, consumer_red(env))
         env.run()
         # Red consumer gets served first (at time 0) even though blue consumer started first
         assert ('red_consumer', 0, 'red') in log

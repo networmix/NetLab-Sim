@@ -4,10 +4,10 @@ from dataclasses import replace
 
 import pytest
 
-from netlab_sim.model import packets as pk
-from netlab_sim.model.hashing import LoadBalancer, flow_label_for
-from netlab_sim.model.srv6 import H_ENCAPS, H_ENCAPS_RED
-from netlab_sim.model.state import validate_immutable
+from netlab_sim._model import packets as pk
+from netlab_sim._model.hashing import LoadBalancer, flow_label_for
+from netlab_sim._model.srv6 import H_ENCAPS, H_ENCAPS_RED
+from netlab_sim._model.state import validate_immutable
 
 
 def inner_packet(af=4, ttl=64):
@@ -57,14 +57,14 @@ def test_encapsulation_chain_and_wire_sizes(af, behavior, count):
         assert srh.entries == expected
         assert srh.segments_left == count - 1
         assert srh.last_entry == len(expected) - 1
-        assert pk.srh_bytes(srh) == 8 + 16 * len(expected)
+        assert pk.srh_size(srh) == 8 + 16 * len(expected)
         overhead = 40 + 8 + 16 * len(expected)
     assert pk.validate_chain(outer) is None
     assert pk.decapsulate(outer) is inner
-    assert pk.outer_stack_bytes(inner) == 0
-    assert pk.outer_stack_bytes(outer) == overhead
-    assert pk.ip_bytes(outer) == overhead + (20 if af == 4 else 40) + 1000
-    assert pk.frame_bytes(outer) == pk.ip_bytes(outer) + 14
+    assert pk.outer_stack_size(inner) == 0
+    assert pk.outer_stack_size(outer) == overhead
+    assert pk.ip_size(outer) == overhead + (20 if af == 4 else 40) + 1000
+    assert pk.frame_size(outer) == pk.ip_size(outer) + 14
     validate_immutable(outer)
 
 
@@ -199,8 +199,8 @@ def test_inner_flow_only_contributes_via_outer_flow_label(af, entries):
     assert key == pk.FlowKey.from_packet(b)
     assert (key.sport, key.dport) == (0, 0)
     assert key.proto == (43 if len(entries) > 1 else 4 if af == 4 else 41)
-    a = replace(a, flow_label=flow_label_for(pk.FlowKey.from_packet(first), 42))
-    b = replace(b, flow_label=flow_label_for(pk.FlowKey.from_packet(second), 42))
+    a = replace(a, flow_label=flow_label_for(pk.FlowKey.from_packet(first)))
+    b = replace(b, flow_label=flow_label_for(pk.FlowKey.from_packet(second)))
     assert LoadBalancer().hash(pk.FlowKey.from_packet(a)) != LoadBalancer().hash(
         pk.FlowKey.from_packet(b)
     )
@@ -219,7 +219,7 @@ def test_templates_carry_srh_and_inner_packet_for_probes():
     assert packet.srh is srh
     assert packet.next_header == 43 and packet.payload.payload.sport == 0
     assert pk.validate_chain(packet) is None
-    assert pk.frame_bytes(packet) == 1098
+    assert pk.frame_size(packet) == 1098
     assert template.flow_key(1) == pk.FlowKey.from_packet(packet)
     transport_template = pk.PacketTemplate(6, 99, 11, srh=srh)
     transport = transport_template.to_packet()

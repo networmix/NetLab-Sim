@@ -5,10 +5,10 @@ from dataclasses import replace
 
 import pytest
 
-from netlab_sim.model import network as nw
-from netlab_sim.model import srv6
-from netlab_sim.model.contracts import STATIC
-from netlab_sim.model.state import PMap, validate_immutable
+from netlab_sim._model import network as nw
+from netlab_sim._model import srv6
+from netlab_sim._model.contracts import STATIC
+from netlab_sim._model.state import PMap, validate_immutable
 
 
 @pytest.mark.parametrize('ipv6', [False, True])
@@ -162,8 +162,8 @@ def test_locator_index_batch_rollback_and_staged_fork(remove):
     assert net.state is before
     blocked, free = (net, fork) if remove else (fork, net)
     with pytest.raises(ValueError, match='locator block on owner'):
-        blocked['peer'].add_loopback('lo', ipv6=['5f00:0:ffff::1/128'])
-    free['peer'].add_loopback('lo', ipv6=['5f00:0:ffff::1/128'])
+        blocked.device('peer').add_loopback('lo', ipv6=['5f00:0:ffff::1/128'])
+    free.device('peer').add_loopback('lo', ipv6=['5f00:0:ffff::1/128'])
 
 
 @pytest.mark.parametrize('batched', [False, True])
@@ -182,12 +182,12 @@ def test_locator_index_old_root_restore_and_observer_failure(batched):
             owner.add_locator('sr', structure=srv6.F3216_GIB)
     net.on_delta.clear()
     with pytest.raises(ValueError, match='locator block on owner'):
-        net['peer'].add_loopback('bad', ipv6=['5f00:0:ffff::1/128'])
+        net.device('peer').add_loopback('bad', ipv6=['5f00:0:ffff::1/128'])
     fork = net.fork()
     net.update(lambda _: before)
-    net['peer'].add_loopback('free', ipv6=['5f00:0:ffff::1/128'])
+    net.device('peer').add_loopback('free', ipv6=['5f00:0:ffff::1/128'])
     with pytest.raises(ValueError, match='locator block on owner'):
-        fork['peer'].add_loopback('bad', ipv6=['5f00:0:ffff::1/128'])
+        fork.device('peer').add_loopback('bad', ipv6=['5f00:0:ffff::1/128'])
 
 
 def test_locator_index_failed_outer_commit_is_discarded(monkeypatch):
@@ -215,7 +215,7 @@ def test_locator_index_tracks_arbitrary_root_replacement_and_empty_sid_db():
     net = nw.Network()
     net.update(lambda _: source.state)
     with pytest.raises(ValueError, match='locator block on owner'):
-        net['owner'].add_loopback('bad', ipv6=['5f00:0:ffff::1/128'])
+        net.device('owner').add_loopback('bad', ipv6=['5f00:0:ffff::1/128'])
     net.update(
         lambda state: replace(
             state,
@@ -224,7 +224,7 @@ def test_locator_index_tracks_arbitrary_root_replacement_and_empty_sid_db():
             ),
         )
     )
-    net['owner'].add_loopback('free', ipv6=['5f00:0:ffff::1/128'])
+    net.device('owner').add_loopback('free', ipv6=['5f00:0:ffff::1/128'])
 
 
 @pytest.mark.parametrize('count', [0, 8])

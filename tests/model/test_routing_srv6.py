@@ -4,15 +4,15 @@ from dataclasses import replace
 
 import pytest
 
-from netlab_sim.model import forwarding as fw
-from netlab_sim.model.derive import DeviceContext
-from netlab_sim.model.routing import (
+from netlab_sim._model import forwarding as fw
+from netlab_sim._model.derive import DeviceContext
+from netlab_sim._model.routing import (
     SRV6_LOCAL_NH,
     Nexthop,
     ResolutionPolicy,
     resolve_fib,
 )
-from netlab_sim.model.srv6 import (
+from netlab_sim._model.srv6 import (
     END,
     END_DT46,
     END_X,
@@ -21,7 +21,7 @@ from netlab_sim.model.srv6 import (
     LocalSid,
     Srv6Encap,
 )
-from netlab_sim.model.state import validate_immutable
+from netlab_sim._model.state import validate_immutable
 from tests.model.test_forwarding_srv6 import (
     address,
     inner_packet,
@@ -222,7 +222,7 @@ def test_deterministic_order_for_different_encaps_on_same_adjacency():
 @pytest.mark.parametrize('forwarding_v4', [False, True])
 @pytest.mark.parametrize('behavior', [END_X, END_DT46])
 def test_headend_decap_compilation_respects_inner_family(af, forwarding_v4, behavior):
-    from netlab_sim.model.srv6 import UNCOMPRESSED, USD
+    from netlab_sim._model.srv6 import UNCOMPRESSED, USD
 
     net, routers, _ = path_network()
     r1 = routers['R1']
@@ -234,7 +234,7 @@ def test_headend_decap_compilation_respects_inner_family(af, forwarding_v4, beha
         ipv4=('10.1.14.0/31', '10.1.14.1/31'),
         ipv6=('2001:db8:14::1/64', '2001:db8:14::2/64'),
     )
-    r1['toR2'].configure(forwarding_v4=forwarding_v4, forwarding_v6=True)
+    r1.interface('toR2').configure(forwarding_v4=forwarding_v4, forwarding_v6=True)
     r1.add_locator('headend', '2001:db8:10:1::/64')
     sid = r1.add_local_sid(
         behavior,
@@ -255,7 +255,7 @@ def test_headend_decap_compilation_respects_inner_family(af, forwarding_v4, beha
     packet = inner_packet(af)
     # Prove the alternate delivers independently of the primary's resolution.
     without_primary = net.fork()
-    without_primary['R1'].rib_client(af=af).delete_routes((primary.key,))
+    without_primary.device('R1').rib_client(af=af).delete_routes((primary.key,))
     without_primary.converge()
     assert without_primary.trace('R1', packet).path == ('R1', 'R4')
     assert without_primary.trace('R1', packet).outcome == fw.DELIVER

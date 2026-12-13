@@ -5,11 +5,12 @@ from random import Random
 
 import pytest
 
-from netlab_sim.model import forwarding as fw
-from netlab_sim.model import routing as rt
-from netlab_sim.model.addressing import IPV4, IPV6, prefix_to_int, to_int
-from netlab_sim.model.contracts import CONNECTED, IGP, STATIC, ClientId, ClientProfile
-from netlab_sim.model.routing import (
+from netlab_sim._core import Environment
+from netlab_sim._model import forwarding as fw
+from netlab_sim._model import routing as rt
+from netlab_sim._model.addressing import AddressFamily, prefix_to_int, to_int
+from netlab_sim._model.contracts import CONNECTED, IGP, STATIC, ClientId, ClientProfile
+from netlab_sim._model.routing import (
     Nexthop,
     ResolutionPolicy,
     RibState,
@@ -18,7 +19,7 @@ from netlab_sim.model.routing import (
     rib_apply,
     row_status,
 )
-from netlab_sim.model.state import PMap, validate_immutable
+from netlab_sim._model.state import PMap, validate_immutable
 
 
 def P(text):
@@ -31,7 +32,14 @@ def A(text):
 
 
 def static(
-    prefix, nexthops, *, distance=1, metric=0, source=STATIC, distinguisher=(), af=IPV4
+    prefix,
+    nexthops,
+    *,
+    distance=1,
+    metric=0,
+    source=STATIC,
+    distinguisher=(),
+    af=AddressFamily.IPV4,
 ):
     return Route(
         P(prefix),
@@ -49,9 +57,8 @@ def routing_fingerprints(kind):
 
     Used by the A/B/A harness too; no versions, object addresses or hashes.
     """
-    import netlab_sim
-    from netlab_sim.runtime import Simulation
-    from netlab_sim.runtime.timeline import RouteEvent
+    from netlab_sim._runtime import Simulation
+    from netlab_sim._runtime.timeline import RouteEvent
     from tests.model.clos import build_clos
     from tests.model.test_network import build_diamond
 
@@ -62,7 +69,7 @@ def routing_fingerprints(kind):
     else:
         net = build_clos(8, 4)
         lid = sorted(net.links)[0]
-    sim = Simulation(netlab_sim.Environment(), net)
+    sim = Simulation(Environment(), net)
     fibs, placements = [], []
     for time, op in ((0, None), (1, net.links[lid].fail), (2, net.links[lid].restore)):
         if op is not None:
@@ -78,10 +85,13 @@ def routing_fingerprints(kind):
         p = net.placement
         placements.append(
             (
-                p.model,
+                p.admission,
+                p.q,
                 p.edge_count,
                 tuple(p.offered),
                 tuple(p.carried),
+                tuple(p.wire_offered),
+                tuple(p.wire_carried),
                 tuple(p.dropped),
                 tuple(p.capacity),
                 p.edge_links.sorted_items(),
@@ -104,7 +114,7 @@ def routing_fingerprints(kind):
             'diamond',
             (
                 'f8472dab530cfa9108d7159e1d4b1e3f8da91df5fbe87bf4a8a81c744f3d71bb',
-                '6e77430a87aaf51ebe18e3d711f34321a74c7714c000195b27bc5f3165eb48b8',
+                '2da5c49ade09c5a47a378bb4189c406cf2361f3662f6aeef8f885a07dcf89081',
                 '853afb7d4b4ce1fee1067197b8d141233eae1f46e81efbd4b6819c7e08910a58',
             ),
         ),
@@ -112,15 +122,17 @@ def routing_fingerprints(kind):
             'clos',
             (
                 'd561a9ad210cc36feb1492809a0fc48c505a492b504ea862400590f5d0b28baa',
-                '010e064a081b74ae0d27330c9016d488a0a50dc27254b79ae3e82328b8a496cb',
-                'a07606041a5da63b13b80debd5a18a381b9efccbf6aa6a39202844d38ca70220',
+                'fcc1001bbd1599c8b83658212a85e94f9ba969da09b59a1d62c9be388fa6cbfd',
+                # L3 publishes ready interface eligibility before each SPF commit.
+                '473cb732ead8084f2b3ae43d28de1fb972cc9bd8b8ac0494c1117fd1899cdb7b',
             ),
         ),
     ],
 )
 def test_routing_matches_pre_index_fingerprints(kind, expected):
-    # Captured from c2d658e; includes FIB dependencies, groups/weights,
-    # placement arrays/demand results and the complete ordered RouteEvents.
+    # FIBs and RouteEvents keep their baseline digests. The placement digest
+    # changes for payload rates, zero capacity on failed directions, edges
+    # attributed per demand in shared classes and whole-bit split remainders.
     assert routing_fingerprints(kind) == expected
 
 
@@ -161,8 +173,8 @@ def _resolve(rib, ctx, policy=None, old=None):
 class TestNexthopAndRoute:
     def test_shapes(self):
         Nexthop.via('eth0')
-        Nexthop.via('eth0', A('10.1.13.1'), IPV4)
-        Nexthop.recursive(A('10.0.0.2'), IPV4)
+        Nexthop.via('eth0', A('10.1.13.1'), AddressFamily.IPV4)
+        Nexthop.recursive(A('10.0.0.2'), AddressFamily.IPV4)
         Nexthop.blackhole()
         with pytest.raises(ValueError):
             Nexthop()
@@ -175,9 +187,11 @@ class TestNexthopAndRoute:
 
     def test_route_validation(self):
         with pytest.raises(ValueError):
-            Route((A('10.1.13.1'), 31), IPV4, STATIC, 1, (Nexthop.via('e'),))
+            Route(
+                (A('10.1.13.1'), 31), AddressFamily.IPV4, STATIC, 1, (Nexthop.via('e'),)
+            )
         with pytest.raises(ValueError):
-            Route(P('10.0.0.0/8'), IPV4, STATIC, 1, ())
+            Route(P('10.0.0.0/8'), AddressFamily.IPV4, STATIC, 1, ())
         r = static('10.0.0.4/32', [Nexthop.via('e')])
         assert r.key == (A('10.0.0.4'), 32, STATIC, ())
 
@@ -186,7 +200,7 @@ class TestNexthopAndRoute:
 @pytest.mark.parametrize('mixed', [False, True])
 @pytest.mark.parametrize('foreign', [ClientId('bgp', 7), ClientId('static', 1)])
 def test_client_rejects_foreign_deletions_atomically(batched, mixed, foreign):
-    from netlab_sim.model.network import Network
+    from netlab_sim._model.network import Network
 
     net = Network()
     net.register_client(ClientProfile(foreign, distance=20))
@@ -201,27 +215,27 @@ def test_client_rejects_foreign_deletions_atomically(batched, mixed, foreign):
 
     with net.batch() if batched else nullcontext():
         static_client.add_routes((pending,))
-        before = device.rib(IPV4)
+        before = device.rib(AddressFamily.IPV4)
         committed = net._state
         staged = net._batch_ops
         keys = (own.key, other.key, pending.key) if mixed else (other.key,)
         with pytest.raises(ValueError, match='does not belong'):
             static_client.delete_routes(iter(keys))
         assert net._batch_ops == staged
-        assert device.rib(IPV4) == before
+        assert device.rib(AddressFamily.IPV4) == before
         assert net._state is committed
         # Even a missing foreign key is rejected before the valid key is staged.
         with pytest.raises(ValueError, match='does not belong'):
             static_client.delete_routes((own.key, replace(other, prefix=(0, 0)).key))
-        assert device.rib(IPV4) == before
+        assert device.rib(AddressFamily.IPV4) == before
         assert net._state is committed
 
-    assert device.rib(IPV4).rows_of(STATIC) == (own, pending)
-    assert device.rib(IPV4).rows_of(foreign) == (other,)
+    assert device.rib(AddressFamily.IPV4).rows_of(STATIC) == (own, pending)
+    assert device.rib(AddressFamily.IPV4).rows_of(foreign) == (other,)
     with net.batch() if batched else nullcontext():
         static_client.delete_routes((own.key, pending.key))
-    assert device.rib(IPV4).rows_of(STATIC) == ()
-    assert device.rib(IPV4).rows_of(foreign) == (other,)
+    assert device.rib(AddressFamily.IPV4).rows_of(STATIC) == ()
+    assert device.rib(AddressFamily.IPV4).rows_of(foreign) == (other,)
 
 
 class TestRibApply:
@@ -231,10 +245,10 @@ class TestRibApply:
         self, monkeypatch, count, operation
     ):
         rows = tuple(
-            Route((i, 32), IPV4, STATIC, 1, (Nexthop.blackhole(),))
+            Route((i, 32), AddressFamily.IPV4, STATIC, 1, (Nexthop.blackhole(),))
             for i in range(count)
         )
-        rib = rib_apply(RibState.empty(IPV4), sync=(STATIC, rows))
+        rib = rib_apply(RibState.empty(AddressFamily.IPV4), sync=(STATIC, rows))
         added = replace(rows[0], prefix=(count, 32))
         key = rows[count // 2].key
         route_key = Route.key.fget
@@ -268,9 +282,10 @@ class TestRibApply:
 
     def test_indexed_reads_do_not_scan_or_sort_storage(self, monkeypatch):
         rows = tuple(
-            Route((i, 32), IPV4, STATIC, 1, (Nexthop.blackhole(),)) for i in range(1000)
+            Route((i, 32), AddressFamily.IPV4, STATIC, 1, (Nexthop.blackhole(),))
+            for i in range(1000)
         )
-        rib = rib_apply(RibState.empty(IPV4), sync=(STATIC, rows))
+        rib = rib_apply(RibState.empty(AddressFamily.IPV4), sync=(STATIC, rows))
 
         def no_scan(*args, **kwargs):
             pytest.fail('indexed reads must not scan or sort RIB storage')
@@ -280,7 +295,7 @@ class TestRibApply:
             patch.setattr(PMap, 'sorted_items', no_scan)
             patch.setattr(rt, '_rank', no_scan)
             assert rib.rows((500, 32)) == (rows[500],)
-            assert rib.candidates((500, 32)) is rib.rows((500, 32))
+            assert not hasattr(rib, 'candidates')
             assert list(rib.best_groups((500, 32))) == [(rows[500],)]
         assert rib.rows_of(STATIC) == rows
         assert rib.rows_of(IGP) == ()
@@ -291,7 +306,7 @@ class TestRibApply:
         b = replace(a, distinguisher=('b',), distance=10, metric=5)
         c = replace(b, source=IGP, metric=10)
         d = replace(b, source=ClientId('static', 1))
-        rib = rib_apply(RibState.empty(IPV4), add=(a, c, d, b))
+        rib = rib_apply(RibState.empty(AddressFamily.IPV4), add=(a, c, d, b))
         assert rib.rows(a.prefix) == (b, d, c, a)
         promoted = replace(a, distance=10, metric=1)
         updated = rib_apply(rib, add=(promoted,))
@@ -302,7 +317,9 @@ class TestRibApply:
         assert rib.rows(a.prefix) == (b, d, c, a)
         assert updated.rows_of(STATIC) == (demoted, b)
 
-    @pytest.mark.parametrize('af, bits', [(IPV4, 32), (IPV6, 128)])
+    @pytest.mark.parametrize(
+        'af, bits', [(AddressFamily.IPV4, 32), (AddressFamily.IPV6, 128)]
+    )
     def test_indexes_are_atomic_and_keep_other_clients(self, af, bits):
         a = Route((0, bits), af, STATIC, 1, (Nexthop.blackhole(),))
         b = replace(a, distinguisher=('b',))
@@ -330,7 +347,7 @@ class TestRibApply:
     def test_batch_order_duplicates_and_noop_identity(self):
         a = static('10.0.0.4/32', [Nexthop.blackhole()])
         b = replace(a, metric=20)
-        rib = rib_apply(RibState.empty(IPV4), add=(a,))
+        rib = rib_apply(RibState.empty(AddressFamily.IPV4), add=(a,))
         assert rib_apply(rib, sync=(STATIC, (replace(a),))) is rib
         updated = rib_apply(rib, sync=(STATIC, (b,)), delete=(a.key,), add=(a, b))
         assert updated.rows(a.prefix) == updated.rows_of(STATIC) == (b,)
@@ -346,7 +363,7 @@ class TestRibApply:
         pool = tuple(
             Route(
                 (net, plen),
-                IPV4,
+                AddressFamily.IPV4,
                 client,
                 10,
                 (Nexthop.blackhole(),),
@@ -356,7 +373,7 @@ class TestRibApply:
             for client in clients
             for d in range(3)
         )
-        rib = RibState.empty(IPV4)
+        rib = RibState.empty(AddressFamily.IPV4)
         expected = {}
         snapshots = []
         for _ in range(80):
@@ -415,7 +432,7 @@ class TestRibApply:
                 )
 
     def test_add_delete_sync_and_identity(self):
-        rib = RibState.empty(IPV4)
+        rib = RibState.empty(AddressFamily.IPV4)
         r1 = static('10.0.0.4/32', [Nexthop.via('e1')])
         rib1 = rib_apply(rib, add=(r1,))
         assert (
@@ -441,10 +458,15 @@ class TestRibApply:
 
     def test_sync_replaces_only_the_client(self):
         rib = rib_apply(
-            RibState.empty(IPV4), add=(static('10.0.0.1/32', [Nexthop.via('e')]),)
+            RibState.empty(AddressFamily.IPV4),
+            add=(static('10.0.0.1/32', [Nexthop.via('e')]),),
         )
-        igp1 = Route(P('10.0.0.2/32'), IPV4, IGP, 110, (Nexthop.via('e'),))
-        igp2 = Route(P('10.0.0.3/32'), IPV4, IGP, 110, (Nexthop.via('e'),))
+        igp1 = Route(
+            P('10.0.0.2/32'), AddressFamily.IPV4, IGP, 110, (Nexthop.via('e'),)
+        )
+        igp2 = Route(
+            P('10.0.0.3/32'), AddressFamily.IPV4, IGP, 110, (Nexthop.via('e'),)
+        )
         rib = rib_apply(rib, sync=(IGP, (igp1, igp2)))
         assert len(rib) == 3
         rib2 = rib_apply(rib, sync=(IGP, (igp2,)))
@@ -455,11 +477,16 @@ class TestRibApply:
         with pytest.raises(ValueError):
             rib_apply(rib2, sync=(IGP, (static('1.0.0.0/8', [Nexthop.via('e')]),)))
         with pytest.raises(ValueError):
-            rib_apply(rib2, add=(static('2001:db8::/64', [Nexthop.via('e')], af=IPV6),))
+            rib_apply(
+                rib2,
+                add=(
+                    static('2001:db8::/64', [Nexthop.via('e')], af=AddressFamily.IPV6),
+                ),
+            )
 
     def test_best_groups_ranking(self):
         rib = rib_apply(
-            RibState.empty(IPV4),
+            RibState.empty(AddressFamily.IPV4),
             add=(
                 static('10.0.0.4/32', [Nexthop.via('e1')], distance=5),
                 static(
@@ -468,7 +495,9 @@ class TestRibApply:
                     distinguisher=('float',),
                     distance=1,
                 ),
-                Route(P('10.0.0.4/32'), IPV4, IGP, 110, (Nexthop.via('e3'),)),
+                Route(
+                    P('10.0.0.4/32'), AddressFamily.IPV4, IGP, 110, (Nexthop.via('e3'),)
+                ),
                 static(
                     '10.0.0.4/32',
                     [Nexthop.via('e4')],
@@ -484,17 +513,33 @@ class TestRibApply:
 
 class TestResolver:
     def _diamond_rib(self):
-        rib = RibState.empty(IPV4)
+        rib = RibState.empty(AddressFamily.IPV4)
         rows = (
-            Route(P('10.1.12.0/31'), IPV4, CONNECTED, 0, (Nexthop.via('Po1'),)),
-            Route(P('10.1.13.0/31'), IPV4, CONNECTED, 0, (Nexthop.via('eth3'),)),
-            static('10.0.0.2/32', [Nexthop.via('Po1', A('10.1.12.1'), IPV4)]),
-            static('10.0.0.3/32', [Nexthop.via('eth3', A('10.1.13.1'), IPV4)]),
+            Route(
+                P('10.1.12.0/31'),
+                AddressFamily.IPV4,
+                CONNECTED,
+                0,
+                (Nexthop.via('Po1'),),
+            ),
+            Route(
+                P('10.1.13.0/31'),
+                AddressFamily.IPV4,
+                CONNECTED,
+                0,
+                (Nexthop.via('eth3'),),
+            ),
+            static(
+                '10.0.0.2/32', [Nexthop.via('Po1', A('10.1.12.1'), AddressFamily.IPV4)]
+            ),
+            static(
+                '10.0.0.3/32', [Nexthop.via('eth3', A('10.1.13.1'), AddressFamily.IPV4)]
+            ),
             static(
                 '10.0.0.4/32',
                 [
-                    Nexthop.recursive(A('10.0.0.2'), IPV4),
-                    Nexthop.recursive(A('10.0.0.3'), IPV4),
+                    Nexthop.recursive(A('10.0.0.2'), AddressFamily.IPV4),
+                    Nexthop.recursive(A('10.0.0.3'), AddressFamily.IPV4),
                 ],
             ),
         )
@@ -502,7 +547,7 @@ class TestResolver:
 
     def _ctx(self, rib, usable=('Po1', 'eth3')):
         return _Ctx(
-            {IPV4: rib},
+            {AddressFamily.IPV4: rib},
             usable=usable,
             neighbors={('Po1', A('10.1.12.1')): 0x22, ('eth3', A('10.1.13.1')): 0x33},
             peers={'Po1': 0x22, 'eth3': 0x33},
@@ -518,8 +563,8 @@ class TestResolver:
             ('Po1', A('10.1.12.1'), 0x22, 1),
             ('eth3', A('10.1.13.1'), 0x33, 1),
         ]
-        assert (IPV4, *P('10.0.0.2/32')) in e.depends_on.prefixes and (
-            IPV4,
+        assert (AddressFamily.IPV4, *P('10.0.0.2/32')) in e.depends_on.prefixes and (
+            AddressFamily.IPV4,
             A('10.0.0.2'),
         ) in e.depends_on.lookups
         assert set(e.depends_on.interfaces) >= {'Po1', 'eth3'}
@@ -549,7 +594,7 @@ class TestResolver:
 
     def test_floating_static_and_specials(self):
         rib = rib_apply(
-            RibState.empty(IPV4),
+            RibState.empty(AddressFamily.IPV4),
             add=(
                 static('10.0.0.9/32', [Nexthop.via('down')], distance=1),
                 static(
@@ -562,7 +607,7 @@ class TestResolver:
                 static('10.0.0.7/32', [Nexthop.blackhole(), Nexthop.unreachable()]),
             ),
         )
-        ctx = _Ctx({IPV4: rib}, usable=('eth3',), peers={'eth3': 0x33})
+        ctx = _Ctx({AddressFamily.IPV4: rib}, usable=('eth3',), peers={'eth3': 0x33})
         fib, outcome = _resolve(rib, ctx)
         assert (
             fib.lookup(A('10.0.0.9')).action == fw.DROP_BLACKHOLE
@@ -576,17 +621,31 @@ class TestResolver:
 
     def test_recursion_guard_default_knob_and_fallthrough(self):
         rib = rib_apply(
-            RibState.empty(IPV4),
+            RibState.empty(AddressFamily.IPV4),
             add=(
-                static('10.0.0.5/32', [Nexthop.recursive(A('10.0.0.6'), IPV4)]),
-                static('10.0.0.6/32', [Nexthop.recursive(A('10.0.0.5'), IPV4)]),
-                static('0.0.0.0/0', [Nexthop.via('eth3', A('10.1.13.1'), IPV4)]),
-                static('10.9.0.0/16', [Nexthop.recursive(A('10.0.0.6'), IPV4)]),
+                static(
+                    '10.0.0.5/32',
+                    [Nexthop.recursive(A('10.0.0.6'), AddressFamily.IPV4)],
+                ),
+                static(
+                    '10.0.0.6/32',
+                    [Nexthop.recursive(A('10.0.0.5'), AddressFamily.IPV4)],
+                ),
+                static(
+                    '0.0.0.0/0',
+                    [Nexthop.via('eth3', A('10.1.13.1'), AddressFamily.IPV4)],
+                ),
+                static(
+                    '10.9.0.0/16',
+                    [Nexthop.recursive(A('10.0.0.6'), AddressFamily.IPV4)],
+                ),
                 static('10.9.9.0/24', [Nexthop.via('down')]),
             ),
         )
         ctx = _Ctx(
-            {IPV4: rib}, usable=('eth3',), neighbors={('eth3', A('10.1.13.1')): 0x33}
+            {AddressFamily.IPV4: rib},
+            usable=('eth3',),
+            neighbors={('eth3', A('10.1.13.1')): 0x33},
         )
         fib, outcome = _resolve(rib, ctx)
         assert (
@@ -605,43 +664,54 @@ class TestResolver:
 
     def test_weights_flatten_exactly_and_groups_intern(self):
         rib = rib_apply(
-            RibState.empty(IPV4),
+            RibState.empty(AddressFamily.IPV4),
             add=(
-                Route(P('10.1.12.0/31'), IPV4, CONNECTED, 0, (Nexthop.via('Po1'),)),
-                static('10.0.0.2/32', [Nexthop.via('Po1', A('10.1.12.1'), IPV4)]),
+                Route(
+                    P('10.1.12.0/31'),
+                    AddressFamily.IPV4,
+                    CONNECTED,
+                    0,
+                    (Nexthop.via('Po1'),),
+                ),
+                static(
+                    '10.0.0.2/32',
+                    [Nexthop.via('Po1', A('10.1.12.1'), AddressFamily.IPV4)],
+                ),
                 static(
                     '10.0.0.3/32',
                     [
-                        Nexthop.via('eth3', A('10.1.13.1'), IPV4),
-                        Nexthop.via('eth4', A('10.1.14.1'), IPV4),
+                        Nexthop.via('eth3', A('10.1.13.1'), AddressFamily.IPV4),
+                        Nexthop.via('eth4', A('10.1.14.1'), AddressFamily.IPV4),
                     ],
                 ),
                 # Two recursive next-hops: 10.0.0.2 (one leg) and 10.0.0.3 (two legs) -> shares 1/2, 1/4, 1/4
                 static(
                     '10.0.0.4/32',
                     [
-                        Nexthop.recursive(A('10.0.0.2'), IPV4),
-                        Nexthop.recursive(A('10.0.0.3'), IPV4),
+                        Nexthop.recursive(A('10.0.0.2'), AddressFamily.IPV4),
+                        Nexthop.recursive(A('10.0.0.3'), AddressFamily.IPV4),
                     ],
                 ),
                 static(
                     '10.0.0.5/32',
                     [
-                        Nexthop.recursive(A('10.0.0.2'), IPV4),
-                        Nexthop.recursive(A('10.0.0.3'), IPV4),
+                        Nexthop.recursive(A('10.0.0.2'), AddressFamily.IPV4),
+                        Nexthop.recursive(A('10.0.0.3'), AddressFamily.IPV4),
                     ],
                 ),
                 static(
                     '10.0.0.6/32',
                     [
-                        Nexthop.via('Po1', A('10.1.12.1'), IPV4, weight=3),
-                        Nexthop.via('eth3', A('10.1.13.1'), IPV4),
+                        Nexthop.via(
+                            'Po1', A('10.1.12.1'), AddressFamily.IPV4, weight=3
+                        ),
+                        Nexthop.via('eth3', A('10.1.13.1'), AddressFamily.IPV4),
                     ],
                 ),
             ),
         )
         ctx = _Ctx(
-            {IPV4: rib},
+            {AddressFamily.IPV4: rib},
             usable=('Po1', 'eth3', 'eth4'),
             neighbors={
                 ('Po1', A('10.1.12.1')): 1,
@@ -684,7 +754,7 @@ class TestResolver:
 
 def test_unchanged_inputs_are_not_re_resolved(monkeypatch):
     """A converge with no input change must not resolve any FIB again."""
-    from netlab_sim.model import derive
+    from netlab_sim._model import derive
     from tests.model.test_network import build_diamond
 
     net, R = build_diamond()
@@ -714,7 +784,7 @@ class TestCrossFamily:
 
     @staticmethod
     def build():
-        from netlab_sim.model.network import Network
+        from netlab_sim._model.network import Network
 
         net = Network()
         a, b = net.add_device('A'), net.add_device('B')
@@ -735,27 +805,28 @@ class TestCrossFamily:
 
     @staticmethod
     def entry(a):
-        return a.fib(IPV4).lookup(to_int('192.0.2.1')[0])
+        return a.fib(AddressFamily.IPV4).lookup(to_int('192.0.2.1')[0])
 
     def test_clock_free(self):
         net, a = self.build()
         net.converge()
         e = self.entry(a)
         assert e is not None and e.action == fw.FORWARD
-        adj = a.fib(IPV4).group(e).adjacencies[0]
-        assert adj.af == IPV6 and adj.nexthop == to_int('2001:db8:1::1')[0]
-        assert (IPV6, to_int('2001:db8::9')[0]) in e.depends_on.lookups
+        adj = a.fib(AddressFamily.IPV4).group(e).adjacencies[0]
+        assert (
+            adj.af == AddressFamily.IPV6 and adj.nexthop == to_int('2001:db8:1::1')[0]
+        )
+        assert (AddressFamily.IPV6, to_int('2001:db8::9')[0]) in e.depends_on.lookups
         a.add_route('2001:db8::9/128', ['blackhole'])
         net.converge()
         assert self.entry(a) is None
 
     def test_timed(self):
-        import netlab_sim
-        from netlab_sim.runtime import Simulation
-        from netlab_sim.runtime.timeline import FibEvent
+        from netlab_sim._runtime import Simulation
+        from netlab_sim._runtime.timeline import FibEvent
 
         net, a = self.build()
-        env = netlab_sim.Environment()
+        env = Environment()
         sim = Simulation(env, net)
         assert self.entry(a) is not None
         names = [
@@ -772,7 +843,7 @@ class TestCrossFamily:
 
 def test_dependencies_are_per_prefix_not_cumulative():
     """Independent routes must not inherit each other's dependencies."""
-    from netlab_sim.model import derive
+    from netlab_sim._model import derive
     from tests.model.test_network import build_diamond
 
     net, R = build_diamond()
@@ -780,7 +851,7 @@ def test_dependencies_are_per_prefix_not_cumulative():
     for i in range(300):
         R['R1'].add_route(f'11.0.{i // 256}.{i % 256}/32', ['blackhole'])
     net.converge()
-    fib = R['R1'].fib(IPV4)
+    fib = R['R1'].fib(AddressFamily.IPV4)
     sizes = [
         len(e.depends_on.prefixes)
         + len(e.depends_on.lookups)

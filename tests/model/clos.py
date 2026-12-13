@@ -1,7 +1,7 @@
 """Clos fabric builder shared by tests and benchmarks (unnumbered, oracle IGP)."""
 
-from netlab_sim.model.igp import oracle_igp
-from netlab_sim.model.network import Network
+from netlab_sim._model.igp import oracle_igp
+from netlab_sim._model.network import Network
 
 
 def build_clos(

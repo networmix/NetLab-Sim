@@ -1,30 +1,29 @@
-"""Fresh-process old/new/old LPM latency and 2,000-device convergence memory.
+"""Fresh-process LPM latency and 2,000-device convergence memory.
 
 Run from the repository root with its venv interpreter:
-  python -m benchmarks.s0_w2_scale --baseline 0e5b299 --output /tmp/s0-w2.json
-Run only after other benchmarks/checks have finished. The process snapshots in
-the JSON are evidence to inspect, not an automatic guarantee of a quiet host.
+  python -m benchmarks.s0_w2_scale --output /tmp/s0-w2.json
+Each case runs in its own process on this checkout. Compare revisions by
+running this script in each revision's own checkout, old/new/old. Run only
+after other benchmarks/checks have finished. The process snapshots in the
+JSON are evidence to inspect, not an automatic guarantee of a quiet host.
 """
 
 from __future__ import annotations
 
 import argparse
 import gc
-import io
 import json
 import os
 import random
 import statistics
 import subprocess
 import sys
-import tarfile
-import tempfile
 import time
 from pathlib import Path
 
 
 def lookup():
-    from netlab_sim.model.lpm import PrefixTable
+    from netlab_sim._model.lpm import PrefixTable
 
     results = {}
     for bits in (32, 128):
@@ -91,7 +90,7 @@ def lookup():
 def converge():
     import tracemalloc
 
-    from netlab_sim.model.network import Network
+    from netlab_sim._model.network import Network
 
     count = 2000
     net = Network(seed=1)
@@ -131,7 +130,6 @@ def processes():
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--baseline', default='0e5b299')
     parser.add_argument('--output', type=Path)
     parser.add_argument(
         '--cases',
@@ -139,65 +137,40 @@ def main():
         choices=('lookup', 'converge'),
         default=('lookup', 'converge'),
     )
-    parser.add_argument('--source', type=Path)
     parser.add_argument('--case', choices=('lookup', 'converge'))
     args = parser.parse_args()
     if args.case:
-        assert args.source is not None
-        sys.path.insert(0, str(args.source))
-        # No NetLab-Sim import is allowed before selecting the source snapshot.
         data = lookup() if args.case == 'lookup' else converge()
         import netlab_sim
 
         print(json.dumps({'source': netlab_sim.__file__, 'data': data}))
         return
-    assert args.output is not None, '--output is required for the comparison'
+    assert args.output is not None, '--output is required'
     repo = Path(__file__).resolve().parents[1]
-    baseline = subprocess.check_output(
-        ['git', 'rev-parse', args.baseline], cwd=repo, text=True
-    ).strip()
-    archive = subprocess.check_output(
-        ['git', 'archive', '--format=tar', baseline, 'netlab_sim'], cwd=repo
-    )
-    result: dict[str, object] = {'baseline': baseline, 'python': sys.version}
+    result: dict[str, object] = {'python': sys.version}
     runs = []
     result['runs'] = runs
-    with tempfile.TemporaryDirectory(prefix='netlab-sim-s0-w2-') as temporary:
-        old = Path(temporary)
-        with tarfile.open(fileobj=io.BytesIO(archive)) as source:
-            source.extractall(old, filter='data')
-        for case in args.cases:
-            for label, path in (('old-1', old), ('new', repo), ('old-2', old)):
-                print(f'{case} {label}', flush=True)
-                before = processes()
-                uptime_before = subprocess.check_output(['uptime'], text=True).strip()
-                data = subprocess.check_output(
-                    [
-                        sys.executable,
-                        str(Path(__file__).resolve()),
-                        '--source',
-                        str(path),
-                        '--case',
-                        case,
-                    ],
-                    cwd=path,
-                    env={**os.environ, 'PYTHONHASHSEED': '0'},
-                    text=True,
-                )
-                runs.append(
-                    {
-                        'case': case,
-                        'label': label,
-                        'uptime_before': uptime_before,
-                        'uptime_after': subprocess.check_output(
-                            ['uptime'], text=True
-                        ).strip(),
-                        'processes_before': before,
-                        'processes_after': processes(),
-                        **json.loads(data),
-                    }
-                )
-                args.output.write_text(json.dumps(result, indent=2) + '\n')
+    for case in args.cases:
+        print(case, flush=True)
+        before = processes()
+        uptime_before = subprocess.check_output(['uptime'], text=True).strip()
+        data = subprocess.check_output(
+            [sys.executable, '-m', 'benchmarks.s0_w2_scale', '--case', case],
+            cwd=repo,
+            env={**os.environ, 'PYTHONHASHSEED': '0'},
+            text=True,
+        )
+        runs.append(
+            {
+                'case': case,
+                'uptime_before': uptime_before,
+                'uptime_after': subprocess.check_output(['uptime'], text=True).strip(),
+                'processes_before': before,
+                'processes_after': processes(),
+                **json.loads(data),
+            }
+        )
+        args.output.write_text(json.dumps(result, indent=2) + '\n')
 
 
 if __name__ == '__main__':

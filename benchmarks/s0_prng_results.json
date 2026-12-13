@@ -46,32 +46,32 @@
           "objects": 7505
         },
         {
-          "site": "/Users/networmix/.superset/worktrees/NetSim/s0/prng/netsim/model/state.py:236",
+          "site": "netsim/model/state.py:236",
           "bytes": 525280,
           "objects": 5010
         },
         {
-          "site": "/Users/networmix/.superset/worktrees/NetSim/s0/prng/netsim/model/state.py:1086",
+          "site": "netsim/model/state.py:1086",
           "bytes": 517800,
           "objects": 10000
         },
         {
-          "site": "/Users/networmix/.superset/worktrees/NetSim/s0/prng/netsim/model/state.py:1003",
+          "site": "netsim/model/state.py:1003",
           "bytes": 420840,
           "objects": 7515
         },
         {
-          "site": "/Users/networmix/.superset/worktrees/NetSim/s0/prng/netsim/runtime/timeline.py:508",
+          "site": "netsim/runtime/timeline.py:508",
           "bytes": 358860,
           "objects": 3715
         },
         {
-          "site": "/Users/networmix/.superset/worktrees/NetSim/s0/prng/netsim/model/state.py:1040",
+          "site": "netsim/model/state.py:1040",
           "bytes": 259520,
           "objects": 5
         },
         {
-          "site": "/Users/networmix/.superset/worktrees/NetSim/s0/prng/netsim/model/state.py:1021",
+          "site": "netsim/model/state.py:1021",
           "bytes": 160128,
           "objects": 2503
         }
@@ -104,37 +104,37 @@
           "objects": 7505
         },
         {
-          "site": "/Users/networmix/.superset/worktrees/NetSim/s0/prng/netsim/model/state.py:236",
+          "site": "netsim/model/state.py:236",
           "bytes": 525280,
           "objects": 5010
         },
         {
-          "site": "/Users/networmix/.superset/worktrees/NetSim/s0/prng/netsim/model/state.py:1086",
+          "site": "netsim/model/state.py:1086",
           "bytes": 517800,
           "objects": 10000
         },
         {
-          "site": "/Users/networmix/.superset/worktrees/NetSim/s0/prng/netsim/model/state.py:1003",
+          "site": "netsim/model/state.py:1003",
           "bytes": 420840,
           "objects": 7515
         },
         {
-          "site": "/Users/networmix/.superset/worktrees/NetSim/s0/prng/netsim/runtime/timeline.py:508",
+          "site": "netsim/runtime/timeline.py:508",
           "bytes": 352544,
           "objects": 3517
         },
         {
-          "site": "/Users/networmix/.superset/worktrees/NetSim/s0/prng/netsim/model/state.py:1040",
+          "site": "netsim/model/state.py:1040",
           "bytes": 259520,
           "objects": 5
         },
         {
-          "site": "/Users/networmix/.superset/worktrees/NetSim/s0/prng/netsim/model/state.py:1021",
+          "site": "netsim/model/state.py:1021",
           "bytes": 160128,
           "objects": 2503
         },
         {
-          "site": "/Users/networmix/.superset/worktrees/NetSim/s0/prng/netsim/model/state.py:1018",
+          "site": "netsim/model/state.py:1018",
           "bytes": 140280,
           "objects": 2505
         }
@@ -172,32 +172,32 @@
           "objects": 7505
         },
         {
-          "site": "/Users/networmix/.superset/worktrees/NetSim/s0/prng/netsim/model/state.py:236",
+          "site": "netsim/model/state.py:236",
           "bytes": 525280,
           "objects": 5010
         },
         {
-          "site": "/Users/networmix/.superset/worktrees/NetSim/s0/prng/netsim/model/state.py:1086",
+          "site": "netsim/model/state.py:1086",
           "bytes": 517800,
           "objects": 10000
         },
         {
-          "site": "/Users/networmix/.superset/worktrees/NetSim/s0/prng/netsim/model/state.py:1003",
+          "site": "netsim/model/state.py:1003",
           "bytes": 420840,
           "objects": 7515
         },
         {
-          "site": "/Users/networmix/.superset/worktrees/NetSim/s0/prng/netsim/runtime/timeline.py:508",
+          "site": "netsim/runtime/timeline.py:508",
           "bytes": 358860,
           "objects": 3715
         },
         {
-          "site": "/Users/networmix/.superset/worktrees/NetSim/s0/prng/netsim/model/state.py:1040",
+          "site": "netsim/model/state.py:1040",
           "bytes": 259520,
           "objects": 5
         },
         {
-          "site": "/Users/networmix/.superset/worktrees/NetSim/s0/prng/netsim/model/state.py:1021",
+          "site": "netsim/model/state.py:1021",
           "bytes": 160128,
           "objects": 2503
         }
@@ -292,7 +292,7 @@
         {
           "pid": 21666,
           "cpu": 36.3,
-          "command": "/Users/networmix/.local/bin/claude"
+          "command": "claude"
         }
       ]
     },
@@ -504,7 +504,7 @@
         {
           "pid": 21666,
           "cpu": 21.5,
-          "command": "/Users/networmix/.local/bin/claude"
+          "command": "claude"
         }
       ]
     },
@@ -876,7 +876,7 @@
         {
           "pid": 8167,
           "cpu": 27.5,
-          "command": "/Users/networmix/.local/state/fnm_multishells/70983_1790458684558/bin/node"
+          "command": "node"
         }
       ]
     },
@@ -887,7 +887,7 @@
         {
           "pid": 8167,
           "cpu": 207.7,
-          "command": "/Users/networmix/.local/state/fnm_multishells/70983_1790458684558/bin/node"
+          "command": "node"
         },
         {
           "pid": 590,
@@ -903,7 +903,7 @@
         {
           "pid": 8167,
           "cpu": 161.8,
-          "command": "/Users/networmix/.local/state/fnm_multishells/70983_1790458684558/bin/node"
+          "command": "node"
         },
         {
           "pid": 590,
@@ -972,7 +972,7 @@
       },
       "competing_processes": [
         "/Applications/Superset.app/Contents/Frameworks/Superset Helper (Renderer).app/Contents/MacOS/Superset Helper (Renderer)",
-        "/Users/networmix/.local/state/fnm_multishells/70983_1790458684558/bin/node",
+        "node",
         "/opt/homebrew/Cellar/python@3.14/3.14.5/Frameworks/Python.framework/Versions/3.14/Resources/Python.app/Contents/MacOS/Python",
         "/usr/libexec/PerfPowerServices"
       ]

@@ -4,9 +4,10 @@ from dataclasses import replace
 
 import pytest
 
-from netlab_sim.model import contracts as c
-from netlab_sim.model.addressing import MacAddress
-from netlab_sim.model.state import validate_immutable
+from netlab_sim._model import contracts as c
+from netlab_sim._model.addressing import MacAddress
+from netlab_sim._model.interfaces import AdminState
+from netlab_sim._model.state import validate_immutable
 from tests.model.test_network import A, build_diamond
 from tests.runtime.test_transport import bind, deliveries, pair, register
 
@@ -127,16 +128,16 @@ def test_drain_close_versus_abort_inflight(operation, delivered, reason):
 
 
 def test_backpressure_is_explicit_and_accepted_data_is_not_lost():
-    sim, ga, _, cid = open_pair(queue_limit=2, byte_limit=5)
+    sim, ga, _, cid = open_pair(queue_limit=2, size_limit=5)
     sim.run_until(0.125)
     assert message(sim, ga, cid, 'a', size=3) is None
     assert message(sim, ga, cid, 'bytes', size=3).reason == c.OVERFLOW
     assert message(sim, ga, cid, 'b', size=2) is None
     assert message(sim, ga, cid, 'count').reason == c.OVERFLOW
-    assert sim.transport.budget()['queued_bytes'] == 5
+    assert sim.transport.budget()['queued_size'] == 5
     sim.run_until(0.25)
     assert [(e.payload, e.seq) for _, _, e in deliveries(sim)] == [('a', 0), ('b', 1)]
-    assert sim.transport.budget()['queued_bytes'] == 0
+    assert sim.transport.budget()['queued_size'] == 0
 
 
 def test_reset_invalidates_incarnation_and_notifies_peer():
@@ -188,7 +189,7 @@ def routed():
 def test_one_way_outage_stalls_in_order_and_recovers_with_fresh_times():
     sim, ga, gb, cid, routers = routed()
     assert sim.state.transport.connections[cid].deps == ('R1', 'R2', 'R3', 'R4')
-    routers['R1']['Po1'].admin_down()
+    routers['R1'].interface('Po1').configure(admin=AdminState.DOWN)
     sim.settle()
     conn = sim.state.transport.connections[cid]
     assert not conn.a_to_b_reachable and conn.b_to_a_reachable
@@ -198,7 +199,7 @@ def test_one_way_outage_stalls_in_order_and_recovers_with_fresh_times():
     message(sim, gb, cid, 'reverse', device='R2')
     sim.run_until(0.625)
     assert [e.payload for _, _, e in deliveries(sim)] == ['reverse']
-    routers['R1']['Po1'].admin_up()
+    routers['R1'].interface('Po1').configure(admin=AdminState.UP)
     sim.settle()
     assert sim.state.transport.connections[cid].a_to_b_reachable
     sim.run_until(0.75)
@@ -269,7 +270,7 @@ def test_seed_determinism():
 def test_endpoint_address_moved_to_another_interface_invalidates_session():
     sim, ga, _, cid, routers = routed()
     with sim.network.batch():
-        routers['R1']['lo0'].configure(ipv4=[])
+        routers['R1'].interface('lo0').configure(ipv4=[])
         routers['R1'].add_loopback('replacement', ipv4=['10.0.0.1/32'])
     sim.settle()
     assert sim.state.transport.connections[cid].reason == c.RESET
@@ -291,7 +292,7 @@ def test_canceled_timeout_shells_are_periodically_compacted():
 
 @pytest.mark.parametrize('af', [4, 6])
 @pytest.mark.parametrize('compressed', [False, True])
-def test_gate_b_forward_step_paths_and_control_traffic_not_charged(af, compressed):
+def test_srv6_forward_step_paths_and_control_traffic_not_charged(af, compressed):
     from tests.model.test_forwarding_srv6 import path_network
 
     net, routers, _ = path_network(compressed=compressed)
@@ -388,7 +389,7 @@ def test_listener_reset_during_handshake_does_not_accept_old_request():
 
 
 def test_transport_publication_survives_observer_failure_exactly_once():
-    from netlab_sim.model.network import published_failure
+    from netlab_sim._model.network import published_failure
 
     sim, ga, _, cid = open_pair()
 
@@ -401,7 +402,7 @@ def test_transport_publication_survives_observer_failure_exactly_once():
         sim.run_until(0.125)
     assert published_failure(error.value)
     sim.network.on_delta.remove(fail)
-    sim.retry()
+    sim.pipeline.retry()
     sim.settle()
     assert len(events(sim, c.ESTABLISHED)) == 2
     assert message(sim, ga, cid, 'one') is None

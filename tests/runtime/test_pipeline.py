@@ -4,11 +4,11 @@ import dataclasses
 
 import pytest
 
-from netlab_sim import Environment
-from netlab_sim.model.network import Network
-from netlab_sim.model.state import StateDelta
-from netlab_sim.runtime import pipeline as coordinator
-from netlab_sim.runtime.pipeline import COALESCE, DEBOUNCE, Kind, Pipeline, build_kinds
+from netlab_sim._core import Environment, Timeout
+from netlab_sim._model.network import Network
+from netlab_sim._model.state import StateDelta
+from netlab_sim._runtime import pipeline as coordinator
+from netlab_sim._runtime.pipeline import COALESCE, DEBOUNCE, Kind, Pipeline, build_kinds
 
 
 def pipeline(mode=DEBOUNCE, run=None):
@@ -76,7 +76,7 @@ def test_interleaved_normal_event_respects_round_frontier():
     pipe = Pipeline(env, Network(), [first, last])
     pipe.schedule_entity(last, 'initial', 0, 0)
     env.step()  # The higher band ran, but ROUND_END has not run yet.
-    normal = env.timeout(0)
+    normal = Timeout(env, 0)
     assert normal.callbacks is not None
     normal.callbacks.append(lambda _: pipe.mark(first, {'interleaved'}, env.now))
     env.run()

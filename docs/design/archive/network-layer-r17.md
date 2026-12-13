@@ -1833,7 +1833,7 @@ configuration.
    64-router cost is dominated by full local FIB rebuilds: 164k prefix
    resolutions in the qualification run).
 4. **After Gate C** (each its own review). Open/R and BGP are planned in
-   `/Users/networmix/.claude/plans/netsim-protocols.md` (revision 8,
+   `docs/design/archive/protocols-r8.md` (revision 8,
    2026-09-27, after internal adversarial reviews). It targets modern FRR,
    keeps FRR 10.5 as a settings preset, and adds a per-node settings system.
    It integrates the routing-policy plan in `NetSim/docs/plans/` (a shared

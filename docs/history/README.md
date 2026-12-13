@@ -18,6 +18,14 @@ agents. The T slices are scale fixes made after Gate A. S0 is scale hygiene
 before the Open/R and BGP work. Benchmark scripts and raw results are in
 [`benchmarks/`](../../benchmarks).
 
+## Model time studies
+
+| Report | Topic |
+|---|---|
+| [S-2](s-2-time-coverage-and-gates.md) | Attached stop statuses and admission through a caller-provided gate |
+| [S-3](s-3-common-answers.md) | Checked time-answer documents and atomic CLI publication |
+| [S-4](s-4-model-entry.md) | Model documents and native time studies |
+
 ## Project identity, 2026-10-31
 
 | Report | Topic |
@@ -59,3 +67,24 @@ T5, oracle reuse (`scale/t5-oracle-reuse`), has no report.
 | [W3](s0-w3-prng.md) | Compact agent PRNG | Updated for the seed lifecycle fix of 2026-10-02 |
 
 New reports go in this directory as `<slice>-<topic>.md`, with a row here.
+
+## Routing timers
+
+| Report | Topic |
+| --- | --- |
+| [Routing timers](st-t-timers.md) | Carrier detection, oracle SPF, FIB installation and local repair |
+| [Routing domains](st7-routing-domains.md) | Per-flow transit eligibility and local router timing |
+| [Timed effects](st-e-timed-effects.md) | Circuit faults, gray failures, maintenance and coverage |
+
+## Flow placement
+
+| Report | Topic |
+| --- | --- |
+| [Traffic accounting](st-f-traffic-accounting.md) | Payload rates, loop shares and discrete delivery |
+
+
+## Model time questions
+
+| Report | Topic |
+|---|---|
+| [Model time adapter](st12-model-time-questions.md) | Model time questions and recorded forwarding |

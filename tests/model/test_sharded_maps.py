@@ -7,8 +7,8 @@ import sys
 
 import pytest
 
-from netlab_sim.model.derive import bump_epochs
-from netlab_sim.model.state import (
+from netlab_sim._model.derive import bump_epochs
+from netlab_sim._model.state import (
     Allocators,
     DeviceState,
     NetworkState,
@@ -36,7 +36,10 @@ def test_one_device_delta_and_epochs_probe_only_changed_shards():
         old,
         devices=old.devices.set(
             keys[0],
-            dataclasses.replace(dev, config=dataclasses.replace(dev.config, seed=7)),
+            # Use a resolver input. A device's hashing seed does not dirty its FIB.
+            dataclasses.replace(
+                dev, config=dataclasses.replace(dev.config, srv6_hop_limit=32)
+            ),
         ),
     )
     CountingKey.probes = 0
@@ -247,7 +250,7 @@ def test_iteration_handles_incomparable_keys_and_is_hash_seed_independent(monkey
     assert list(m.keys()) == keys
     assert list(m.values()) == list(range(4))
     script = """
-from netlab_sim.model.state import PMap
+from netlab_sim._model.state import PMap
 m = PMap((f'r{i}', i) for i in range(700))
 m = m.remove('r10').set('r10', -1).set('r1', 42)
 assert list(m) == [f'r{i}' for i in range(700) if i != 10] + ['r10']
@@ -264,7 +267,7 @@ print(list(m.items()))
 
 
 def test_placement_cache_comparison_is_shard_scoped():
-    from netlab_sim.model.flows import DepToken, _same_cache
+    from netlab_sim._model.flows import DepToken, _same_cache
     from tests.model.test_network import build_diamond
 
     net, _ = build_diamond()
@@ -292,9 +295,9 @@ def test_placement_cache_comparison_is_shard_scoped():
 
 
 def test_timeline_route_comparison_does_not_enumerate_whole_row_map(monkeypatch):
-    from netlab_sim.model.contracts import STATIC
-    from netlab_sim.model.routing import Nexthop, RibState, Route, rib_apply
-    from netlab_sim.runtime.timeline import RouteEvent, _route_events
+    from netlab_sim._model.contracts import STATIC
+    from netlab_sim._model.routing import Nexthop, RibState, Route, rib_apply
+    from netlab_sim._runtime.timeline import RouteEvent, _route_events
 
     rows = tuple(
         Route((i, 32), 4, STATIC, 1, (Nexthop.blackhole(),)) for i in range(2000)

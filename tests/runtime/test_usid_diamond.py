@@ -2,13 +2,13 @@
 
 import pytest
 
-from netlab_sim import Environment
-from netlab_sim.model import flows
-from netlab_sim.model import forwarding as fw
-from netlab_sim.model import srv6 as sr
-from netlab_sim.model.hashing import flow_label_for
-from netlab_sim.model.packets import FlowKey, frame_bytes
-from netlab_sim.runtime import Simulation
+from netlab_sim._core import Environment
+from netlab_sim._model import flows
+from netlab_sim._model import forwarding as fw
+from netlab_sim._model import srv6 as sr
+from netlab_sim._model.hashing import flow_label_for
+from netlab_sim._model.packets import FlowKey, frame_size
+from netlab_sim._runtime import Simulation
 from tests.model.test_usid import (
     diamond,
     form_path,
@@ -55,12 +55,13 @@ def test_sid_forms_reach_the_intended_edges_in_probes_hash_placement_and_send(
     trace = net.trace('R1', packet)
     assert (trace.outcome, trace.path) == (fw.DELIVER, (*path, 'R9'))
     sizes = [1098, 1098, 1034] if form == 'two-blocks' else [1074, 1074, 1034]
-    assert [frame_bytes(h.packet) for h in trace.hops[:3]] == sizes
+    assert [frame_size(h.packet) for h in trace.hops[:3]] == sizes
     report = net.placement
     assert report.delivered_total == 100e6 and not report.dropped_by_reason
     edges = [h.edge_id for h in trace.hops[:3]]
     for edge, size in zip(edges, sizes, strict=True):
-        assert report.offered[edge] == pytest.approx(100e6 * size / 1000)
+        assert report.wire_offered[edge] == pytest.approx(100e6 * size / 1000)
+        assert report.offered[edge] == pytest.approx(100e6)
         assert report.carried[edge] == report.offered[edge]
     assert all(
         load == 0 for edge, load in enumerate(report.offered) if edge not in edges
@@ -90,8 +91,8 @@ def test_per_edge_wire_loads_follow_actual_encoding_and_decap(compressed, mode):
         [107.4e6, 107.4e6, 103.4e6] if compressed else [111.4e6, 111.4e6, 103.4e6]
     )
     edges = [links[1, 2].edge('R1'), links[2, 4].edge('R2'), links[4, 9].edge('R4')]
-    assert [report.offered[e] for e in edges] == pytest.approx(expected)
-    assert [report.carried[e] for e in edges] == pytest.approx(expected)
+    assert [report.wire_offered[e] for e in edges] == pytest.approx(expected)
+    assert [report.wire_carried[e] for e in edges] == pytest.approx(expected)
     assert all(load == 0 for e, load in enumerate(report.offered) if e not in edges)
     assert dict(report.demands['d'].edges) == dict.fromkeys(edges, 100e6)
 
@@ -120,7 +121,7 @@ def test_mtu_decisions_use_ip_stack_for_each_encoding(compressed, mode, af):
     if compressed:
         assert trace.outcome == fw.DELIVER
         assert report.delivered_total == 100e6 and not report.dropped_by_reason
-        assert report.offered[links[1, 2].edge('R1')] == pytest.approx(
+        assert report.wire_offered[links[1, 2].edge('R1')] == pytest.approx(
             107.4e6 if af == 4 else 109.4e6
         )
     else:
@@ -134,8 +135,8 @@ def test_mtu_decisions_use_ip_stack_for_each_encoding(compressed, mode, af):
 def test_psp_mtu_is_checked_after_popping_the_second_container_srh(psp):
     net, links = diamond(mtu=1084)
     install_path(net, loose_sids(net, psp=psp))
-    net['R3']['toR4'].configure(mtu=1060)
-    net['R4']['toR3'].configure(mtu=1060)
+    net.device('R3').interface('toR4').configure(mtu=1060)
+    net.device('R4').interface('toR3').configure(mtu=1060)
     net.add_demand('d', 'R1', '10.0.0.4', 100e6, mode=flows.HASH)
     net.converge()
     trace = net.trace('R1', inner_template().to_packet())
@@ -143,7 +144,9 @@ def test_psp_mtu_is_checked_after_popping_the_second_container_srh(psp):
         assert trace.outcome == fw.DELIVER
         assert trace.hops[2].packet.srh is None
         assert net.placement.delivered_total == 100e6
-        assert net.placement.offered[links[3, 4].edge('R3')] == pytest.approx(107.4e6)
+        assert net.placement.wire_offered[links[3, 4].edge('R3')] == pytest.approx(
+            107.4e6
+        )
     else:
         assert (trace.path, trace.reason) == (('R1', 'R2', 'R3'), fw.MTU_EXCEEDED)
         assert net.placement.delivered_total == 0
@@ -161,7 +164,7 @@ def test_hash_flow_label_derivation_is_identical_with_and_without_srh():
                 packet = inner_template(af, sport=sport, dscp=17).to_packet()
                 trace = net.trace('R1', packet)
                 assert trace.outcome == fw.DELIVER
-                expected = flow_label_for(FlowKey.from_packet(packet), 0)
+                expected = flow_label_for(FlowKey.from_packet(packet))
                 encoding_labels.append(expected)
                 for hop in trace.hops[:2]:
                     assert hop.packet.flow_label == expected
@@ -180,12 +183,12 @@ def test_inflight_sid_withdrawal_and_restore_are_visible(compressed):
     sim = Simulation(Environment(), net)
     packet = inner_template().to_packet()
     process = sim.send('R1', packet)
-    sim.at(0.5, lambda: net['R2'].remove_local_sid(sids[1].sid))
+    sim.at(0.5, lambda: net.device('R2').remove_local_sid(sids[1].sid))
     sim.env.run(until=process)
     assert sim.env.now == 1
     assert (process.value.path, process.value.reason) == (('R1', 'R2'), sr.SID_UNKNOWN)
     # Recreate the same explicit address. The encoded packet is valid again.
-    net['R2'].add_local_sid(
+    net.device('R2').add_local_sid(
         sr.END_X,
         sid=sids[1].sid,
         structure=sids[1].structure,
@@ -203,9 +206,9 @@ def test_delayed_carrier_and_fib_expose_stale_program_before_sid_withdrawal():
     net, links = diamond()
     sids = strict_sids(net)
     install_path(net, sids)
-    net['R2'].configure(fib_delay=0.5)
+    net.device('R2').configure(fib_update_time=0.5)
     for node, peer in ((2, 4), (4, 2)):
-        net[f'R{node}'][f'toR{peer}'].configure(
+        net.device(f'R{node}').interface(f'toR{peer}').configure(
             carrier_delay_down=0.25, carrier_delay_up=0.25
         )
     net.add_demand('d', 'R1', '10.0.0.4', 100e6, mode=flows.HASH)
@@ -213,18 +216,18 @@ def test_delayed_carrier_and_fib_expose_stale_program_before_sid_withdrawal():
     packet = inner_template().to_packet()
     sim.at(1, links[2, 4].fail)
     sim.run_until(1.1)
-    assert net['R2'].node.srv6_sids.sids[sids[1].sid].adjacency_up
+    assert net.device('R2').node.srv6_sids.sids[sids[1].sid].adjacency_up
     assert net.trace('R1', packet).reason == fw.LINK_DOWN
     sim.run_until(1.3)
-    assert not net['R2'].node.srv6_sids.sids[sids[1].sid].adjacency_up
-    assert net['R2'].fib(6).lookup(sids[1].sid).action == fw.SRV6_LOCAL
+    assert not net.device('R2').node.srv6_sids.sids[sids[1].sid].adjacency_up
+    assert net.device('R2').fib(6).lookup(sids[1].sid).action == fw.SRV6_LOCAL
     assert net.trace('R1', packet).reason == fw.EGRESS_DOWN
     sim.run_until(1.8)
     assert net.trace('R1', packet).reason == sr.SID_UNKNOWN
     assert dict(net.placement.dropped_by_reason) == {sr.SID_UNKNOWN: 100e6}
     sim.at(2, links[2, 4].restore)
     sim.run_until(2.8)
-    assert net['R2'].node.srv6_sids.sids[sids[1].sid].adjacency_up
+    assert net.device('R2').node.srv6_sids.sids[sids[1].sid].adjacency_up
     assert net.trace('R1', packet).outcome == fw.DELIVER
     assert net.placement.delivered_total == 100e6
     settled = net.fork()
@@ -238,7 +241,7 @@ def test_policy_counterpart_timed_delivery_and_placement(mode):
     policy = install_policy_path(net, strict_sids(net), symbolic=True, destination=9)
     net.add_demand('d', 'R1', '10.0.0.9', 100e6, mode=mode)
     sim = Simulation(Environment(), net)
-    assert net['R1'].node.srv6_policies.states[policy.key].status == sr.POLICY_UP
+    assert net.device('R1').node.srv6_policies.states[policy.key].status == sr.POLICY_UP
     process = sim.send('R1', inner_template(destination=9).to_packet())
     sim.env.run(until=process)
     assert (process.value.outcome, process.value.path) == (
@@ -246,9 +249,9 @@ def test_policy_counterpart_timed_delivery_and_placement(mode):
         ('R1', 'R2', 'R4', 'R9'),
     )
     assert process.value.hops[0].packet.dst == ip('5f00:0:e002:e104::')
-    assert [frame_bytes(h.packet) for h in process.value.hops[:3]] == [1074, 1074, 1034]
+    assert [frame_size(h.packet) for h in process.value.hops[:3]] == [1074, 1074, 1034]
     assert net.placement.delivered_total == 100e6
     assert [
-        net.placement.offered[links[a, b].edge(f'R{a}')]
+        net.placement.wire_offered[links[a, b].edge(f'R{a}')]
         for a, b in ((1, 2), (2, 4), (4, 9))
     ] == pytest.approx([107.4e6, 107.4e6, 103.4e6])
