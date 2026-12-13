@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.2.0 - 2026-12-13
 
 - **BREAKING — Public interface**: The public interface is
   `netlab_sim.frontend` (`run`, `Outputs`, `GateRequest`) and the
@@ -83,7 +83,7 @@
   refusal keeps typed evidence for each blocking question. A refusal keeps
   the covered prefix.
 - **BREAKING — Model time answers**: The `model` extra requires
-  `netlab-model>=0.3.0.dev1,<0.4` and no longer accepts 0.2. NetLab-Model
+  `netlab-model>=0.3.0,<0.4` and no longer accepts 0.2. NetLab-Model
   refuses per-demand `exclude` on time questions. A `TimeRunResult` from `run` has no `case`:
   NetLab-Model writes each run's source case, with the causes active at
   zero, their joint consequences and the chance or count. An outage active

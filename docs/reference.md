@@ -4,7 +4,7 @@ Details of answering model time questions that are too long for the README.
 
 ## Model time questions
 
-Install `netlab-sim[model]`, which requires `netlab-model>=0.3.0.dev1,<0.4`.
+Install `netlab-sim[model]`, which requires `netlab-model>=0.3.0,<0.4`.
 Importing the simulation core does not load NetLab-Model or NetGraph.
 
 ```python

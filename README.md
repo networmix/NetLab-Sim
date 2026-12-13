@@ -17,7 +17,7 @@ Python 3.11+, including free-threaded builds.
 pip install "netlab-sim[model] @ git+https://github.com/networmix/NetLab-Sim"
 ```
 
-The `model` extra requires `netlab-model>=0.3.0.dev1,<0.4`. NetLab-Sim
+The `model` extra requires `netlab-model>=0.3.0,<0.4`. NetLab-Sim
 imports as `netlab_sim` and does not depend on NetGraph.
 
 ## Answer a time question
