@@ -1,5 +1,8 @@
 # Routing domains and shortest paths
 
+This page describes the internal routing oracle. The [model interface](../reference.md#model-time-questions)
+accepts at most one routing domain.
+
 The oracle reads one learned physical topology per address family. For each
 flow, the set of barred routers is derived from its endpoints and routing
 domain membership, using the transit rule: a router is eligible for a flow

@@ -1,9 +1,11 @@
 # Development
 
-- Setup: `bash .superset/workspace.sh setup`. Each worktree gets its own venv;
-  setup does not replace the Git hooks shared by worktrees.
+- Setup: `bash .superset/workspace.sh setup`. Each worktree gets its own venv.
+  Setup leaves shared Git hooks alone. Add the `model` extra for time-question
+  tests and NetGraph for replay as described in the [README](README.md#development)
+  and [reference](docs/reference.md#installed-wheel-checks).
 - Superset **Run**: `bash .superset/workspace.sh check` runs lint, types and
-  all tests with coverage (`make check-ci`).
+  the tests available with the installed dependencies, with coverage (`make check-ci`).
 - `make qt` runs the tests without coverage, slow tests or benchmarks;
   `venv/bin/python -m pytest --no-cov --benchmark-enable tests/test_benchmarks.py`
   reports timings.
@@ -26,8 +28,7 @@ on the same quiet machine. Local checks do not replace CI.
   that delivers or changes an item updates its row in the same commit.
 - Docstrings and comments state behaviour. They do not cite plans, reviews
   or milestones that live outside this repository.
-- A slice's report goes in `docs/history/` as `<slice>-<topic>.md`, with a
-  row in its README: what changed, the evidence, measurements and limits.
-  Leave out process notes such as worktrees, ownership and log paths.
-- `tests/` holds tests, fixtures and test data. Benchmark scripts and their
-  raw results go in `benchmarks/`.
+- Keep implementation notes about current rules, examples and limits under
+  `docs/history/`. Link them from its README.
+- Keep tests, fixtures and test data under `tests/`. Keep benchmark drivers
+  and raw measurements under `benchmarks/`.

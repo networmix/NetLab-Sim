@@ -2,13 +2,13 @@
 
 Capacity, utilization and directed placement loads count payload bit/s.
 Wire rates are available separately from placement and follow the actual
-headers on each leg. Packet length and MTU decisions did not change.
+headers on each leg.
 
 The [basis test](../../tests/model/test_traffic_basis.py) places 10 Gb/s on
 a link of 10 Gb/s with both fluid and hash forwarding. It checks full
 delivery, no congestion and a wire rate of 10.34 Gb/s for the same traffic.
 [SRv6 tests](../../tests/model/test_flows_srv6.py) check that adding and
-removing headers changes only the wire-rate reading. No timing measurements.
+removing headers changes only the wire-rate reading.
 
 Fluid shares keep their path until the first repeated forwarding state.
 The [timed witnesses](../../tests/runtime/test_flow_lane.py) check loss of

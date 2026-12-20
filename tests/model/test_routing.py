@@ -130,9 +130,8 @@ def routing_fingerprints(kind):
     ],
 )
 def test_routing_matches_pre_index_fingerprints(kind, expected):
-    # FIBs and RouteEvents keep their baseline digests. The placement digest
-    # changes for payload rates, zero capacity on failed directions, edges
-    # attributed per demand in shared classes and whole-bit split remainders.
+    # The placement digest covers payload rates, zero capacity on failed
+    # directions, per-demand edges in shared classes and split remainders.
     assert routing_fingerprints(kind) == expected
 
 
@@ -618,6 +617,65 @@ class TestResolver:
         assert fib.lookup(A('10.0.0.7')) is None
         seven = static('10.0.0.7/32', [Nexthop.via('x')]).key
         assert outcome.rows[seven].reason == rt.AMBIGUOUS_ACTION
+
+    def _check_static_routes(self, monkeypatch, routes, installed):
+        af = AddressFamily.IPV4
+        peer = A('10.9.0.1')
+        rib = rib_apply(RibState.empty(af), add=tuple(routes))
+        ctx = _Ctx({af: rib}, usable=('eth1',), neighbors={('eth1', peer): 0x22})
+        # The prefix index sorts its keys independently of insertion order.
+        for order in (routes, routes[::-1]):
+            monkeypatch.setattr(
+                RibState,
+                'all_prefixes',
+                lambda self, order=order: [r.prefix for r in order],
+            )
+            fib, outcome = _resolve(rib, ctx)
+            assert {(net, plen) for net, plen, _ in fib.entries.items()} == {
+                r.prefix for r in installed
+            }
+            for route in routes:
+                if route not in installed:
+                    assert row_status(1, outcome, route.key) == (
+                        'NOT_INSTALLED',
+                        rt.UNRESOLVED,
+                    )
+                    continue
+                entry = fib.entries.get(*route.prefix)
+                assert entry.action == fw.FORWARD
+                assert entry.contributing == (route.key,)
+                assert outcome.rows[route.key] == rt.RowOutcome(
+                    route.key, rt.INSTALLED, group_id=entry.group_id
+                )
+                assert fib.group(entry).adjacencies == (
+                    fw.Adjacency('eth1', peer, 0x22, 1, af=af),
+                )
+
+    def test_recursive_depth_is_counted_from_each_prefix(self, monkeypatch):
+        af = AddressFamily.IPV4
+        chain = [
+            static(f'10.0.0.{i}/32', [Nexthop.recursive(A(f'10.0.0.{i + 1}'), af)])
+            for i in range(1, 10)
+        ]
+        chain.append(static('10.0.0.10/32', [Nexthop.via('eth1', A('10.9.0.1'), af)]))
+        # X5..X10 need at most six prefixes. X3..X10 fit exactly eight,
+        # including the direct exit. X2 and X1 need nine and ten respectively.
+        self._check_static_routes(monkeypatch, chain[4:], chain[4:])
+        self._check_static_routes(monkeypatch, chain, chain[2:])
+
+    def test_recursive_cycle_with_direct_exit_installs_both_prefixes(self, monkeypatch):
+        af = AddressFamily.IPV4
+        a = static(
+            '10.1.0.0/16',
+            [
+                Nexthop.via('eth1', A('10.9.0.1'), af),
+                Nexthop.recursive(A('10.2.0.1'), af),
+            ],
+        )
+        b = static('10.2.0.0/16', [Nexthop.recursive(A('10.1.0.1'), af)])
+        # Both install. A has a direct exit even though A -> B -> A loops.
+        # B -> A -> eth1 reaches that exit without revisiting B.
+        self._check_static_routes(monkeypatch, [a, b], [a, b])
 
     def test_recursion_guard_default_knob_and_fallthrough(self):
         rib = rib_apply(

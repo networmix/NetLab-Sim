@@ -90,7 +90,7 @@ class TestOracleIgp:
         # Interface subnets of remote devices are reachable too, own subnets are connected not igp.
         assert fib.lookup(A('10.1.24.1')).action == fw.FORWARD
         assert (A('10.1.13.0'), 31) not in {r.prefix for r in rows}
-        # IPv6 loopbacks are unreachable: no IPv6 forwarding on the links (Gate A IPv4-only fixture).
+        # IPv6 loopbacks are unreachable: no IPv6 forwarding on the IPv4-only links.
         assert not shortest_path_routes(net.state, 'R1', AddressFamily.IPV6)
 
     def test_reconverges_after_failure_and_is_canonical(self):

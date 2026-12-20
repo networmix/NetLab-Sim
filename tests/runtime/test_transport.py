@@ -1,4 +1,4 @@
-"""C3 channel regressions, with the C0/C1 inbox seam kept real."""
+"""Channel behaviour with delivery through the agent inbox."""
 
 import pytest
 

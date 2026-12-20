@@ -1,9 +1,8 @@
-"""T2 A/B/A payload: run with the same interpreter and PYTHONPATH per revision.
+"""Measure device construction using a batch when available.
 
-    PYTHONPATH=<revision> <python> benchmarks/batch.py devices --count 10000
+Use the same interpreter and point PYTHONPATH at the checkout under test.
 
-Imports are outside the timed region; each sample builds a fresh
-network. This script works on the pre-batch revision as well as the new code.
+Each sample builds a fresh network. Imports are outside the timed region.
 """
 
 from __future__ import annotations

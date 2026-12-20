@@ -397,7 +397,7 @@ def test_update_boundaries_advance_inputs_after_each_staged_change():
     a = net.add_device('a')
     epochs = []
     with net.batch():
-        # A timer setting alone no longer dirties a resolver epoch.
+        # A timer setting alone does not dirty a resolver epoch.
         a.configure(srv6_hop_limit=32)
         net.update(
             lambda root: epochs.append(

@@ -375,7 +375,7 @@ def test_ipv4_constant_smoke():
 
 
 class TestReviewRegressions:
-    """Defects found by the logging review, each pinned here."""
+    """Timeline logging for forwarding changes and retained records."""
 
     def test_fib_event_when_only_group_weights_change(self):
         from netlab_sim._model.addressing import to_int

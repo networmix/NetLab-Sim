@@ -16,7 +16,7 @@ def timed(fn):
 
 
 def ring(n):
-    """Ring with chords (degree 4), unnumbered, oracle IGP, a few demands; public API."""
+    """Unnumbered ring with chords, oracle IGP and eight demands."""
     net = Network()
     devs = [net.add_device(f'r{i:05}') for i in range(n)]
     for i, d in enumerate(devs):
@@ -64,7 +64,7 @@ for n in (32, 64, 128, 256):
     print(
         f'n={n:>4}: build {t_build:6.2f}s | initial converge {t_init:6.2f}s | no-op converge {t_noop:6.2f}s | Simulation() on converged {t_sim:6.2f}s | one failure {t_fail:6.2f}s | rib rows {rows}'
     )
-# R5 with the real API
+# Show the available prefix-table insertion methods.
 t = PrefixTable(32)
 name = [m for m in ('insert', 'add', 'put', 'set') if hasattr(t, m)]
 print('PrefixTable write method:', name)

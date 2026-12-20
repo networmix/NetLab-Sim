@@ -1,4 +1,4 @@
-"""S0: empty prefix tables allocate no per-table mask arrays."""
+"""Empty prefix tables allocate no per-table mask arrays."""
 
 import gc
 import tracemalloc

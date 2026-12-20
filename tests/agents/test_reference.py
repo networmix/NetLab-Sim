@@ -1,4 +1,4 @@
-"""Oracle-free reference protocol acceptance and cross-slice regressions."""
+"""Reference protocol behaviour without the routing oracle."""
 
 import pytest
 

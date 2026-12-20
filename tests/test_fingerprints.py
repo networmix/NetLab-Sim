@@ -67,7 +67,7 @@ def fingerprint(net: Network) -> str:
                 obj.append((name, int(af), n_, p_, e.action, adj))
     rep = net.state.placement
     if rep is not None:
-        # The historical baseline fingerprint used wire rates.
+        # Include the frame rates with headers in the fingerprint.
         obj.append(
             (
                 'placement',

@@ -15,5 +15,5 @@ do not publish a partial selection.
 [Adapter tests](../../tests/adapters/test_model_frontend.py) check covered
 prefixes, unavailable captures, concrete task targets and the typed evidence
 retained for each blocking gate question. The module derives routing actions
-from the mode and targets of an effective drain. The installed adapter lane
-checks the Sim wheel without NetGraph.
+from the mode and targets of an effective drain. The [installed wheel checks](../reference.md#installed-wheel-checks)
+use NetGraph to replay recorded forwarding tables.

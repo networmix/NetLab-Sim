@@ -1,7 +1,6 @@
 """Serial RIB microbenchmarks and forwarding fingerprints for an A/B/A run.
 
 Run with the same interpreter, selecting an archived baseline via --source.
-The supplied convergence script is copied to build/verify_converge.py separately.
 """
 
 import argparse

@@ -1,4 +1,4 @@
-"""B3 acceptance through configured SR-DBs, resolver and packet actions.
+"""Micro-SID forwarding through configured SR databases and packet actions.
 
 Expected addresses are hand-packed RFC 9800 section 6.2 vectors, independent
 of the encoder. The runtime companion reuses these configurations for timed
@@ -562,7 +562,7 @@ def test_transit_inner_decrement_and_outer_sid_budget_are_separate(compressed, a
 
 
 def install_policy_path(net, sids, *, symbolic=False, destination=4):
-    """Pending G5 counterpart: no direct Srv6Encap route is installed."""
+    """Steer traffic through a policy without installing a direct Srv6Encap route."""
     segments = (
         (sr.AdjSeg('R1', 'toR2'), sr.AdjSeg('R2', 'toR4'), sr.TermSeg('R4'))
         if symbolic

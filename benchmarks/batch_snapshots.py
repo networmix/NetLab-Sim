@@ -1,4 +1,4 @@
-"""A/B/A payload for T2B: route edits with explicit state reads in a batch.
+"""Measure route edits with explicit state reads in a batch.
 
 Run with the same interpreter and PYTHONPATH pointing to each revision.
 The initial topology/RIB build and final fingerprint are outside the timer.

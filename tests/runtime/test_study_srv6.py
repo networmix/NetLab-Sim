@@ -56,7 +56,7 @@ def test_status_fields_are_read_from_committed_state_without_inference():
     dev = net.device('R1')
     table = dev.node.srv6_policies
     key = next(iter(table.policies))
-    # Synthetic producer output tests the exporter, not G5 derivation.
+    # Synthetic policy observations isolate the exporter.
     value = sr.PolicyState(
         active_path=0,
         valid_lists=(),

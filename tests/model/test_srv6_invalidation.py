@@ -1,4 +1,4 @@
-"""Scoped SR consumers and the reproducible C2F commit-cost workload."""
+"""Scoped SR consumers and a workload for measuring commit cost."""
 
 from dataclasses import replace
 
@@ -174,10 +174,10 @@ def test_global_sid_inventory_and_missing_dependencies_keep_fallback(monkeypatch
 
 
 def benchmark():
-    """Run in both revisions: python -m tests.model.test_srv6_invalidation --benchmark.
+    """Measure an unrelated loopback edit on a fork of the converged ring.
 
-    Forks are excluded from the timed region. Each commit starts from the same
-    converged immutable root. No deferred convergence or protocol work is timed.
+    Run with ``venv/bin/python -m tests.model.test_srv6_invalidation --benchmark``.
+    The timed region excludes the fork and subsequent convergence.
     """
     import gc
     import json
@@ -201,7 +201,7 @@ def benchmark():
             gc.disable()
             start = time.perf_counter()
             try:
-                trial['r63'].add_loopback('unrelated', ipv4=['192.0.2.1/32'])
+                trial.device('r63').add_loopback('unrelated', ipv4=['192.0.2.1/32'])
             finally:
                 duration = time.perf_counter() - start
                 gc.enable()

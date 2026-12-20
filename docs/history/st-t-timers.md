@@ -3,8 +3,9 @@
 Physical loss, carrier detection, route computation and FIB installation are
 separate simulation events. The oracle learns the links of a failed device
 one by one. Each device computes at its first pending SPF deadline and
-installs the newest ready table at its first pending FIB deadline. Local
-repair prunes installed next hops at the sending device's detection.
+installs the newest ready table at its first pending FIB deadline.
+[Local repair](../reference.md#model-time-questions) skips failed next hops
+at local detection only if a usable member remains after hard drains.
 
 A router that recovers before any neighbour reports the outage keeps its
 tables. A reported outage clears them, and the router rebuilds them after
@@ -19,5 +20,5 @@ Local repair limits the loss in that diamond to 0.25 Gb. A short cut changes
 no FIB entries. Two cuts within one FIB installation window still install at the first
 deadline and lose 0.6 Gb.
 
-The native API has one oracle topology and per-device timers. It does not
-route by domain. No performance comparison was made.
+The native oracle shares its topology and per-device timers across
+[routing domains](st7-routing-domains.md).
