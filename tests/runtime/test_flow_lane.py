@@ -65,6 +65,38 @@ def lost(series, offer, start, end):
     )
 
 
+def test_explicit_placement_reads_native_link_capacity_without_demands():
+    net, _, links, _ = topology(('AB',), capacity=8)
+    link = links['AB']
+    edges = link.edge('A'), link.edge('B')
+    sim = Simulation(Environment(), net)
+    sim.at(0, link.fail)
+    sim.at(1, link.restore)
+    sim.run_until(0.5)
+    assert net.placement is None
+    report = net.place()
+    assert not report.demands
+    assert tuple(report.capacity[edge] for edge in edges) == (0, 0)
+    sim.run()
+    report = net.place()
+    assert not report.demands
+    assert tuple(report.capacity[edge] for edge in edges) == (8 * G, 8 * G)
+
+
+def test_removing_last_native_demand_clears_placement():
+    net, _, links, _ = topology(('AB',), capacity=8)
+    sim = Simulation(Environment(), net)
+    sim.at(0, lambda: net.add_demand('d', 'A', ip('B'), G))
+    sim.run()
+    edge = links['AB'].edge('A')
+    assert net.placement.demands['d'].delivered == G
+    assert net.placement.carried[edge] == G
+    sim.at(1, lambda: net.remove_demand('d'))
+    sim.run()
+    assert not net.placement.demands
+    assert net.placement.carried[edge] == 0
+
+
 def test_transient_loop_charges_only_the_closing_share():
     net, _, links, _ = topology(DIAMOND, fib={'B': 0.05})
     net.add_demand('d', 'B', ip('D'), 10 * G)

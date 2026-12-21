@@ -126,11 +126,11 @@ the shortest decimal spelling that reads back to the same binary value.
 NetLab-Model multiplies each demand's rate by its scale and rounds the offer
 up once to whole quanta. Sim uses that offer without further rounding.
 A Python float passed separately, such as a capture offset, keeps its
-exact binary value. Sim returns whole quantities as integers and exact
-nonintegral reductions as fractions. NetLab-Model checks time rows at
+exact binary value. Time table reductions use integers for whole quantities
+and exact fractions for nonintegral values. NetLab-Model checks time rows at
 attachment and when building the answers document.
 
-`Outputs` checks its values when it is built: `delivery` is `True` or
+`Outputs` checks `delivery` and `tables_at` when it is built. `delivery` is `True` or
 `False`, and `tables_at` is a sequence of `int`, finite `float` or
 `fractions.Fraction` offsets. Strings, byte strings and booleans are refused.
 An invalid offset is reported with its field and position, such as
@@ -157,6 +157,37 @@ An event's effective drain change names the hard and soft targets in force.
 The model's drain policy determines their metric changes and last-resort
 behavior, so the event does not repeat those actions. Releasing the last
 drain records empty target sets.
+
+### Direction load series
+
+Set `Outputs(loads=True)` to collect both directions of every wire, or
+pass a tuple such as `Outputs(loads=("A-C",))` to collect both directions
+of each listed link. The default `False` leaves collection off.
+`run` binds the selection through NetLab-Model before simulation. Use exact
+link addresses, including the member index of a counted link. NetLab-Model
+refuses empty tuples, duplicates and unresolved or ambiguous addresses.
+
+After `netlab_model.attach`, `study.scopes` holds the roster, and
+`run_result.loads` holds the corresponding series. For each scope,
+`series.directions[i]` gives the intervals for `roster.directions[i]`.
+An interval has `start`, `end`, `value` (traffic carried) and
+`capacity` (available capacity). Load intervals use exact `int` or
+`Fraction` values, including for whole quantities. Times are in the model's
+time unit, and traffic and capacity are in its rate unit. Intervals include their
+start and exclude their end. Equal neighbouring readings are merged.
+Every direction has readings only within the run's actual coverage.
+A side configured with zero capacity reads zero for both values.
+A hard drain or a drop can leave capacity available while traffic is zero.
+`series.loop_intervals` covers the times when any demand in the routing
+scope lost traffic to a loop. These intervals are available with delivery
+rows disabled and include loops outside the selected links.
+
+If the question's combined roster and series exceed the collection limit of
+16 MiB in estimated compact JSON bytes, all its studies omit `scopes` and
+`loads`. The live answer's
+`load_size_limit` gives the limit and the context in which it was exceeded.
+Loss, downtime, peak, requested delivery and captures remain available.
+This Python API requires NetLab-Model with time load series support.
 
 ### Supported routing
 

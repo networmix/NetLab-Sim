@@ -886,6 +886,43 @@ def test_one_way_and_inert_links_keep_zero_load_rows():
     )
 
 
+@pytest.mark.parametrize('sender, mask', [('A', 1), ('B', 2)])
+def test_direction_mask_follows_sim_endpoint_order(sender, mask):
+    from netlab_sim._adapter import ModelNetwork
+    from netlab_sim._core import Environment
+    from netlab_sim._loads import LoadCollector
+    from netlab_sim._runtime import Simulation
+
+    receiver = 'B' if sender == 'A' else 'A'
+    doc = model_document(
+        ('A-B',),
+        demands={
+            'd': {
+                'source': sender,
+                'destination': receiver,
+                'rate': 5,
+            }
+        },
+    )
+    doc['network']['links']['A-B']['ends'] = ['B', 'A']
+    doc['network']['links']['A-B']['capacity'] = {sender: 6, receiver: 0}
+    request = n.ask(n.build_model(doc), 'time')
+    adapter = ModelNetwork(request)
+    state = Simulation(Environment(), adapter.network.fork()).state
+    edges = tuple(adapter.directions(state, all_wires=True))
+    assert edges == ((0, ('A-B', 'A', 'B'), mask), (1, ('A-B', 'B', 'A'), mask))
+    (capable,) = tuple(adapter.directions(state))
+    assert capable == edges[mask - 1]
+    report = state.placement
+    assert report is not None
+    assert tuple(report.capacity) == (6, 6)
+    keys = (('A-B', sender, receiver), ('A-B', receiver, sender))
+    loads = LoadCollector(('domain', 'net'), keys, 1, Fraction(1))
+    loads.start_run()
+    loads.measure(0, 5, edges, report)
+    assert loads.finish() == (((((0, 5, 5, 6),), ((0, 5, 0, 0),)), ()),)
+
+
 def test_quantize_exact_model_capacity_down_and_offer_up_before_placement():
     doc = model_document(
         ('A-B',),

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from fractions import Fraction
 from hashlib import sha256
 from math import isfinite
@@ -22,6 +22,7 @@ from netlab_sim._adapter import (
     require_gate,
 )
 from netlab_sim._core import Environment, SimTime
+from netlab_sim._loads import _LOAD_SIZE_LIMIT, LoadCollector
 from netlab_sim._model import derive
 from netlab_sim._model import forwarding as fw
 from netlab_sim._model.flows import (
@@ -38,10 +39,11 @@ __all__ = ['GateRequest', 'Outputs', 'run']
 
 @dataclass(frozen=True, slots=True)
 class Outputs:
-    """Optional delivery rows and post-event table captures, in model time units."""
+    """Optional delivery rows, post-event table captures and direction loads."""
 
     delivery: bool = False
     tables_at: tuple[nm.Number, ...] = ()
+    loads: bool | tuple[str, ...] = False
 
     def __post_init__(self) -> None:
         if type(self.delivery) is not bool:
@@ -100,6 +102,7 @@ def run(
         raise ValueError('baseline_iterations must be a positive integer')
     require_gate(request, gate)
     adapter = ModelNetwork(request)
+    scopes = request.network.bind_loads(outputs.loads)
     time = request.time
     digest = nm.view_digest(request.model)
     document = 'sha256:' + sha256(nm.write_model(request.model).encode()).hexdigest()
@@ -112,13 +115,30 @@ def run(
                 f'outputs.tables_at[{i}]: expected a distinct offset in [0, horizon)'
             )
         captures[at] = adapter.offset(at)
+    collector = None
+    limit_context = None
+    if scopes is not None:
+        collector = LoadCollector(
+            scopes[0].scope,
+            scopes[0].directions,
+            len(request.studies),
+            adapter.q,
+            limit=_LOAD_SIZE_LIMIT,
+        )
+        if collector.exceeded:
+            limit_context = {
+                'model': {'digest': digest, 'document_digest': document},
+                'question': request.question,
+            }
+            collector = None
+            scopes = None
     try:
         studies: list[nm.TimeStudy] = []
         terminal_loads = []
         for study_index, study in enumerate(request.studies):
             records: dict[str, nm.RecordValue] = {}
             runs = []
-            loads = []
+            carried_rows = []
             for run_index, timed in enumerate(study.time_runs):
                 context: dict[str, nm.RecordValue] = {
                     'model': {'digest': digest, 'document_digest': document},
@@ -135,6 +155,8 @@ def run(
                     )
                 if timed.control:
                     context['control'] = True
+                if collector is not None:
+                    collector.start_run()
                 row, carried = _run_one(
                     adapter,
                     timed,
@@ -149,11 +171,16 @@ def run(
                     gate,
                     event_budget,
                     baseline_iterations,
+                    collector,
                 )
+                if collector is not None and collector.exceeded:
+                    limit_context = context
+                    collector = None
+                    scopes = None
                 runs.append(row)
-                loads.append(carried)
+                carried_rows.append(carried)
             studies.append(nm.TimeStudy(tuple(runs), records=records))
-            terminal_loads.append(tuple(loads))
+            terminal_loads.append(tuple(carried_rows))
     except GateCallbackError as error:
         callback_error = error.original
     except ControlledAdmissionBinds as error:
@@ -163,8 +190,35 @@ def run(
     except SharingDidNotSettle as error:
         adapter.sharing_refusal(error)
     else:
+        limit = None
+        if limit_context is not None:
+            limit = nm.LoadSizeLimit(
+                'load_size', _LOAD_SIZE_LIMIT, 'bytes', limit_context
+            )
+        elif collector is not None and scopes is not None:
+            collected = collector.finish()
+            assert collected is not None
+            series = iter(collected)
+            for index, study in enumerate(studies):
+                runs = []
+                for row in study.runs:
+                    directions, loops = next(series)
+                    series_row = nm.LoadSeries(
+                        scopes[0].scope,
+                        tuple(
+                            tuple(nm.LoadInterval(*interval) for interval in direction)
+                            for direction in directions
+                        ),
+                        loops,
+                    )
+                    runs.append(replace(row, loads=(series_row,)))
+                studies[index] = replace(study, runs=tuple(runs), scopes=scopes)
         return nm.Result(
-            request.token, adapter.q, tuple(studies), native=tuple(terminal_loads)
+            request.token,
+            adapter.q,
+            tuple(studies),
+            native=tuple(terminal_loads),
+            load_size_limit=limit,
         )
     raise callback_error
 
@@ -226,6 +280,7 @@ def _run_one(
     gate: Gate | None,
     event_budget: int | None,
     baseline_iterations: int,
+    collector: LoadCollector | None,
 ) -> tuple[nm.TimeRunResult, tuple[tuple[_Direction, nm.RecordValue], ...]]:
     """Return one run's time tables and the last covered interval's loads."""
     stop_reason: nm.RecordValue | None = None
@@ -314,7 +369,7 @@ def _run_one(
     def amounts(report):
         return tuple(report.demands[flow.id] for flow in model.flows)
 
-    def measure(start: SimTime, end: SimTime) -> None:
+    def measure_ordinary(start: SimTime, end: SimTime) -> None:
         nonlocal peak
         if end <= start:
             return
@@ -354,7 +409,7 @@ def _run_one(
                 downtime[demand] += dt
         best: Fraction | None = None
         tied: list[_Direction] = []
-        for edge, direction in model.directions(interval_state):
+        for edge, direction, _ in model.directions(interval_state):
             if report.capacity[edge] <= 0:
                 continue
             utilization = Fraction(
@@ -366,6 +421,22 @@ def _run_one(
                 tied.append(direction)
         if best is not None and (peak is None or best > peak[0]):
             peak = best, a, tied
+
+    measure = measure_ordinary
+    if collector is not None and not collector.exceeded:
+
+        def measure_with_loads(start: SimTime, end: SimTime) -> None:
+            measure_ordinary(start, end)
+            if end > start and not collector.exceeded:
+                assert report is not None
+                collector.measure(
+                    model.offset(start),
+                    model.offset(end),
+                    model.directions(interval_state, all_wires=True),
+                    report,
+                )
+
+        measure = measure_with_loads
 
     def capture(at: Fraction) -> None:
         taken[at] = capture_record(model, sim, scheduler.case, at, digest)
@@ -401,11 +472,19 @@ def _run_one(
             current_report = sim.state.placement
             assert report is not None and current_report is not None
             model.check_repair(sim.state, current_report)
-            if current_report is not report or scheduler.changed_at == instant:
+            placement_changed = previous.placement is not current_report
+            if placement_changed or scheduler.changed_at == instant:
                 measure(start, instant)
-                start, report, interval_state = instant, current_report, sim.state
+                start, interval_state = instant, sim.state
+                # With no flows, runtime placement does not track capacity changes.
+                # Derive the report for measurement without scheduling any work.
+                report = (
+                    current_report
+                    if leaves
+                    else sim.network._placement(interval_state).placement
+                )
             if last_fib == instant or (
-                previous.placement is not current_report
+                placement_changed
                 and (
                     previous.placement is None
                     or amounts(previous.placement) != amounts(current_report)
@@ -462,7 +541,7 @@ def _run_one(
     loads = (
         tuple(
             (direction, _number(int(report.carried[edge]) * q))
-            for edge, direction in model.directions(interval_state, all_wires=True)
+            for edge, direction, _ in model.directions(interval_state, all_wires=True)
         )
         if covered
         else ()

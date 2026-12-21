@@ -35,6 +35,7 @@ from netlab_sim._runtime.maintenance import (
 )
 
 if TYPE_CHECKING:
+    from netlab_sim._loads import _DirectedEdge
     from netlab_sim._model.flows import PlacementReport
     from netlab_sim._model.state import NetworkState
     from netlab_sim._runtime import Simulation
@@ -563,8 +564,10 @@ class ModelNetwork:
                         rule='missing-fact',
                     )
 
-    def directions(self, state: NetworkState, *, all_wires: bool = False):
-        """Yield each direction's edge index and ``(link, from, to)`` names.
+    def directions(
+        self, state: NetworkState, *, all_wires: bool = False
+    ) -> Iterator[_DirectedEdge]:
+        """Yield the edge index, direction key and wire's configured-side mask.
 
         Without *all_wires*, only directions that can carry traffic.
         """
@@ -574,7 +577,11 @@ class ModelNetwork:
                 if all_wires or (
                     wire.present & (1 << i) and not node.config.excluded & (1 << i)
                 ):
-                    yield 2 * node.index + i, (wire.name, self.nodes[a], self.nodes[b])
+                    yield (
+                        2 * node.index + i,
+                        (wire.name, self.nodes[a], self.nodes[b]),
+                        wire.present,
+                    )
 
     def cause(self, pick) -> tuple[dict[str, str | tuple[str, str]], str]:
         _, (name, kind, target) = pick

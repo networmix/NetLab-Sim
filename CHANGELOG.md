@@ -1,5 +1,20 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- **Direction load series**. Use `Outputs(loads=True)` or list exact link
+  addresses to collect carried traffic and available capacity for both
+  directions, plus forwarding loop intervals. If the series exceed the
+  16 MiB collection limit for a question, its answer reports
+  `load_size_limit` and retains its other results.
+
+### Fixed
+
+- Time questions report current link capacity and peak utilization when
+  NetLab-Model discards every demand.
+
 ## 0.2.1 - 2026-12-21
 
 ### Fixed
