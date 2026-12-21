@@ -51,6 +51,11 @@ A gap ends the episode and releases its mitigation. Shortest-path
 calculation uses the routing domain's timer regardless of failure groups
 on the same routers. Sim uses the offer that NetLab-Model allocates to
 each leaf (a single source–destination pair in a demand expansion).
+Demands that NetLab-Model discards as `self_pair` or `filtered` use no
+forwarding capacity and have no delivery or loss rows. They have zero
+downtime for the covered period. A question with only discarded demands
+still returns a time result and marks covered capture offsets
+`no_forwarding`.
 
 ### Run results
 
@@ -157,8 +162,9 @@ drain records empty target sets.
 
 Sim supports at most one routing domain. If present, it must include every
 leaf router. Use shortest paths with equal shares or an explicit positive
-weight for every sending direction. Each resolved demand leaf needs one
-source and one destination.
+weight for every sending direction. Sim installs all eligible equal-cost
+next hops, including parallel links, with no fixed group width. Each
+resolved demand leaf needs one source and one destination.
 
 Sim refuses automatic quantum planning, multiple domains,
 pinned or TE routing, multi-end `combine` demands, binding controlled admission,

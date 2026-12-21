@@ -125,6 +125,9 @@ Use `-r -` to write the answer to stdout. [Standalone command options](https://g
 The public interface is `netlab_sim.frontend` (`run`, `Outputs` and
 `GateRequest`) and `netlab-sim run`. The `model` extra requires
 `netlab-model>=0.3.0,<0.4`. Sim runs time questions without NetGraph.
+Time questions install every eligible equal-cost next hop, including
+parallel links. Demands that NetLab-Model discards, such as a demand
+from a node to itself, contribute no traffic or loss.
 [Reference](https://github.com/networmix/NetLab-Sim/blob/v0.2.0/docs/reference.md#model-time-questions)
 
 ## Development

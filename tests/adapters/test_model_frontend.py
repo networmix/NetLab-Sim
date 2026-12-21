@@ -360,6 +360,160 @@ def test_model_time_splits_a_pairwise_offer_and_refuses_a_pool():
     )
 
 
+@pytest.mark.parametrize('count', [63, 64, 65, 128])
+def test_model_time_installs_every_equal_cost_exit(count):
+    links = tuple(f'A-B-{i:03d}' for i in range(count))
+    doc = model_document(
+        links,
+        capacity=1,
+        fib=0,
+        horizon=3,
+        demands={
+            'ab': {'source': 'A', 'destination': 'B', 'rate': count},
+            'ba': {'source': 'B', 'destination': 'A', 'rate': count},
+        },
+    )
+    crossing = count == 65
+    offsets = (0, 1, 2) if crossing else (0,)
+    if crossing:
+        doc['failures'] = {'cut': {'links': links[0]}}
+        doc['questions']['time']['outages'] = [
+            {'failures': 'cut', 'start': 1, 'end': 2},
+        ]
+    model = n.build_model(doc)
+    request = n.ask(model, 'time')
+    result = run(request, outputs=Outputs(delivery=True, tables_at=offsets))
+    (study,) = n.attach(model, request, result).studies
+    (row,) = study.runs
+    assert row.run['status'] == 'converged'
+    assert row.covered == (0, 3)
+    assert dict(result.native[0][0]) == {
+        (link, sender, peer): 1 for link in links for sender, peer in ('AB', 'BA')
+    }
+
+    intervals = ((0, 1), (1, 2), (2, 3)) if crossing else ((0, 3),)
+    delivery = []
+    for (start, end), capture in zip(intervals, row.tables_at, strict=True):
+        assert capture['instant'] == start
+        active = links[1:] if crossing and start == 1 else links
+        table = study.records[capture['table']]
+        assert {
+            (entry['node'], entry['destination']): entry['next_hops']
+            for entry in table['forwarding']
+            if entry['node'] != entry['destination']
+        } == {
+            (sender, peer): tuple({'link': link, 'weight': 1} for link in active)
+            for sender, peer in ('AB', 'BA')
+        }
+        shortfall = count - len(active)
+        delivery.extend(
+            {
+                'interval': (start, end),
+                'leaf': leaf(name),
+                'offered': count,
+                'delivered': len(active),
+                'excused': 0,
+                'loss': {'capacity': shortfall} if shortfall else {},
+            }
+            for name in ('ab', 'ba')
+        )
+    assert row.delivery == tuple(delivery)
+    assert row.loss == tuple(
+        {'period': (0, 3), 'leaf': leaf(name), 'volume': int(crossing)}
+        for name in ('ab', 'ba')
+    )
+    assert row.downtime == tuple(
+        {'period': (0, 3), 'demand': name, 'duration': int(crossing)}
+        for name in ('ab', 'ba')
+    )
+
+
+@pytest.fixture
+def self_pair_document():
+    return model_document(
+        ('A-B',),
+        horizon=1,
+        demands={
+            'd': {'source': 'A', 'destination': 'B', 'rate': 2},
+            'local': {'source': 'A', 'destination': 'A', 'rate': 10},
+        },
+    )
+
+
+def test_model_time_with_a_self_pair_matches_the_routed_demand_alone(
+    self_pair_document,
+):
+    control_doc = {
+        **self_pair_document,
+        'demands': {'d': self_pair_document['demands']['d']},
+    }
+    outputs = Outputs(delivery=True, tables_at=(0,))
+    (control,) = time_runs(n.ask(n.build_model(control_doc), 'time'), outputs=outputs)
+    model = n.build_model(self_pair_document)
+    request = n.ask(model, 'time')
+    assert request.pairs.reasons == (None, 'self_pair')
+    answer = n.attach(model, request, run(request, outputs=outputs))
+    (study,) = answer.studies
+    (row,) = study.runs
+    assert row.run == control.run
+    assert row.delivery == control.delivery
+    assert row.delivery[0]['delivered'] == 2
+    assert row.loss == control.loss
+    assert row.downtime == (
+        *control.downtime,
+        {'period': (0, 1), 'demand': 'local', 'duration': 0},
+    )
+    (capture,) = row.tables_at
+    snapshot = study.records[capture['table']]
+    assert snapshot['offers']['rows'] == (
+        {'demand': 'd', 'expansion': 0, 'sources': ({'node': 'A', 'units': 2},)},
+    )
+
+
+@requires_netgraph
+def test_model_time_replay_discards_self_pair(self_pair_document):
+    model = n.build_model(self_pair_document)
+    request = n.ask(model, 'time')
+    (study,) = n.attach(
+        model, request, run(request, outputs=Outputs(tables_at=(0,)))
+    ).studies
+    (row,) = study.runs
+    (capture,) = row.tables_at
+    snapshot = study.records[capture['table']]
+    replay_request = n.ask(
+        model, 'replay', results=n.build_results({'results': {'snapshot': snapshot}})
+    )
+    (replayed,) = answer_replay(model, replay_request).studies
+    assert tuple(replayed.value('delivered', 0)) == (2, 0)
+    assert tuple(replayed.value('lost_capacity', 0)) == (0, 0)
+    assert tuple(replayed.value('lost_path', 0)) == (0, 0)
+    assert replayed.account('discarded') == [0, 10]
+
+
+def test_model_time_with_only_a_self_pair_has_no_placed_traffic():
+    doc = model_document(
+        ('A-B',),
+        horizon=1,
+        demands={'local': {'source': 'A', 'destination': 'A', 'rate': 2**53 + 1}},
+    )
+    doc['network']['nodes'].pop('B')
+    doc['network']['links'].clear()
+    model = n.build_model(doc)
+    request = n.ask(model, 'time')
+    assert request.pairs.reasons == ('self_pair',)
+    result = run(request, outputs=Outputs(delivery=True, tables_at=(0,)))
+    (study,) = n.attach(model, request, result).studies
+    (row,) = study.runs
+    assert row.run['status'] == 'converged'
+    assert row.covered == (0, 1)
+    assert row.delivery == row.loss == ()
+    assert row.downtime == ({'period': (0, 1), 'demand': 'local', 'duration': 0},)
+    assert row.peak is None
+    assert row.tables_at == ({'instant': 0, 'reason': 'no_forwarding'},)
+    assert not study.records
+    assert result.native == (((),),)
+
+
 @requires_netgraph
 def test_parallel_wires_have_separate_identities_and_weighted_shares(tmp_path):
     links = ('A-B-blue', 'A-B-gold')

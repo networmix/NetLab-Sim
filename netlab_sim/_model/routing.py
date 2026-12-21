@@ -371,7 +371,8 @@ class ResolutionPolicy:
     all_or_nothing: bool = False
     max_recursion_depth: int = 8
     """Maximum prefixes per chain, including the starting prefix and direct exit."""
-    max_ecmp_paths: int = 64
+    max_ecmp_paths: int | None = None
+    """Keep up to this many merged legs in stable order before normalizing weights."""
     lpm_fallthrough: bool = True
     resolve_via_drop: bool = False
     validate_all_sids: bool = True
@@ -844,8 +845,11 @@ def _merge(legs: list[_Leg]) -> tuple[_Leg, ...]:
     )
 
 
-def _group_from_legs(legs: tuple[_Leg, ...], max_paths: int) -> tuple[Adjacency, ...]:
-    legs = legs[:max_paths]
+def _group_from_legs(
+    legs: tuple[_Leg, ...], max_paths: int | None
+) -> tuple[Adjacency, ...]:
+    if max_paths is not None:
+        legs = legs[:max_paths]
     total = sum(leg.share for leg in legs)
     shares = [leg.share / total for leg in legs]
     denom = 1

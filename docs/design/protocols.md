@@ -347,8 +347,10 @@ query can report `LOOP_DETECTED`.
 With `lpm_fallthrough`, a lookup can try a less specific match after an
 unresolved prefix. A programmed receive or discard ends that lookup.
 `all_or_nothing` rejects a forwarding group if a leg is unresolved.
-The resolver combines surviving next hops, keeps at most `max_ecmp_paths`
-in stable order (64 by default) and normalizes their weights.
+The resolver combines surviving next hops and normalizes their weights.
+By default it keeps all merged next hops. Setting
+`ResolutionPolicy.max_ecmp_paths` explicitly limits the group to the first
+that many merged next hops in stable order before weight normalization.
 
 The resolver can reuse a nested search at the same remaining depth, including
 one that reached the limit. Every ancestor it skipped must still be excluded,

@@ -434,19 +434,14 @@ class ModelNetwork:
         for i, (row, units, reason) in enumerate(
             zip(columns.rows, pairs.demand_units(self.q), pairs.reasons, strict=True)
         ):
-            row = int(row)
-            name = self.demands[i]
             if reason is not None:
-                _refuse(
-                    f'{name}: NetLab-Sim needs a single source and destination for each placed leaf',
-                    self.place('demands', row),
-                    name,
-                )
+                continue
             total += units
             if total > _MAX_EXACT_COUNTS:
+                name = self.demands[i]
                 _refuse(
                     f'{name}: total offer exceeds exact whole-unit storage; increase units.resolution',
-                    self.place('demands', row, 'rate'),
+                    self.place('demands', int(row), 'rate'),
                     name,
                     rule='range',
                 )

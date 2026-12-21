@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- Time questions install all eligible equal-cost next hops, including
+  parallel links. The native resolution policy can set an explicit group
+  width.
+- Demands discarded by NetLab-Model, including self-pairs, no longer abort
+  a time question. They contribute no delivery or loss.
+
 ## 0.2.0 - 2026-12-13
 
 **BREAKING** NetLab-Sim answers NetLab-Model `loss_over_time` questions.
