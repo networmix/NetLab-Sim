@@ -21,7 +21,8 @@ from netlab_sim._model.domains import endpoint_eligibility
 from netlab_sim._model.igp import learned_changed, oracle_igp
 from netlab_sim._model.interfaces import EthernetNode, LoopbackNode, PortChannelNode
 from netlab_sim._model.network import mark_published, published_failure
-from netlab_sim._model.state import NetworkState, StateDelta
+from netlab_sim._model.routing import ResolutionPolicy, routes_use_ports
+from netlab_sim._model.state import DeviceState, NetworkState, StateDelta, diff_pmap
 
 ROUND_END = core.DEFERRED + 8
 
@@ -221,7 +222,7 @@ class Pipeline:
             delay = (
                 _check_delay(kind.delay(st, entity)) if kind.delay is not None else 0
             )
-            self.schedule_entity(kind, entity, now + delay, now)
+            self.schedule_entity(kind, entity, now + (delay or 0), now)
 
     def schedule_entity(
         self, kind: Kind, entity: Any, target: core.SimTime, now: core.SimTime
@@ -647,21 +648,62 @@ def _route_config_changed(old: Any, new: Any) -> bool:
     if not isinstance(new, LoopbackNode):
         fields += ('metric', 'unnumbered', 'forwarding_v4', 'forwarding_v6')
     if isinstance(new, EthernetNode):
-        fields += ('aggregate_id',)
+        fields += ('aggregate_id', 'igp')
     if isinstance(new, PortChannelNode):
         fields += ('min_links',)
     return any(getattr(old.config, f) != getattr(new.config, f) for f in fields)
 
 
 def fib_affected(delta: StateDelta, state: NetworkState) -> set[Any]:
-    # The commit boundary advances these epochs for resolver input changes,
-    # not for raw carrier. Schedule both families as one device installation.
+    # One device deadline installs both families.
     d = delta.devices()
     return {
         name
         for name in d.added + d.changed
         if delta.device_field_changed(name, 'resolver_input_epoch')
+        and not _port_change_waits_for_table(
+            delta.old.devices.get(name), state.devices[name], state
+        )
     }
+
+
+def _port_change_waits_for_table(
+    old: DeviceState | None, new: DeviceState, state: NetworkState
+) -> bool:
+    if not (
+        bool(new.agents)
+        and old is not None
+        and old.l3_interfaces is not new.l3_interfaces
+        and old.ribs is new.ribs
+        and old.scoped_routes is new.scoped_routes
+        and old.ready_eligibility is new.ready_eligibility
+        and old.srv6_sids == new.srv6_sids
+        and old.srv6_policies is new.srv6_policies
+        and old.load_balancers == new.load_balancers
+        and all(
+            getattr(old.config, field) == getattr(new.config, field)
+            for field in (
+                'resolution_policy',
+                'srv6_source',
+                'srv6_hop_limit',
+                'srdb_source',
+            )
+        )
+    ):
+        return False
+    ports = set(diff_pmap(old.l3_interfaces, new.l3_interfaces).keys)
+    agent_clients = {agent.client for agent in new.agents.values()}
+    other_rows = (
+        row
+        for rib in new.ribs.values()
+        for client, rows in rib.clients.items()
+        if client not in agent_clients
+        for row in rows.values()
+    )
+    ctx = derive.DeviceContext(state, new.name, programming=True)
+    return not routes_use_ports(
+        other_rows, ctx, new.config.resolution_policy or ResolutionPolicy(), ports
+    )
 
 
 def placement_affected(delta: StateDelta, state: NetworkState) -> set[Any]:

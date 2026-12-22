@@ -78,10 +78,10 @@ if TYPE_CHECKING:
     from netlab_sim._runtime.simulation import Simulation
 
 
-def _future(now: SimTime, delay: float) -> float:
+def _future(now: SimTime, delay: SimTime) -> SimTime:
     target = now + delay
     if not math.isfinite(target) or target <= now:
-        raise ValueError('positive delay must advance the finite float clock')
+        raise ValueError('positive delay must advance the finite clock')
     return target
 
 
@@ -107,7 +107,7 @@ class Context:
     srdb_view: Any
     inbox: tuple[c.InboxEntry, ...]
     connections: PMap[int, c.ConnectionView]
-    timers: PMap[str, float]
+    timers: PMap[str, SimTime]
     causes: tuple[c.Cause, ...]
     rng: Prng
     stats: c.AgentStats
@@ -207,7 +207,7 @@ class AgentRuntime:
         self._inbox_counts: dict[tuple[str, str, int], list[int]] = {}
         self._causes: dict[tuple[str, str, int], set[c.Cause]] = {}
         self._captures: dict[tuple[str, str, int], _Capture] = {}
-        self._timers: dict[tuple[str, str, int], dict[str, tuple[float, int]]] = {}
+        self._timers: dict[tuple[str, str, int], dict[str, tuple[SimTime, int]]] = {}
         self._timer_ticket = 0
         self._armed_count = 0
         self._timer_events: dict[int, Any] = {}
@@ -229,11 +229,11 @@ class AgentRuntime:
     def kind(self) -> Kind:
         return self._kind
 
-    def _delay(self, state: NetworkState, entity: tuple[str, str]) -> float:
+    def _delay(self, state: NetworkState, entity: tuple[str, str]) -> SimTime:
         node = state.devices[entity[0]].agents[entity[1]]
         # Registration/reset supplies a snapshot at now, without batching delay.
         if not node.initialized and (*entity, node.generation) not in self._captures:
-            return 0.0
+            return 0
         delay = node.config.run_delay
         if delay:
             _future(self.sim.env.now, delay)
@@ -494,7 +494,7 @@ class AgentRuntime:
                 getattr(oper, 'bandwidth', None),
                 c.LinkView(
                     link.index,
-                    link.config.delay,
+                    link.config.delay_of(link.direction((device, key))),
                     link.config.capacity
                     if link.config.capacity is not None
                     else getattr(cfg, 'speed', 0.0),

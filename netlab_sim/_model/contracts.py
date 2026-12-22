@@ -30,6 +30,7 @@ Contract rules (tested in ``tests/model/test_agent_contract.py``):
 from __future__ import annotations
 
 from dataclasses import field
+from fractions import Fraction
 from typing import Any, Protocol, runtime_checkable
 
 from netlab_sim._core import SimTime
@@ -108,8 +109,8 @@ class Cause:
 # ---------------------------------------------------------------------------
 
 
-def _check_duration(name: str, value: float, *, positive: bool = False) -> float:
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
+def _check_duration(name: str, value: SimTime, *, positive: bool = False) -> None:
+    if isinstance(value, bool) or not isinstance(value, (int, float, Fraction)):
         raise TypeError(f'{name} must be a number, got {value!r}')
     if value != value or value in (float('inf'), float('-inf')):
         raise ValueError(f'{name} must be finite, got {value!r}')
@@ -117,17 +118,16 @@ def _check_duration(name: str, value: float, *, positive: bool = False) -> float
         raise ValueError(f'{name} must be strictly positive, got {value!r}')
     if value < 0:
         raise ValueError(f'{name} must be non-negative, got {value!r}')
-    return float(value)
 
 
 @record
 class AgentConfig:
     """Immutable per-agent configuration; protocol options live in ``params``."""
 
-    run_delay: float = 1e-3
+    run_delay: SimTime = 1e-3
     """Batching latency between a cause and the run (finite, non-negative;
     zero is permitted and guarded by ``max_rounds_per_timestamp``)."""
-    processing_delay: float = 1e-3
+    processing_delay: SimTime = 1e-3
     """Added to every datagram and message delivery this agent sends. The
     default of one millisecond keeps deliveries strictly in the future even
     over zero-delay links (the engine never delivers a message at the time
@@ -242,7 +242,7 @@ class LinkView:
     """Own attributes of the link behind an interface: never the peer."""
 
     index: int
-    delay: float
+    delay: SimTime
     capacity: float
 
 
@@ -256,7 +256,7 @@ class InterfaceView:
     oper: int
     """Effective oper state after debounce (RFC 2863 value)."""
     reason: Any = None
-    since: float = 0.0
+    since: SimTime = 0
     mtu: int = 1500
     metric: int = 1
     ipv4: tuple[tuple[int, int], ...] = ()
@@ -647,7 +647,7 @@ class SessionOp:
     local: Endpoint | None = None
     remote: Endpoint | None = None
     connection: int | None = None
-    timeout: float = 30.0
+    timeout: SimTime = 30
 
     def __post_init__(self) -> None:
         if self.kind not in (LISTEN_OP, UNLISTEN_OP, OPEN_OP, CLOSE_OP, ABORT_OP):
@@ -666,7 +666,7 @@ class TimerOp:
     """``delay`` strictly positive arms (re-arms) the timer; ``None`` cancels."""
 
     name: str
-    delay: float | None = None
+    delay: SimTime | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.name, str):
@@ -797,7 +797,7 @@ class ConnectionState:
     initiator_a: bool = True
     state: str = CONNECTING
     reason: str | None = None
-    timeout: float = 30.0
+    timeout: SimTime = 30
     a_to_b_reachable: bool = False
     b_to_a_reachable: bool = False
     deps: tuple[str, ...] = ()
@@ -806,8 +806,8 @@ class ConnectionState:
     b_interface: str | None = None
     a_interface_generation: int = 0
     b_interface_generation: int = 0
-    a_to_b_delay: float = 0.0
-    b_to_a_delay: float = 0.0
+    a_to_b_delay: SimTime = 0
+    b_to_a_delay: SimTime = 0
     draining: bool = False
     """Close requested; accepted messages drain before DOWN/CLOSED."""
 
@@ -936,7 +936,7 @@ class AgentContext(Protocol):
     def connections(self) -> PMap[int, ConnectionView]: ...
 
     @property
-    def timers(self) -> PMap[str, float]:
+    def timers(self) -> PMap[str, SimTime]:
         """Armed timers and their firing times."""
         ...
 

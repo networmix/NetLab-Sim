@@ -14,7 +14,7 @@ from __future__ import annotations
 from dataclasses import field, replace
 from fractions import Fraction
 from math import lcm
-from typing import Any, Iterator, Protocol
+from typing import Any, Iterable, Iterator, Protocol
 
 from netlab_sim._model.addressing import (
     AddressFamily,
@@ -899,6 +899,24 @@ def _group_from_legs(
         )
         for leg, s in zip(legs, shares, strict=True)
     )
+
+
+def routes_use_ports(
+    rows: Iterable[Route],
+    ctx: ResolutionContext,
+    policy: ResolutionPolicy,
+    ports: set[str],
+) -> bool:
+    """Check which ports the FIB resolver consults, including unusable ones."""
+    resolver = _Resolver(ctx, policy)
+    for row in rows:
+        frame = _Frame()
+        resolver.frames = [frame]
+        resolver.stack = {(row.af, *row.prefix)}
+        resolver._resolve_group(row.af, row.prefix, (row,))
+        if not ports.isdisjoint(frame.interfaces):
+            return True
+    return False
 
 
 def resolve_fib(

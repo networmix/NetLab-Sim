@@ -20,8 +20,9 @@ from netlab_sim._model.network import _View
 from netlab_sim._model.state import NetworkState
 
 
-def future(now: SimTime, delay: SimTime) -> float:
-    target = float(now + delay)
+def future(now: SimTime, delay: SimTime, processing: SimTime = 0) -> SimTime:
+    delay = (delay or 0) + (processing or 0)
+    target = now + delay
     if not isfinite(delay) or delay <= 0 or not isfinite(target) or target <= now:
         raise ValueError(
             f'transport delay {delay!r} at t={now!r} must produce a strictly '
@@ -75,7 +76,7 @@ class Wire:
     local: str
     remote: str
     generations: tuple[int, int, int, int]
-    delay: float
+    delay: SimTime
 
     def blocked(self, state: NetworkState, af: int, *, effective: bool) -> str | None:
         link = state.links.get(self.link)
@@ -165,7 +166,7 @@ def wires(
                 name,
                 remote_name,
                 (tx.generation, rx.generation, node.generation, remote.generation),
-                link.config.delay,
+                link.config.delay_of(link.direction((device, member))),
             )
         )
     return tuple(sorted(out, key=lambda w: (w.delay, w.link)))

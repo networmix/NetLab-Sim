@@ -98,7 +98,7 @@ class _Datagram:
     datagram: c.Datagram
     sender: c.Sender
     receivers: tuple[tuple[str, int], ...]
-    release: float
+    release: SimTime
     event: _Pending | None = None
 
 
@@ -106,7 +106,7 @@ class _Datagram:
 class _Queued:
     message: c.Message
     seq: int
-    release: float
+    release: SimTime
     inbox_reported: bool = False
 
 
@@ -132,7 +132,7 @@ class _Session:
 @dataclass(frozen=True, slots=True)
 class _Path:
     reachable: bool = False
-    delay: float = 0.0
+    delay: SimTime = 0
     deps: tuple[str, ...] = ()
     device: str | None = None
     endpoint: c.Endpoint | None = None
@@ -212,9 +212,11 @@ def _path(
     trace = fw.trace(lambda name: _View(state, name), device, packet)
     deps.update(hop.device for hop in trace.hops)
     delay = sum(
-        state.links[hop.link_id].config.delay
+        state.links[hop.link_id].config.delay_of(hop.edge_id & 1)
         for hop in trace.hops
-        if hop.link_id is not None and hop.outcome == fw.TRANSMIT
+        if hop.edge_id is not None
+        and hop.link_id is not None
+        and hop.outcome == fw.TRANSMIT
     )
     if trace.outcome != fw.DELIVER:
         return _Path(False, delay, tuple(sorted(deps)))
@@ -271,7 +273,7 @@ class TransportRuntime:
             and self.sim.agents.generation(device, agent) == generation
         )
 
-    def _later(self, target: float, action: Callable[[], None]) -> _Pending:
+    def _later(self, target: SimTime, action: Callable[[], None]) -> _Pending:
         future(self.sim.env.now, target - self.sim.env.now)
         pending = _Pending(action)
         self._scheduled += 1
@@ -390,11 +392,11 @@ class TransportRuntime:
             # Admission is local. Raw link and remote receive failures are
             # internal loss, including before carrier/hold detection.
             if candidates:
-                future(self.sim.env.now, candidates[0].delay + config.processing_delay)
+                future(self.sim.env.now, candidates[0].delay, config.processing_delay)
             self._lost_physical += 1
             self._dropped += 1
             return None
-        target = future(self.sim.env.now, wire.delay + config.processing_delay)
+        target = future(self.sim.env.now, wire.delay, config.processing_delay)
         key = device, agent, generation, datagram.interface, node.generation
         queue = self._channels.setdefault(key, deque())
         if queue:
@@ -882,8 +884,8 @@ class TransportRuntime:
             if conn.a_to_b_reachable:
                 future(
                     self.sim.env.now,
-                    conn.a_to_b_delay
-                    + state.devices[device].agents[agent].config.processing_delay,
+                    conn.a_to_b_delay,
+                    state.devices[device].agents[agent].config.processing_delay,
                 )
             self._publish(
                 replace(
@@ -1090,7 +1092,7 @@ class TransportRuntime:
                         owner = _agent(delta.new, conn.a_device, conn.a_agent)
                         assert owner is not None
                         target = future(
-                            time, conn.a_to_b_delay + owner.config.processing_delay
+                            time, conn.a_to_b_delay, owner.config.processing_delay
                         )
                         listener = delta.new.transport.listeners.get(
                             _key(conn.b_device, conn.b_local)
@@ -1205,9 +1207,7 @@ class TransportRuntime:
         delay = derived.a_to_b_delay if side == 0 else derived.b_to_a_delay
         reachable = derived.a_to_b_reachable if side == 0 else derived.b_to_a_reachable
         target = (
-            future(self.sim.env.now, delay + config.processing_delay)
-            if reachable
-            else 0.0
+            future(self.sim.env.now, delay, config.processing_delay) if reachable else 0
         )
         future(self.sim.env.now, conn.timeout)
         if derived is not conn:
@@ -1248,7 +1248,7 @@ class TransportRuntime:
             )
             assert owner is not None
             delay = conn.a_to_b_delay if side == 0 else conn.b_to_a_delay
-            target = future(self.sim.env.now, delay + owner.config.processing_delay)
+            target = future(self.sim.env.now, delay, owner.config.processing_delay)
             for entry in direction.queue:
                 entry.release = target
             direction.stalled = False

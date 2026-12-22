@@ -188,9 +188,10 @@ class Device(_Handle):
         forwarding_v4: bool | None = None,
         forwarding_v6: bool | None = None,
         aggregate_id: str | None = None,
-        carrier_delay_up: SimTime = 0.0,
-        carrier_delay_down: SimTime = 0.0,
+        carrier_delay_up: SimTime = 0,
+        carrier_delay_down: SimTime = 0,
         igp_weight: int = 1,
+        igp: bool = True,
         mac: int | None = None,
         admin: int = AdminState.UP,
     ) -> Interface:
@@ -209,6 +210,7 @@ class Device(_Handle):
             carrier_delay_up=carrier_delay_up,
             carrier_delay_down=carrier_delay_down,
             igp_weight=igp_weight,
+            igp=igp,
         )
         return self.network._add_interface(self, name, 'ethernet', cfg, mac=mac)
 
@@ -853,8 +855,7 @@ class Link(_Handle):
         self._set_state(LINK_UP)
 
     def configure(self, **fields: Any) -> None:
-        """Change link config fields (``capacity`` override, ``delay``,
-        ``risk_groups``); validated like the rest of the tree."""
+        """Change link configuration. Delays use canonical endpoint order."""
 
         def fn(state: _Edits) -> None:
             self._check_valid()

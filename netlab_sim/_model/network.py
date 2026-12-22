@@ -359,7 +359,7 @@ class Network:
         )
         self._locator_blocks: PMap[tuple[str, str], tuple[int, int]] = PMap()
         self.seed = seed
-        self.clock: Callable[[], SimTime] = lambda: 0.0
+        self.clock: Callable[[], SimTime] = lambda: 0
         self.on_delta: list[DeltaHook] = []
         self.sources: list[RouteSource] = []
         self.agents: dict[tuple[str, str], DeviceAgent] = {}
@@ -959,9 +959,11 @@ class Network:
         b: Interface | tuple[str, str],
         *,
         capacity: float | None = None,
-        delay: float = 0.0,
+        delay: SimTime = 0,
+        delay_back: SimTime | None = None,
         risk_groups: Iterable[str] = (),
     ) -> Link:
+        """Link two Ethernets, with delays in the supplied endpoint order."""
         for where, end in (('a', a), ('b', b)):
             if isinstance(end, Interface):
                 end._check_valid()
@@ -971,7 +973,8 @@ class Network:
                     )
         ea = a.endpoint if isinstance(a, Interface) else a
         eb = b.endpoint if isinstance(b, Interface) else b
-        if delay < 0:
+        back = delay if delay_back is None else delay_back
+        if delay < 0 or back < 0:
             raise ValueError('link delay must be non-negative')
         lid = link_id(ea, eb)
         now = self.clock()
@@ -997,13 +1000,19 @@ class Network:
             from netlab_sim._model.links import canonical_endpoints
 
             ca, cb = canonical_endpoints(ea, eb)
+            forward, reverse = (delay, back) if ca == ea else (back, delay)
             link = LinkNode(
                 lid,
                 index,
                 gen,
                 ca,
                 cb,
-                LinkConfig(capacity, delay, tuple(sorted(risk_groups))),
+                LinkConfig(
+                    capacity,
+                    forward,
+                    tuple(sorted(risk_groups)),
+                    delay_back=None if forward == reverse else reverse,
+                ),
                 LinkOper(1, now),
             )
             for (dev_name, if_name), node in nodes.items():
@@ -1044,7 +1053,8 @@ class Network:
         speed: float = 10e9,
         metric: int = 1,
         mtu: int = 1500,
-        delay: float = 0.0,
+        delay: SimTime = 0,
+        delay_back: SimTime | None = None,
         unnumbered: bool = False,
     ) -> Link:
         """Create both Ethernets (with the address pair) and the link, or nothing."""
@@ -1070,7 +1080,7 @@ class Network:
                 ipv4=[ipv4[1]] if ipv4 else (),
                 ipv6=[ipv6[1]] if ipv6 else (),
             )
-            return self.add_link(a, b, delay=delay)
+            return self.add_link(a, b, delay=delay, delay_back=delay_back)
 
         return self._together(build)
 

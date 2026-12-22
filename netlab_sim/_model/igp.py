@@ -35,6 +35,8 @@ from netlab_sim._model.state import NetworkState, PMap, canon
 def _known_usable(
     state: NetworkState, device: str, node: InterfaceNode, af: int, learned: bool
 ) -> bool:
+    if isinstance(node, EthernetNode) and not node.config.igp:
+        return False
     if not learned:
         return l3_usable(node, af)
     if node.config.admin != AdminState.UP:

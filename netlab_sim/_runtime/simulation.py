@@ -291,8 +291,10 @@ class Simulation:
                     return fw.Trace(tuple(hops), res.outcome, res.reason)
                 assert res.link_id is not None and res.peer is not None
                 link = net.state.links[res.link_id]
-                if link.config.delay > 0:
-                    yield core.Timeout(env, link.config.delay)
+                assert res.edge_id is not None
+                delay = link.config.delay_of(res.edge_id & 1)
+                if delay > 0:
+                    yield core.Timeout(env, delay)
                 pkt = res.packet
                 ethertype = ETHERTYPE_IPV4 if isinstance(pkt, IPv4Packet) else 0x86DD
                 frame = EthernetFrame(

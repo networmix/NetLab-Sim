@@ -16,19 +16,26 @@ Endpoint = tuple[str, str]
 class LinkConfig:
     capacity: float | None = None
     """Bit/s override; ``None`` means min of the endpoint speeds."""
-    delay: float = 0.0
+    delay: SimTime = 0
     risk_groups: tuple[str, ...] = ()
     dropped: int = 0
     excluded: int = 0
     """Directional masks, with bit 0 for a→b and bit 1 for b→a."""
     last_resort: int = 0
     drain_metrics: tuple[int, int] = (0, 0)
+    delay_back: SimTime | None = None
+
+    def delay_of(self, direction: int) -> SimTime:
+        """Propagation delay in canonical link order (0 for a→b)."""
+        return (
+            self.delay_back if direction and self.delay_back is not None else self.delay
+        )
 
 
 @record
 class LinkOper:
     state: int = LINK_UP
-    since: SimTime = 0.0
+    since: SimTime = 0
 
 
 @record

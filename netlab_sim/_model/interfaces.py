@@ -71,7 +71,7 @@ Address = tuple[int, int]
 @record
 class LoopbackConfig:
     admin: int = AdminState.UP
-    admin_since: SimTime = 0.0
+    admin_since: SimTime = 0
     description: str = ''
     ipv4: tuple[Address, ...] = ()
     ipv6: tuple[Address, ...] = ()
@@ -80,7 +80,7 @@ class LoopbackConfig:
 @record
 class EthernetConfig:
     admin: int = AdminState.UP
-    admin_since: SimTime = 0.0
+    admin_since: SimTime = 0
     description: str = ''
     mtu: int = 1500
     speed: float | Fraction = 10e9
@@ -91,15 +91,16 @@ class EthernetConfig:
     forwarding_v4: bool | None = None
     forwarding_v6: bool | None = None
     aggregate_id: str | None = None
-    carrier_delay_up: SimTime = 0.0
-    carrier_delay_down: SimTime = 0.0
+    carrier_delay_up: SimTime = 0
+    carrier_delay_down: SimTime = 0
     igp_weight: int = 1
+    igp: bool = True
 
 
 @record
 class PortChannelConfig:
     admin: int = AdminState.UP
-    admin_since: SimTime = 0.0
+    admin_since: SimTime = 0
     description: str = ''
     mtu: int = 1500
     metric: int = 1
@@ -120,23 +121,23 @@ class PortChannelConfig:
 class LoopbackOper:
     oper: int = OperState.DOWN
     reason: int = StateReason.INIT
-    since: SimTime = 0.0
+    since: SimTime = 0
 
 
 @record
 class EthernetOper:
     oper: int = OperState.DOWN
     reason: int = StateReason.INIT
-    since: SimTime = 0.0
+    since: SimTime = 0
     carrier_raw: bool = False
-    carrier_raw_since: SimTime = 0.0
+    carrier_raw_since: SimTime = 0
     carrier_effective: bool = False
 
 
 @record
 class MemberOper:
     candidate: bool = False
-    candidate_since: SimTime = 0.0
+    candidate_since: SimTime = 0
     active: bool = False
 
 
@@ -144,7 +145,7 @@ class MemberOper:
 class PortChannelOper:
     oper: int = OperState.DOWN
     reason: int = StateReason.INIT
-    since: SimTime = 0.0
+    since: SimTime = 0
     members: PMap[str, MemberOper] = field(default_factory=empty_pmap)
     bandwidth: float = 0.0
 

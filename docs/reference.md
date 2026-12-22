@@ -2,6 +2,28 @@
 
 NetLab-Sim runs time questions bound by NetLab-Model.
 
+## Native protocol agents
+
+Agent run delays, processing delays and timers accept exact rational seconds.
+With a rational clock and rational durations, wakes and message deliveries
+retain their exact times.
+
+On a link created with `add_link` or `add_p2p`, `delay` applies from the
+first endpoint to the second. Set `delay_back` to give the reverse direction
+a different delay. Messages over a routed session take the sum of the sending
+directions along the path plus the sender's processing delay.
+
+An Ethernet port with `igp=False` is excluded from shortest-path routing.
+Agents can still form a direct adjacency on that port and an explicit route
+can send traffic through it.
+
+When a port change affects only routes supplied by agents, the router waits
+for a new routing table before opening the FIB installation window. If a static
+route or another route without an expected table update depends on the port,
+the ready port change opens the window. This includes recursive next hops.
+A table from any routing source joins an already open window for that router.
+Changes to SRv6 resolver settings can also open a window.
+
 ## Model time questions
 
 Install `netlab-sim[model]`, which requires `netlab-model>=0.3.2,<0.4`.
