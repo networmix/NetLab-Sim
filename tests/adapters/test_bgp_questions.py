@@ -152,6 +152,18 @@ def losses(study):
     return sum(row['volume'] for row in run.loss), spans
 
 
+def test_short_stop_does_not_reset_bgp_on_detection_of_an_older_cut():
+    net = Net(
+        {'A': 1, 'B': 2, 'C': 3}, dict.fromkeys(('A-B', 'A-C', 'B-C')), ('A', 'B')
+    )
+    doc = document(
+        net,
+        outages={'A-C': 10, 'A': (20, 30)},
+        nodes={'B': {'detection_time': 500}, 'C': {'detection_time': 15}},
+    )
+    assert losses(solve(doc)) == (0, [])
+
+
 S2, E1 = {'S2': 600}, {'E1': 300}
 CASES = {
     'link': (

@@ -19,9 +19,11 @@ from netlab_sim._model import contracts as c
 from netlab_sim._model.addressing import to_int
 from netlab_sim._model.igp import oracle_igp
 from netlab_sim._model.network import Network
+from netlab_sim._model.routing import Nexthop
 from netlab_sim._model.state import PMap
 from netlab_sim._runtime import Simulation
 from netlab_sim._runtime.agents import AgentBatchError
+from netlab_sim._runtime.timeline import FibEvent
 from tests.agents.test_locality import guard
 
 DRAINED = 4294967294
@@ -429,6 +431,58 @@ def test_network_that_fell_apart_comes_to_rest():
     lab.act('mend A-B, mend B-X')
     lab.sim.run()
     assert lab.sent('B', 'A', 'X') == Path((65100,), next_hop=lab.address['B'])
+
+
+@pytest.mark.parametrize(
+    ('detect_a', 'detect_b', 'stops', 'write'),
+    [
+        (50, 15, ((20, 30),), 290),
+        (5, 500, ((20, 30),), 240),
+        (5, 500, ((25, 30),), 240),
+        (5, 500, ((20, 30), (38, 45)), 255),
+        (5, 500, ((225, 230),), 430),
+        (5, 500, ((20, None),), None),
+    ],
+)
+def test_fib_during_router_stop(detect_a, detect_b, stops, write):
+    net = PAIR.but({'C': 65003}, dict.fromkeys(('A-C', 'B-C')))
+    lab = Lab(net, detect={'A': detect_a, 'B': detect_b, 'C': 500}, install=200)
+    events = {10: 'cut A-B'}
+    for stop, start in stops:
+        events[stop] = 'stop A'
+        if start is not None:
+            events[start] = 'start A'
+    lab.run(events)
+    assert [
+        (e.time, tuple(hop.split()[0] for hop in e.nexthops))
+        for e in lab.sim.timeline.select(kind=FibEvent, since=10)
+        if e.device == 'A' and e.prefix == f'{lab.ip["B"]}/32'
+    ] == ([(write, ('C',))] if write is not None else [(720, ())])
+
+
+def test_remove_router_with_a_waiting_fib():
+    net = PAIR.but({'C': 65003}, dict.fromkeys(('A-C', 'B-C')))
+    lab = Lab(net, detect={'A': 5, 'B': 500, 'C': 500}, install=200)
+
+    def remove():
+        with lab.net.batch():
+            lab.net.remove_demand('d')
+            lab.net.remove_device('A')
+
+    def replace_device():
+        a = lab.net.add_device('A', fib_update_time=50)
+        a.add_route('192.0.2.0/24', [Nexthop.blackhole()])
+
+    lab.sim.at(10, lambda: lab.links['A-B'].fail())
+    lab.sim.at(20, lambda: lab.net.device('A').configure(enabled=False))
+    lab.sim.at(26, remove)
+    lab.sim.at(30, replace_device)
+    lab.sim.run_until(1000)
+    assert [
+        (e.time, e.prefix)
+        for e in lab.sim.timeline.select(kind=FibEvent, since=27)
+        if e.device == 'A'
+    ] == [(80, '192.0.2.0/24')]
 
 
 def test_each_session_has_one_connection_and_carries_only_changes(monkeypatch):

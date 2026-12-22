@@ -278,8 +278,7 @@ def derive_carrier(
             effective is not None
             and dev.config.enabled
             and peer is not None
-            and peer_cfg is not None
-            and not peer_enabled
+            and oper.carrier_lost_to_peer
             and node.config.admin == AdminState.UP
             and node.oper.carrier_effective
             and not oper.carrier_effective

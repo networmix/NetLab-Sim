@@ -351,6 +351,29 @@ def test_unreported_node_outage_preserves_nht_result_object():
     assert client.result(key) == before
 
 
+@pytest.mark.parametrize('repair_during_stop', [False, True])
+def test_detection_of_older_cut_does_not_report_short_node_stop(repair_during_stop):
+    sim, links = build(
+        ('AB', 'AD', 'BD'), detection={'A': 50, 'B': 50, 'D': 15}, fib=200, spf=10
+    )
+    a = sim.network.device('A')
+    original = a.node.fibs
+    sim.at(10, links['AD'].fail)
+    sim.at(20, lambda: a.configure(enabled=False))
+    if repair_during_stop:
+        sim.at(23, links['AD'].restore)
+    sim.at(30, lambda: a.configure(enabled=True))
+    sim.run_until(26)
+    assert not a.node.oper.failure_reported
+    assert a.node.fibs is original
+    sim.run_until(300)
+    assert [
+        (e.time, e.nexthops)
+        for e in changes(sim)
+        if e.device == 'A' and e.prefix == '10.0.0.4/32'
+    ] == ([] if repair_during_stop else [(240, ('ethB',))])
+
+
 def test_another_change_cannot_clear_an_unreported_failed_router():
     sim, links = build(detection=9, spf=0.5)
     net = sim.network
@@ -531,19 +554,31 @@ def test_numbered_interface_return_can_start_its_connected_table_timer():
 
 
 @pytest.mark.parametrize('oracle', [False, True])
-def test_pending_fib_resumes_after_unreported_outage(oracle):
+@pytest.mark.parametrize('off_at', [0.875, 1])
+def test_pending_fib_resumes_after_unreported_outage(oracle, off_at):
     net = Network()
     a = net.add_device('A', fib_update_time=0.25, spf_delay=0.125)
     if oracle:
         net.add_source(oracle_igp)
     sim = Simulation(Environment(), net)
     sim.at(0.75, lambda: a.add_route('192.0.2.0/24', [Nexthop.blackhole()]))
-    sim.at(0.875, lambda: a.configure(enabled=False))
+    sim.at(off_at, lambda: a.configure(enabled=False))
     sim.at(1.125, lambda: a.configure(enabled=True))
     sim.run_until(2)
     assert [(e.time, e.prefix) for e in changes(sim)] == [
         ((1.5 if oracle else 1.375), '192.0.2.0/24')
     ]
+
+
+def test_static_route_added_during_unreported_outage_starts_window_on_return():
+    net = Network()
+    a = net.add_device('A', fib_update_time=50)
+    sim = Simulation(Environment(), net)
+    sim.at(10, lambda: a.configure(enabled=False))
+    sim.at(20, lambda: a.add_route('192.0.2.0/24', [Nexthop.blackhole()]))
+    sim.at(30, lambda: a.configure(enabled=True))
+    sim.run_until(100)
+    assert [(e.time, e.prefix) for e in changes(sim)] == [(80, '192.0.2.0/24')]
 
 
 def test_addressless_isolated_device_does_not_schedule_global_spf():

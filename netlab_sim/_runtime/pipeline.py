@@ -762,14 +762,17 @@ def build_kinds(
 
     def fib_inputs(delta: StateDelta, state: NetworkState) -> set[Any]:
         devices = delta.devices()
-        targets = fib_affected(delta, state)
+        targets = {
+            name for name in fib_affected(delta, state) if routes_active(state, name)
+        }
         fib = pipeline_ref['pipeline'].by_offset[derive.FIB]
         for name in devices.removed:
             fib_waiting.pop(name, None)
         for name in targets.copy():
             dev = state.devices[name]
             if (
-                name not in fib.pending
+                dev.config.enabled
+                and name not in fib.pending
                 and (due := due_agents(dev))
                 and _port_change_waits_for_table(
                     delta.old.devices.get(name), dev, state
@@ -780,10 +783,19 @@ def build_kinds(
         # AGENT claims due work before committing its receipt and cancels
         # removed agents before FIB sees the delta.
         for name in fib_waiting.keys() & set(devices.changed):
-            fib_waiting[name].difference_update(delta.agents(name).keys)
-            if not fib_waiting[name]:
+            dev = state.devices[name]
+            waiting = fib_waiting[name]
+            if not dev.config.enabled:
+                # A suspended calculation does not make the port change ready.
+                waiting.difference_update(delta.agents(name).removed)
+            elif not delta.old.devices[name].config.enabled:
+                # AGENT has already scheduled the callbacks woken by restart.
+                waiting.intersection_update(due_agents(dev))
+            else:
+                waiting.difference_update(delta.agents(name).keys)
+            if not waiting:
                 del fib_waiting[name]
-                if needs_install(state, name):
+                if routes_active(state, name) and needs_install(state, name):
                     targets.add(name)
         for name in targets:
             fib_waiting.pop(name, None)

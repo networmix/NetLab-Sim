@@ -136,6 +136,8 @@ class EthernetOper:
     carrier_effective: bool = False
     lost_since: SimTime | None = None
     """When the router last noticed the port going down. Its own stop does not count."""
+    carrier_lost_to_peer: bool = False
+    """The peer's outage started the current raw carrier loss."""
 
 
 @record
@@ -319,8 +321,17 @@ def derive_ethernet(
         old.oper == OperState.UP or old.reason == StateReason.DEVICE_DISABLED
     )
     lost_since = now if lost else old.lost_since
+    # A node fault can also lower its wires in the same commit.
+    lost_to_peer = (
+        not peer_device_enabled
+        and peer_config is not None
+        and (
+            old.carrier_lost_to_peer
+            or (old.carrier_raw and peer_config.admin == AdminState.UP)
+        )
+    )
     new = EthernetOper(
-        oper, reason, since, raw, raw_since, effective_carrier, lost_since
+        oper, reason, since, raw, raw_since, effective_carrier, lost_since, lost_to_peer
     )
     return old if new == old else new
 
