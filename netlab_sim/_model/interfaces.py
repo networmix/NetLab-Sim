@@ -134,7 +134,7 @@ class EthernetOper:
     carrier_raw: bool = False
     carrier_raw_since: SimTime = 0
     carrier_effective: bool = False
-    lost_at: SimTime | None = None
+    lost_since: SimTime | None = None
     """When the router last noticed the port going down. Its own stop does not count."""
 
 
@@ -318,8 +318,10 @@ def derive_ethernet(
     lost = lost and (
         old.oper == OperState.UP or old.reason == StateReason.DEVICE_DISABLED
     )
-    lost_at = now if lost else old.lost_at
-    new = EthernetOper(oper, reason, since, raw, raw_since, effective_carrier, lost_at)
+    lost_since = now if lost else old.lost_since
+    new = EthernetOper(
+        oper, reason, since, raw, raw_since, effective_carrier, lost_since
+    )
     return old if new == old else new
 
 

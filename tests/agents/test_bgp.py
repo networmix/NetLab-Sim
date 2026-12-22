@@ -424,6 +424,7 @@ def test_network_that_fell_apart_comes_to_rest():
     lab.run({10: 'cut B-X', 20: 'cut A-B'}, until=30)
     lab.sim.run()
     assert lab.sim.env.now == 100  # the last installation
+    lab.sim.settle()
     # The internal session waited for its path.
     lab.act('mend A-B, mend B-X')
     lab.sim.run()

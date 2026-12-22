@@ -511,7 +511,7 @@ class AgentRuntime:
                 else None,
                 generation=interface.generation,
                 config=cfg,
-                lost_at=getattr(oper, 'lost_at', None),
+                lost_since=getattr(oper, 'lost_since', None),
             )
         neighbors = (
             tuple(

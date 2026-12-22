@@ -279,7 +279,7 @@ class InterfaceView:
     """Interface incarnation for scoped NHT registrations."""
     config: Any = None
     """Immutable local interface configuration; no carrier or peer state."""
-    lost_at: SimTime | None = None
+    lost_since: SimTime | None = None
     """When this router last noticed an Ethernet port going down, which a run
     after a short outage no longer sees in ``oper``. Its own stop does not count."""
 

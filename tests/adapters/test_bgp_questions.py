@@ -1,0 +1,408 @@
+"""BGP in model time questions, from the document to the attached answer.
+
+Times are in milliseconds. A port notices a failure in 20, a decision and an SPF
+run take 10, a new forwarding table takes 50 and a link passes a message in 1.
+Every interval of every run also balances the traffic of each router.
+"""
+
+import os
+import re
+from pathlib import Path
+
+import pytest
+
+if os.environ.get('NETLAB_SIM_REQUIRE_MODEL'):
+    import netlab_model as n
+else:
+    n = pytest.importorskip('netlab_model')
+
+from netlab_sim import frontend  # noqa: E402
+from tests.adapters.test_model_frontend import (  # noqa: E402
+    answer_replay,
+    requires_netgraph,
+)
+from tests.adapters.test_time_loss_series import balance_errors, located  # noqa: E402
+from tests.agents.test_bgp import BACKBONE, FABRIC, SITES, UNEQUAL, Net  # noqa: E402
+
+pytestmark = pytest.mark.skipif(
+    not hasattr(n, 'BgpPlan'), reason='NetLab-Model does not read BGP domains'
+)
+
+# Behind E2 the way to X is two ASes longer.
+FAR = BACKBONE.but(
+    {'Y': 65200, 'D': 65300}, dict.fromkeys(('E2-Y', 'Y-D', 'D-X')), without=['E2-X']
+)
+# S reaches X through either of two ASes.
+PLANES = Net(
+    {'S': 65010, 'R1': 65001, 'E1': 65001, 'R2': 65002, 'E2': 65002, 'X': 65100},
+    {'R1-E1': 10, 'R2-E2': 10} | dict.fromkeys(('S-R1', 'S-R2', 'E1-X', 'E2-X')),
+    ('S', 'X'),
+)
+
+EXITS = Net(
+    {'R': 65000, 'E1': 65000, 'E2': 65000, 'X': 65100},
+    {'R-E1': 10, 'R-E2': 10, 'E1-X': None, 'E2-X': None},
+    ('R', 'X'),
+)
+
+
+def document(net, outages=(), drains=(), *, nodes=(), links=(), copies=1, **settings):
+    """``outages`` gives a start or a (start, end) for a router or a link."""
+    settings = {'decision_delay': 10, 'multipath': True, 'horizon': 1000, **settings}
+    inside = any(net.links.values())
+    elements = {**dict.fromkeys(net.asn, 'nodes'), **dict.fromkeys(net.links, 'links')}
+    source, destination = net.demand
+    soft = {'as_path_prepend': copies, **({'metric': 1000} if inside else {})}
+    timers = {'detection_time': 20, 'fib_update_time': 50, 'local_repair': True}
+    igp = {'igp': 'shortest_paths'} if inside else {}
+    return {
+        'units': {'rate': 'Gb/s', 'time': 'ms', 'resolution': 1},
+        'network': {
+            'nodes': {
+                name: {'asn': asn, **timers, **dict(nodes).get(name, {})}
+                for name, asn in net.asn.items()
+            },
+            'links': {
+                name: {'ends': name.split('-')[:2], 'capacity': 100, 'delay': 1}
+                | ({} if metric is None else {'metric': metric})
+                | dict(links).get(name, {})
+                for name, metric in net.links.items()
+            },
+        },
+        'domains': {
+            'net': {
+                'nodes': '**',
+                'decision_delay': settings['decision_delay'],
+                **({'spf_delay': 10} if inside else {}),
+                'forwarding': {
+                    'routing': 'bgp',
+                    'admission': 'none',
+                    'multipath': settings['multipath'],
+                    **igp,
+                },
+                'drain': {'soft': soft},
+            }
+        },
+        'demands': {'d': {'source': source, 'destination': destination, 'rate': 80}},
+        'failures': {
+            name: {kind: name, 'effect': 'down'} for name, kind in elements.items()
+        },
+        'maintenance': {
+            f'work-{name}': {
+                'select': {elements[name]: name},
+                'drain': 'soft',
+                'duration': 600,
+                'order': [],
+            }
+            for name in drains
+        },
+        'questions': {
+            'time': {
+                'type': 'loss_over_time',
+                'demands': '**',
+                'horizon': settings['horizon'],
+                'maintenance': [f'work-{name}' for name in drains],
+                'outages': [
+                    {'failures': name, 'start': when}
+                    if isinstance(when, int)
+                    else {'failures': name, 'start': when[0], 'end': when[1]}
+                    for name, when in dict(outages).items()
+                ],
+            },
+            'replay': {
+                'type': 'placement',
+                'demands': '**',
+                'forwarding': {'table': 'snapshot'},
+            },
+        },
+    }
+
+
+@pytest.fixture(autouse=True)
+def balance(monkeypatch):
+    """Traffic that enters a router leaves it, ends there or is lost there."""
+    original = frontend.loss_units
+
+    def witness(model, edges, report):
+        losses = original(model, edges, report)
+        assert not any(balance_errors(model, edges, report, losses).values())
+        return losses
+
+    monkeypatch.setattr(frontend, 'loss_units', witness)
+
+
+def solve(doc, *, tables_at=(), **options):
+    model = n.build_model(doc)
+    request = n.ask(model, 'time')
+    outputs = frontend.Outputs(delivery=True, loads=True, tables_at=tables_at)
+    result = frontend.run(request, outputs=outputs, **options)
+    (study,) = n.attach(model, request, result).studies
+    return study
+
+
+def losses(study):
+    """Loss in total and as ``(start, end, cause)`` of the last run."""
+    run, spans = study.runs[-1], []
+    for row in run.delivery:
+        start, end = row['interval']
+        for cause in row['loss']:
+            if spans and spans[-1][1:] == (start, cause):
+                start = spans.pop()[0]
+            spans.append((start, end, cause))
+    return sum(row['volume'] for row in run.loss), spans
+
+
+S2, E1 = {'S2': 600}, {'E1': 300}
+CASES = {
+    'link': (
+        FABRIC,
+        {'L1-S1': 0},
+        (),
+        {},
+        3640,
+        [(0, 80, 'down'), (80, 91, 'no_route')],
+    ),
+    'near link': (FABRIC, {'L2-S1': 0}, (), {}, 800, [(0, 20, 'down')]),
+    'router': (FABRIC, {'S1': 0}, (), {}, 800, [(0, 20, 'down')]),
+    'both ways': (
+        FABRIC,
+        {'L1-S1': 0, 'L2-S2': 0},
+        (),
+        {},
+        80000,
+        [(0, 80, 'down'), (80, 1000, 'no_route')],
+    ),
+    'one path': (
+        FABRIC,
+        {'L1-S1': 0},
+        (),
+        {'multipath': False},
+        7280,
+        [(0, 80, 'down'), (80, 91, 'no_route')],
+    ),
+    # R has equal ways to both exits and takes the first one in the document.
+    'one of two exits': (
+        EXITS,
+        {'E1-X': 0},
+        (),
+        {'multipath': False},
+        7280,
+        [(0, 80, 'down'), (80, 91, 'loop')],
+    ),
+    # Traffic crosses one of the two links to spine 1 until its port notices.
+    'parallel links': (
+        FABRIC.but(links={'L1-S1-2': None}),
+        {'L1-S1': 0},
+        (),
+        {},
+        400,
+        [(0, 20, 'down')],
+    ),
+    'repair and second cut': (
+        FABRIC,
+        {'L1-S1': (0, 300), 'L1-S2': 600},
+        (),
+        {},
+        7280,
+        [(0, 80, 'down'), (80, 91, 'no_route')]
+        + [(600, 680, 'down'), (680, 691, 'no_route')],
+    ),
+    'core link': (BACKBONE, {'P1-E1': 0}, (), {}, 6400, [(0, 80, 'down')]),
+    'exit router': (BACKBONE, {'E1': 0}, (), {}, 6400, [(0, 80, 'down')]),
+    'exit link': (
+        BACKBONE,
+        {'E1-X': 0},
+        (),
+        {},
+        7280,
+        [(0, 80, 'down'), (80, 91, 'loop')],
+    ),
+    'slower decision': (
+        BACKBONE,
+        {'E1-X': 0},
+        (),
+        {'decision_delay': 50},
+        13680,
+        [(0, 120, 'down'), (120, 171, 'loop')],
+    ),
+    # The UPDATE leaves E1, so it takes the delays from E1.
+    'slow way back': (
+        BACKBONE,
+        {'E1-X': 0},
+        (),
+        {
+            'links': {
+                'P1-E1': {'delay': {'E1': 1, 'P1': 15}},
+                'P2-E1': {'delay': {'E1': 1, 'P2': 15}},
+            }
+        },
+        7280,
+        [(0, 80, 'down'), (80, 91, 'loop')],
+    ),
+    # Nobody noticed that spine 1 was off: it has its table and its sessions.
+    'router soon back': (
+        FABRIC,
+        {'S1': (0, 10), 'S2': 11},
+        (),
+        {},
+        1200,
+        [(0, 10, 'down'), (11, 31, 'down')],
+    ),
+    'router back': (
+        FABRIC,
+        {'S1': (0, 300), **S2},
+        (),
+        {},
+        1600,
+        [(0, 20, 'down'), (600, 620, 'down')],
+    ),
+    # Leaves noticed the failure and moved to spine 2. Spine 1 comes back with an
+    # empty table just before spine 2 fails.
+    'router back without its table': (
+        FABRIC,
+        {'S1': (0, 25), 'S2': 26},
+        (),
+        {},
+        6920,
+        [
+            (0, 20, 'down'),
+            (25, 26, 'no_route'),
+            (26, 46, 'down'),
+            (26, 102, 'no_route'),
+        ],
+    ),
+    'drained spine': (FABRIC, {'S1': 300}, ['S1'], {}, 0, []),
+    'drained fabric link': (FABRIC, {'L1-S1': 300}, ['L1-S1'], {}, 0, []),
+    'drained exit': (BACKBONE, E1, ['E1'], {}, 0, []),
+    # E1 comes back while it is drained, so nothing moves to it.
+    'drained shorter exit back': (UNEQUAL, {'E1': (300, 500)}, ['E1'], {}, 0, []),
+    'drained exit link': (
+        BACKBONE,
+        {'E1-X': 300},
+        ['E1-X'],
+        {},
+        880,
+        [(71, 82, 'loop')],
+    ),
+    # One extra AS does not outweigh a way that is two ASes longer.
+    'drained far exit, one copy': (FAR, E1, ['E1'], {}, 6400, [(300, 380, 'down')]),
+    'drained far exit, two copies': (
+        FAR,
+        E1,
+        ['E1'],
+        {'copies': 2},
+        840,
+        [(60, 81, 'loop')],
+    ),
+    'drained plane': (PLANES, E1, ['E1'], {}, 0, []),
+    # Two paths tie and R tells S of the one through the AS of S.
+    'drained tie': (SITES, {}, ['E1'], {'horizon': 200}, 8640, [(92, 200, 'no_route')]),
+}
+
+
+@pytest.mark.parametrize('name', CASES)
+def test_loss(name):
+    net, outages, drains, settings, total, spans = CASES[name]
+    study = solve(document(net, outages, drains, **settings))
+    assert study.runs[-1].run['status'] == 'converged'
+    assert losses(study) == (total, spans)
+
+
+def test_places_of_loss():
+    study = solve(document(BACKBONE, {'E1-X': 0}))
+    assert located(study) == {
+        ('out', ('E1-X', 'E1', 'X'), 'down', 0): ((0, 80, 80),),
+        # E1 sends traffic to E2 by way of P2, which still sends it to E1.
+        ('in', ('P2-E1', 'P2', 'E1'), 'loop', 0): ((80, 91, 80),),
+    }
+
+
+def test_drains_of_a_router_and_its_link_add_up(monkeypatch):
+    sims = []
+
+    class Recorded(frontend.Simulation):
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            sims.append(self)
+
+    monkeypatch.setattr(frontend, 'Simulation', Recorded)
+    solve(document(FABRIC, drains=['S1', 'L1-S1'], copies=2, horizon=100))
+    copies = {}
+    for name, device in sims[-1].state.devices.items():
+        for peer, session in device.agents['bgp'].state.sessions.items():
+            (path,) = {
+                path.as_path
+                for (address, _), path in session.sent.items()
+                if len(set(path.as_path)) == 1
+            }
+            copies.setdefault(len(path), []).append((name, peer))
+    # The spine adds 2 for itself and 2 on the drained link. Leaf 1 adds 2 there.
+    assert {size: len(ends) for size, ends in copies.items()} == {1: 8, 3: 3, 5: 1}
+
+
+def test_run_waits_for_bgp_before_time_zero():
+    slow = document(FABRIC, {'L1-S1': 0}, decision_delay=4_000_000)
+    for run in solve(slow).runs:
+        assert run.run['status'] == 'incomplete_baseline'
+        assert run.covered == (0, 0)
+
+
+# With 200 between routers the tables are ready long before the news arrives.
+@pytest.mark.parametrize(
+    'outage, horizon',
+    [(960, 1000), (0, 150), ((0, 300), 450)],
+    ids=['decision', 'message', 'opening'],
+)
+def test_pending_bgp_work_prevents_convergence(outage, horizon):
+    slow = {name: {'delay': 200} for name in FABRIC.links}
+    doc = document(FABRIC, {'L1-S1': outage}, links=slow, horizon=horizon)
+    assert solve(doc).runs[-1].run['status'] == 'deadline_exceeded'
+
+
+def test_warm_up_does_not_use_the_event_budget():
+    doc = document(FABRIC)
+    assert solve(doc, event_budget=1).runs[-1].run['status'] == 'converged'
+    # The cut takes fewer events than the warm-up before it.
+    cut = document(FABRIC, {'L1-S1': 0})
+    assert solve(cut, event_budget=40).runs[-1].run['status'] == 'converged'
+    assert solve(cut, event_budget=1).runs[-1].run['status'] == 'budget_exceeded'
+
+
+@requires_netgraph
+def test_captured_table_replays():
+    doc = document(FABRIC, {'L1-S1': 0})
+    study = solve(doc, tables_at=(50, 85, 500))
+    model = n.build_model(doc)
+    for capture, delivered in zip(study.runs[-1].tables_at, (40, 40, 80), strict=True):
+        results = n.build_results(
+            {'results': {'snapshot': study.records[capture['table']]}}
+        )
+        request = n.ask(model, 'replay', results=results)
+        (replayed,) = answer_replay(model, request).studies
+        assert list(replayed.value('delivered', 0)) == [delivered]
+
+
+def test_one_way_link_is_refused():
+    doc = document(FABRIC, links={'L1-S1': {'capacity': {'L1': 100, 'S1': 0}}})
+    with pytest.raises(n.Refused, match='capacity in both directions'):
+        solve(doc)
+
+
+def test_reference_example(tmp_path, monkeypatch, capsys):
+    text = (Path(__file__).resolve().parents[2] / 'docs/reference.md').read_text(
+        encoding='utf-8'
+    )
+    section = text[text.index('### BGP in a model') :]
+    (example, *_) = re.findall(r'^```yaml\n(.*?)^```$', section, re.M | re.S)
+    (path := tmp_path / 'fabric.yaml').write_text(example, encoding='utf-8')
+    model = n.read_model(path)
+    answers = {}
+    for question in model.questions.addresses:
+        request = n.ask(model, question)
+        result = frontend.run(request, outputs=frontend.Outputs(delivery=True))
+        (study,) = n.attach(model, request, result).studies
+        answers[question] = losses(study)
+    assert answers == {
+        'cut': (3640, [(0, 80, 'down'), (80, 91, 'no_route')]),
+        'drained': (0, []),
+    }

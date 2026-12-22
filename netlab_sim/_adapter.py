@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING, NoReturn, cast
 
 import netlab_model as nm  # pyright: ignore[reportMissingImports]
 
+from netlab_sim._agents import BgpAgent, BgpConfig
 from netlab_sim._core import SimTime
 from netlab_sim._model import derive
 from netlab_sim._model import forwarding as fw
@@ -70,6 +71,10 @@ class Flow:
 class Wire:
     row: int
     id: str
+    port: str
+    """The name of its port at either end."""
+    external: bool
+    """It joins two ASes: BGP runs over it and the IGP does not."""
     name: str
     a: int
     b: int
@@ -195,7 +200,11 @@ class ModelNetwork:
         self.q = Fraction(resolution)
         self.weights: dict[tuple[int, int], int] | None = None
         self.admission: Admission = 'none'
+        self.bgp: nm.BgpPlan | None = None
+        self.multipath = True
         self.domain = self._routing()
+        igp_links = None if self.bgp is None else frozenset(self.bgp.igp_links)
+        self.igp = igp_links is None or bool(igp_links)
         self.flows = tuple(self._flows())
         native = self.network = Network(q=1, admission=self.admission)
         # A floating-point baseline timestamp would promote exact timer sums.
@@ -236,6 +245,13 @@ class ModelNetwork:
                         self.request.model.links.identity(row),
                     )
                 interface = f'p{i:08x}'
+                external = igp_links is not None and row not in igp_links
+                if external and not all(capacities):
+                    _refuse(
+                        f'{name}: NetLab-Sim needs capacity in both directions of a link that BGP runs over',
+                        self.place('links', row, 'capacity'),
+                        self.request.model.links.identity(row),
+                    )
                 ends = [
                     devices[end].add_ethernet(
                         interface,
@@ -247,10 +263,14 @@ class ModelNetwork:
                         igp_weight=self._weight(row, end)
                         if capacities[0 if end == a else 1]
                         else 1,
+                        igp=not external,
                     )
                     for end, metric in zip((a, b), metrics, strict=True)
                 ]
-                wire = native.add_link(*ends, capacity=cap)
+                delay, delay_back = self._delays(i)
+                wire = native.add_link(
+                    *ends, capacity=cap, delay=delay, delay_back=delay_back
+                )
                 a, b = (self.node_rows[device] for device, _ in wire.endpoints)
                 if int(network.a[i]) != a:
                     capacities = capacities[::-1]
@@ -263,6 +283,8 @@ class ModelNetwork:
                 wires[row] = Wire(
                     row,
                     wire.id,
+                    interface,
+                    external,
                     name,
                     a,
                     b,
@@ -280,11 +302,51 @@ class ModelNetwork:
                     priority=flow.priority,
                     claim=flow.id.split('/')[0],
                 )
-        native.add_source(oracle_igp)
+        self.wires = wires
+        if self.igp:
+            native.add_source(oracle_igp)
+        if self.bgp is not None:
+            self._add_speakers(native, self.bgp)
         if not self.flows:
             native.place()
-        self.wires = wires
         self.wire_ids = {wire.id: wire for wire in wires.values()}
+
+    def _delays(self, position: int) -> tuple[SimTime, SimTime]:
+        """How long a BGP message takes from each end. Traffic does not wait for it."""
+        if self.bgp is None:
+            return 0, 0
+        delay = self.request.network.delay
+        return (
+            self.seconds(delay.from_a.value_at(position)),
+            self.seconds(delay.from_b.value_at(position)),
+        )
+
+    def _add_speakers(self, native: Network, bgp: nm.BgpPlan) -> None:
+        """Run BGP on every router, with its peers in the order of the nodes."""
+        ports: dict[int, list[tuple[int, str]]] = defaultdict(list)
+        mesh: dict[int, list[int]] = defaultdict(list)
+        for a, b, link in zip(
+            bgp.sessions.a.tolist(),
+            bgp.sessions.b.tolist(),
+            bgp.sessions.link.tolist(),
+            strict=True,
+        ):
+            for near, far in ((a, b), (b, a)):
+                if link < 0:
+                    mesh[near].append(far)
+                else:
+                    ports[near].append((far, self.wires[link].port))
+        for node in self.router_rows:
+            config = BgpConfig(
+                asn=bgp.asn[node],
+                loopback=self.ips[node],
+                ports=tuple(port for _, port in sorted(ports[node])),
+                mesh=tuple(self.ips[far] for far in sorted(mesh[node])),
+                multipath=self.multipath,
+                drain_asn=bgp.drain_asn,
+                decision_delay=self.seconds(bgp.decision_delay),
+            )
+            native.add_agent(self.device_names[node], BgpAgent(config))
 
     def place(self, kind: str, row: int, field: str = 'address') -> nm.Place:
         return _place(self.request.model, kind, row, field)
@@ -315,7 +377,10 @@ class ModelNetwork:
         for forwarding in self.request.forwarding_models:
             assert forwarding.domain is not None
             name = model.domains.addresses[forwarding.domain]
-            if forwarding.mesh is not None or forwarding.routing != 'shortest_paths':
+            if forwarding.mesh is not None or forwarding.routing not in (
+                'shortest_paths',
+                'bgp',
+            ):
                 _refuse(
                     f'{name}: NetLab-Sim does not implement {forwarding.routing} for this scope',
                     forwarding.place(('routing',)),
@@ -348,6 +413,10 @@ class ModelNetwork:
                 'multipath': True,
                 'parallel_edges': True,
             }
+            if forwarding.routing == 'bgp':
+                self.bgp = self.request.bgp
+                self.multipath = bool(forwarding.options.get('multipath', True))
+                defaults.update(igp='shortest_paths', multipath=self.multipath)
             for field, value in forwarding.options.items():
                 if field not in defaults or value != defaults[field]:
                     _refuse(
@@ -518,6 +587,7 @@ class ModelNetwork:
         def spf(state: NetworkState, name: str) -> SimTime:
             if (
                 self.domain is None
+                or not self.igp
                 or name == '*'
                 or not state.devices[name].config.enabled
             ):
@@ -675,6 +745,19 @@ class ModelNetwork:
     ) -> _Schedule:
         return _Schedule(self, sim, timed, state, gate)
 
+    def forget(self, returning: Iterable[int], sim: Simulation) -> None:
+        """Restart BGP on routers that come back after a neighbour noticed their failure.
+
+        Such a router has lost its forwarding table too. A failure that nobody
+        noticed erases neither the table nor the sessions.
+        """
+        for node in sorted(returning):
+            name = self.device_names[node]
+            device = sim.state.devices.get(name)
+            if device is not None and device.oper.failure_reported:
+                for agent in sorted(device.agents):
+                    sim.agents.reset_agent(name, agent, purge=True)
+
     def apply(self, case: nm.EffectiveTimeCase, network: Network) -> None:
         failures, drains = case.failures, case.drains
         if any(row in self.wires for row, _ in failures.edges):
@@ -688,6 +771,13 @@ class ModelNetwork:
         down_nodes, drop_nodes = set(failures.nodes), set(failures.drop_nodes)
         hard_nodes, marks = set(drains.exclude.nodes), set(drains.last_resort.nodes)
         prefix = dict(drains.prefix_metric)
+        prepend: dict[int, int] = {}
+        port_prepend: dict[tuple[int, int], int] = {}
+        if self.bgp is not None:
+            prepend.update(drains.as_path_prepend)
+            port_prepend.update(
+                ((row, node), n) for row, node, n in drains.link_as_path_prepend
+            )
         down_links = set(failures.links)
         dropped = set(failures.drop_edges)
         drop_links = set(failures.drop_links)
@@ -706,6 +796,7 @@ class ModelNetwork:
                     excluded=node in hard_nodes,
                     last_resort=node in marks,
                     drain_metric=prefix.get(node, 0),
+                    as_path_prepend=prepend.get(node, 0),
                 )
             for row, wire in self.wires.items():
                 link = network.link(wire.id)
@@ -730,6 +821,11 @@ class ModelNetwork:
                     )
                 )
                 sides = ((row, wire.a), (row, wire.b))
+                for side in sides if wire.external else ():
+                    port = network.device(self.device_names[side[1]]).interface(
+                        wire.port
+                    )
+                    port.configure(as_path_prepend=port_prepend.get(side, 0))
 
                 def mask(whole, sides_set, row=row, sides=sides):
                     return (
@@ -922,6 +1018,9 @@ class _Schedule:
         diff = self.model.case_change(self.case, new)
         # Cases that differ only in tasks or causes configure the same network.
         if diff:
+            self.model.forget(
+                set(self.case.failures.nodes).difference(new.failures.nodes), self.sim
+            )
             self.model.apply(new, self.sim.network)
             self.changed_at = self.sim.env.now
         # A gate resolves its failures with the causes, so keep the current ones.

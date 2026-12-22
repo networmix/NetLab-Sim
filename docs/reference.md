@@ -137,6 +137,69 @@ downtime for the covered period. A question with only discarded demands
 still returns a time result and marks covered capture offsets
 `no_forwarding`.
 
+### BGP in a model
+
+With `routing: bgp` every router of the domain runs the [BGP agent](#bgp).
+NetLab-Model derives the sessions: one over each link between two ASes, and a
+full mesh between the loopbacks of each AS. The IGP runs only on links inside
+an AS. The domain needs `decision_delay`, and `spf_delay` if it has such links.
+An UPDATE takes the link's `delay` in the direction it is sent. Traffic does not
+wait for it.
+
+This fabric has one AS per leaf and one for both spines:
+
+```yaml
+units: {rate: Gb/s, time: ms, resolution: 1}
+network:
+  nodes:
+    L1: {asn: 65001}
+    L2: {asn: 65002}
+    L3: {asn: 65003}
+    S1: {asn: 64512}
+    S2: {asn: 64512}
+  links:
+    up: {ends: [[L1, L2, L3], [S1, S2]], capacity: 100, delay: 1}
+rules:
+  - {nodes: '**', set: {detection_time: 20, fib_update_time: 50, local_repair: true}}
+domains:
+  dc:
+    nodes: '**'
+    decision_delay: 10
+    forwarding: {routing: bgp, admission: none}
+    drain: {soft: {as_path_prepend: 1}}
+demands:
+  web: {source: L2, destination: L1, rate: 80}
+failures:
+  L1-S1: {links: {link: up, from: L1, to: S1}, effect: down}
+  S1: {nodes: S1, effect: down}
+maintenance:
+  work: {select: {nodes: S1}, drain: soft, duration: 600, order: []}
+questions:
+  cut: {type: loss_over_time, demands: web, failures: L1-S1, horizon: 1000}
+  drained:
+    type: loss_over_time
+    demands: web
+    horizon: 1000
+    maintenance: [work]
+    outages: [{failures: S1, start: 300}]
+```
+
+`cut` loses 40 Gb/s for 91 ms, 3640 Gb/s·ms. S1 notices the cut at 20, decides
+at 30 and has a new table without a route to L1 at 80. Its withdrawal reaches L2
+at 31. L2 decides at 41 and installs at 91. Until then it sends half of the
+traffic to S1, where it is lost as `down` until 80 and as `no_route` after that.
+`drained` loses nothing: L2 has moved to S2 before S1 goes off.
+
+BGP opens its sessions and settles in the 3600 s before time zero, separately
+for every run. If a decision, an installation or a message is still pending at
+zero, the run reports `incomplete_baseline`. These events do not count towards
+`event_budget`. After zero the run converges only when no message is on its way.
+
+A router that comes back after a neighbour noticed its failure starts with empty
+BGP and forwarding tables. If no neighbour noticed, it keeps both. A drain
+lengthens paths by `as_path_prepend` copies. Drains of a router and of its link
+add up.
+
 ### Run results
 
 Each `TimeRunResult.context` identifies the case and question. A named
@@ -192,7 +255,8 @@ and keeps the full covered measurements.
 passes by default). If it does not reach a fixed point, the run reports
 `incomplete_baseline`, with coverage `[0, 0)` and no interval readings or
 peak. An optional nonnegative integer `event_budget` limits the number of
-simulation events dispatched per run after preparation. If the next
+simulation events dispatched per run after preparation, which includes the time
+before zero under BGP. If the next
 timestamp cannot be completed within that budget, Sim reports
 `budget_exceeded`. Coverage ends just before the unprocessed instant. An exhausted budget does not shorten a window if
 there are no more events inside it. The requested horizon stays unchanged
@@ -295,9 +359,14 @@ This Python API requires NetLab-Model with support for `LoadSeries.loss`.
 
 Sim supports at most one routing domain. If present, it must include every
 leaf router. Use shortest paths with equal shares or an explicit positive
-weight for every sending direction. Sim installs all eligible equal-cost
-next hops, including parallel links, with no fixed group width. Each
+weight for every sending direction, or [BGP](#bgp-in-a-model) with
+`admission: none` and `igp: shortest_paths` inside an AS. Sim installs all
+eligible equal-cost next hops, including parallel links, with no fixed group
+width. Under BGP, `multipath: false` limits a router to one BGP path. Each
 resolved demand leaf needs one source and one destination.
+
+BGP questions need a NetLab-Model that reads `routing: bgp`. A link between two
+ASes needs capacity in both directions.
 
 Sim refuses automatic quantum planning, multiple domains,
 pinned or TE routing, multi-end `combine` demands, binding controlled admission,

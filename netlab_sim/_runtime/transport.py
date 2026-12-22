@@ -1374,6 +1374,14 @@ class TransportRuntime:
             replace(transport, listeners=listeners, connections=connections), 'reset'
         )
 
+    def in_flight(self) -> bool:
+        """Whether a session is opening or one of its messages is on its way."""
+        return any(
+            runtime.handshake is not None
+            or any(direction.event is not None for direction in runtime.directions)
+            for runtime in self._sessions.values()
+        )
+
     def budget(self) -> dict[str, Any]:
         """Live counters; canceled heap entries retain no payload or queue."""
         per_connection = {}

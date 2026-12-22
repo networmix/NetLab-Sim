@@ -376,7 +376,7 @@ def _interrupted(
         if isinstance(peer, str):
             port = ctx.interfaces[peer]
             if port.oper != OperState.UP or (
-                port.lost_at is not None and port.lost_at >= session.since
+                port.lost_since is not None and port.lost_since >= session.since
             ):
                 sessions = sessions.remove(peer)
                 lost.add(session.connection)

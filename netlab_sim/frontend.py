@@ -81,6 +81,25 @@ _Status = Literal[
 ]
 _Direction = tuple[str, str, str]
 
+_WARM_UP = 3600
+"""Seconds before time zero in which BGP opens its sessions and settles."""
+
+
+def _unsettled(sim: Simulation) -> bool:
+    """Whether routing work or a session message is still on its way."""
+    return sim.transport.in_flight() or any(
+        sim.pipeline.by_offset[kind].pending
+        for kind in (derive.CARRIER, derive.LAG, derive.IGP, derive.FIB, derive.AGENT)
+    )
+
+
+def _warm_up(sim: Simulation) -> bool:
+    """Run up to time zero, outside the event budget. Report whether BGP settled."""
+    budget, sim.event_budget = sim.event_budget, None
+    sim.run_until(0)
+    sim.event_budget, sim.events_dispatched = budget, 0
+    return not _unsettled(sim)
+
 
 def run(
     request: nm.Request,
@@ -355,7 +374,7 @@ def _run_one(
 
     try:
         sim = Simulation(
-            Environment(),
+            Environment(initial_time=0 if model.bgp is None else -_WARM_UP),
             model.network.fork(),
             settle_delay=0,
             event_budget=event_budget,
@@ -367,6 +386,9 @@ def _run_one(
         )
     except derive.ConvergenceLimit as error:
         stop_reason = str(error)
+        return result('incomplete_baseline', Fraction(0)), ()
+    if model.bgp is not None and not _warm_up(sim):
+        stop_reason = f'BGP did not settle in the {_WARM_UP} s before time zero'
         return result('incomplete_baseline', Fraction(0)), ()
     model.require_routing_timers(sim)
     scheduler = model.schedule(sim, timed, state, gate)
@@ -518,10 +540,7 @@ def _run_one(
             next_capture = next(remaining, None)
     measure(start, end)
     covered = model.offset(end)
-    pending = any(
-        sim.pipeline.by_offset[kind].pending
-        for kind in (derive.CARRIER, derive.LAG, derive.IGP, derive.FIB)
-    )
+    pending = _unsettled(sim)
     convergence: dict[str, nm.RecordValue] = {}
     # The quiet interval starts at the later of the last recorded event and the
     # last forwarding change within coverage, or at zero. An event that leaves

@@ -4,6 +4,10 @@
 
 ### Added
 
+- **BGP in model time questions**. `routing: bgp` in a NetLab-Model domain runs
+  BGP between ASes and over a full iBGP mesh, with `decision_delay`, link
+  `delay` and drains by `as_path_prepend`. It needs a NetLab-Model that reads BGP
+  domains. See [BGP in a model](docs/reference.md#bgp-in-a-model).
 - **BGP agent**. `BgpAgent` runs eBGP over links and a full iBGP mesh between
   loopbacks on native networks. See [BGP](docs/reference.md#bgp).
 - `as_path_prepend` in the device and Ethernet port configuration lengthens
@@ -12,7 +16,7 @@
   run again when its own routes are installed.
 - Agents can leave a session with `SessionOp('leave')` and hear nothing more of
   it, open one that waits for its peer without a time limit (`timeout=None`),
-  and read when a port last went down in `InterfaceView.lost_at`.
+  and read when a port last went down in `InterfaceView.lost_since`.
 
 ## 0.2.4 - 2026-12-22
 
