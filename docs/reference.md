@@ -10,19 +10,27 @@ retain their exact times.
 
 On a link created with `add_link` or `add_p2p`, `delay` applies from the
 first endpoint to the second. Set `delay_back` to give the reverse direction
-a different delay. Messages over a routed session take the sum of the sending
-directions along the path plus the sender's processing delay.
+a different delay. On an existing link, `Link.configure(delay=...)` sets
+both directions. Set `delay_back` to override the direction from the second
+endpoint in `Link.endpoints` to the first. Messages over a routed session
+take the sum of the delays in the sending direction along the path plus the
+sender's processing delay.
 
 An Ethernet port with `igp=False` is excluded from shortest-path routing.
 Agents can still form a direct adjacency on that port and an explicit route
-can send traffic through it.
+can send traffic through it. Only standalone Ethernet ports accept `igp=False`.
 
 When a port change affects only routes supplied by agents, the router waits
-for a new routing table before opening the FIB installation window. If a static
-route or another route without an expected table update depends on the port,
-the ready port change opens the window. This includes recursive next hops.
-A table from any routing source joins an already open window for that router.
-Changes to SRv6 resolver settings can also open a window.
+while an agent run is scheduled on it. A new table opens the FIB installation
+window. Without one, the window opens once every agent run that was due at the
+port change has finished or its agent has been removed. Runs scheduled later
+do not extend the wait. An IGP run that leaves the table unchanged keeps the
+wait in place. The ready port change opens the
+window immediately if no agent run is scheduled, if a static or other route
+depends on the port (including recursive next hops and unused backups), if
+the port has its own address, or if the router has an SR policy. A table from
+any source joins an open window. Changes to SRv6 resolver settings can also
+open a window.
 
 An agent runs again when the programming status of its routes changes, or when
 a next hop that it tracks stays unreachable for another reason. Set

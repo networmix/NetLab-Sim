@@ -51,6 +51,7 @@ from netlab_sim._model.routing import (
     rib_apply,
 )
 from netlab_sim._model.state import (
+    DeviceConfig,
     DeviceState,
     NetworkState,
     PMap,
@@ -1011,6 +1012,15 @@ def _resolver_interfaces_changed(old: DeviceState, new: DeviceState) -> bool:
     )
 
 
+def resolver_config_changed(old: DeviceConfig, new: DeviceConfig) -> bool:
+    return (
+        old.resolution_policy != new.resolution_policy
+        or old.srv6_source != new.srv6_source
+        or old.srv6_hop_limit != new.srv6_hop_limit
+        or old.srdb_source != new.srdb_source
+    )
+
+
 def bump_epochs(old: NetworkState, new: NetworkState) -> NetworkState:
     """Advance the resolver input epoch of every (device, AF) whose FIB
     inputs (rows, interfaces, neighbors, config, load balancers) differ
@@ -1038,10 +1048,7 @@ def bump_epochs(old: NetworkState, new: NetworkState) -> NetworkState:
         all_changed = (
             odev is None
             or odev.neighbors != dev.neighbors
-            or odev.config.resolution_policy != dev.config.resolution_policy
-            or odev.config.srv6_source != dev.config.srv6_source
-            or odev.config.srv6_hop_limit != dev.config.srv6_hop_limit
-            or odev.config.srdb_source != dev.config.srdb_source
+            or resolver_config_changed(odev.config, dev.config)
             or odev.load_balancers != dev.load_balancers
             or odev.srv6_sids != dev.srv6_sids
             or srv6.policy_inputs(odev.srv6_policies)

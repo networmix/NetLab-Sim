@@ -227,7 +227,7 @@ class Device(_Handle):
         unnumbered: bool = False,
         forwarding_v4: bool | None = None,
         forwarding_v6: bool | None = None,
-        member_delay_up: float = 0.0,
+        member_delay_up: SimTime = 0,
         member_delay_down: float = 0.0,
         admin: int = AdminState.UP,
     ) -> Interface:
@@ -855,7 +855,9 @@ class Link(_Handle):
         self._set_state(LINK_UP)
 
     def configure(self, **fields: Any) -> None:
-        """Change link configuration. Delays use canonical endpoint order."""
+        """Set both directions with ``delay``, or override b→a with ``delay_back``."""
+        if 'delay' in fields:
+            fields.setdefault('delay_back', None)
 
         def fn(state: _Edits) -> None:
             self._check_valid()

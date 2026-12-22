@@ -654,16 +654,13 @@ def _route_config_changed(old: Any, new: Any) -> bool:
     return any(getattr(old.config, f) != getattr(new.config, f) for f in fields)
 
 
-def fib_affected(delta: StateDelta, state: NetworkState) -> set[Any]:
+def fib_affected(delta: StateDelta, _state: NetworkState) -> set[str]:
     # One device deadline installs both families.
     d = delta.devices()
     return {
         name
         for name in d.added + d.changed
         if delta.device_field_changed(name, 'resolver_input_epoch')
-        and not _port_change_waits_for_table(
-            delta.old.devices.get(name), state.devices[name], state
-        )
     }
 
 
@@ -671,8 +668,7 @@ def _port_change_waits_for_table(
     old: DeviceState | None, new: DeviceState, state: NetworkState
 ) -> bool:
     if not (
-        bool(new.agents)
-        and old is not None
+        old is not None
         and old.l3_interfaces is not new.l3_interfaces
         and old.ribs is new.ribs
         and old.scoped_routes is new.scoped_routes
@@ -680,15 +676,7 @@ def _port_change_waits_for_table(
         and old.srv6_sids == new.srv6_sids
         and old.srv6_policies is new.srv6_policies
         and old.load_balancers == new.load_balancers
-        and all(
-            getattr(old.config, field) == getattr(new.config, field)
-            for field in (
-                'resolution_policy',
-                'srv6_source',
-                'srv6_hop_limit',
-                'srdb_source',
-            )
-        )
+        and not derive.resolver_config_changed(old.config, new.config)
     ):
         return False
     ports = set(diff_pmap(old.l3_interfaces, new.l3_interfaces).keys)
@@ -762,6 +750,44 @@ def build_kinds(
             or outcome.processed_epoch != epoch
             for af, epoch in dev.resolver_input_epoch.items()
         )
+
+    # Agent runs that were due when a ready port change started the wait.
+    fib_waiting: dict[str, set[str]] = {}
+
+    def due_agents(dev: DeviceState) -> set[str]:
+        agents = pipeline_ref['pipeline'].by_offset.get(derive.AGENT)
+        if agents is None:
+            return set()
+        return {name for name in dev.agents if (dev.name, name) in agents.pending}
+
+    def fib_inputs(delta: StateDelta, state: NetworkState) -> set[Any]:
+        devices = delta.devices()
+        targets = fib_affected(delta, state)
+        fib = pipeline_ref['pipeline'].by_offset[derive.FIB]
+        for name in devices.removed:
+            fib_waiting.pop(name, None)
+        for name in targets.copy():
+            dev = state.devices[name]
+            if (
+                name not in fib.pending
+                and (due := due_agents(dev))
+                and _port_change_waits_for_table(
+                    delta.old.devices.get(name), dev, state
+                )
+            ):
+                fib_waiting.setdefault(name, set()).update(due)
+                targets.remove(name)
+        # AGENT claims due work before committing its receipt and cancels
+        # removed agents before FIB sees the delta.
+        for name in fib_waiting.keys() & set(devices.changed):
+            fib_waiting[name].difference_update(delta.agents(name).keys)
+            if not fib_waiting[name]:
+                del fib_waiting[name]
+                if needs_install(state, name):
+                    targets.add(name)
+        for name in targets:
+            fib_waiting.pop(name, None)
+        return targets
 
     def igp_affected(delta: StateDelta, state: NetworkState) -> set[Any]:
         targets = set()
@@ -897,6 +923,7 @@ def build_kinds(
             for name in entities
             if name != '*'
             and name not in fib.pending
+            and name not in fib_waiting
             and routes_active(state, name)
             and needs_install(state, name)
         }
@@ -941,7 +968,7 @@ def build_kinds(
             derive.FIB,
             COALESCE,
             fib_run,
-            fib_affected,
+            fib_inputs,
             fib_update_time,
             keep_deadline=True,
         ),

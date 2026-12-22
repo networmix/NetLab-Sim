@@ -112,7 +112,7 @@ class PortChannelConfig:
     forwarding_v4: bool | None = None
     forwarding_v6: bool | None = None
     min_links: int = 1
-    member_delay_up: float = 0.0
+    member_delay_up: SimTime = 0
     member_delay_down: float = 0.0
 
 

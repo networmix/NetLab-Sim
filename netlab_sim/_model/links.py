@@ -25,6 +25,10 @@ class LinkConfig:
     drain_metrics: tuple[int, int] = (0, 0)
     delay_back: SimTime | None = None
 
+    def __post_init__(self) -> None:
+        if not (self.delay >= 0 and self.delay_of(1) >= 0):
+            raise ValueError('link delay must be non-negative')
+
     def delay_of(self, direction: int) -> SimTime:
         """Propagation delay in canonical link order (0 for a→b)."""
         return (

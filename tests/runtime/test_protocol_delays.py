@@ -2,6 +2,8 @@
 
 from fractions import Fraction
 
+import pytest
+
 from netlab_sim._core import Environment
 from netlab_sim._model import contracts as c
 from netlab_sim._model.igp import oracle_igp
@@ -60,6 +62,67 @@ def test_direct_datagrams_use_the_sending_direction():
     for device, expected in (('A', 19), ('B', 4)):
         (delivery,) = observed(sim, device, c.Delivery)
         assert delivery.time == expected
+
+
+def test_configure_link_delay_updates_both_directions():
+    net = Network()
+    a, b = net.add_device('A'), net.add_device('B')
+    link = net.add_p2p(b, 'p', a, 'p', unnumbered=True, delay=4, delay_back=5)
+
+    def delays():
+        return tuple(link.node.config.delay_of(i) for i in (0, 1))
+
+    assert link.endpoints == (('A', 'p'), ('B', 'p'))
+    assert delays() == (5, 4)
+    link.configure(delay=Fraction(9, 10))
+    assert delays() == (Fraction(9, 10), Fraction(9, 10))
+    link.configure(delay_back=4)
+    assert delays() == (Fraction(9, 10), 4)
+    link.configure(delay=0, delay_back=3)
+    assert delays() == (0, 3)
+
+
+@pytest.mark.parametrize('bad', [-1, float('nan')], ids=['negative', 'nan'])
+@pytest.mark.parametrize('direction', ['delay', 'delay_back'])
+def test_validate_both_link_delays(direction, bad):
+    net = Network()
+    a, b = net.add_device('A'), net.add_device('B')
+    tx = b.add_ethernet('p', unnumbered=True)
+    rx = a.add_ethernet('p', unnumbered=True)
+    with pytest.raises(ValueError, match='non-negative'):
+        net.add_link(tx, rx, **{direction: bad})
+    link = net.add_link(tx, rx, delay=2, delay_back=4)
+    original = link.node.config
+    with pytest.raises(ValueError, match='non-negative'):
+        link.configure(**{direction: bad})
+    assert link.node.config is original
+
+
+def test_portchannel_default_preserves_fractional_recovery_time():
+    net = Network()
+    a, b = net.add_device('A'), net.add_device('B')
+    _, _, (link,) = net.add_lag(a, 'po', ['p'], b, 'po', ['p'], unnumbered=True)
+    link.fail()
+    sim = Simulation(Environment(), net)
+    exact = Fraction(1, 10)
+    sim.at(exact, link.restore)
+    sim.run_until(1)
+    assert a.interface('po').node.oper.since == exact
+    assert b.interface('po').node.oper.since == exact
+
+
+def test_portchannel_member_rejects_igp_exclusion():
+    net = Network()
+    a = net.add_device('A')
+    a.add_portchannel('po', unnumbered=True)
+    member = a.add_ethernet('member', aggregate_id='po')
+    excluded = a.add_ethernet('excluded', igp=False)
+    with pytest.raises(ValueError, match='igp=False'):
+        member.configure(igp=False)
+    with pytest.raises(ValueError, match='igp=False'):
+        excluded.configure(aggregate_id='po')
+    assert member.node.config.igp
+    assert excluded.node.config.aggregate_id is None
 
 
 def test_routed_session_sums_each_direction_over_its_path():

@@ -893,6 +893,10 @@ class Network:
             if type(cfg.as_path_prepend) is not int or cfg.as_path_prepend < 0:
                 raise ValueError('as_path_prepend must be a whole number >= 0')
             if cfg.aggregate_id is not None:
+                if not cfg.igp:
+                    raise ValueError(
+                        f'{device}:{name}: igp=False requires a standalone port'
+                    )
                 if cfg.ipv4 or cfg.ipv6:
                     raise ValueError(
                         f'{device}:{name} is a bundle member and may not carry addresses'
@@ -976,8 +980,6 @@ class Network:
         ea = a.endpoint if isinstance(a, Interface) else a
         eb = b.endpoint if isinstance(b, Interface) else b
         back = delay if delay_back is None else delay_back
-        if delay < 0 or back < 0:
-            raise ValueError('link delay must be non-negative')
         lid = link_id(ea, eb)
         now = self.clock()
 
