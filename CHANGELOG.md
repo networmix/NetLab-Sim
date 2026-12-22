@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.2.2 - 2026-12-22
 
 ### Added
 
@@ -9,6 +9,10 @@
   directions, plus forwarding loop intervals. If the series exceed the
   16 MiB collection limit for a question, its answer reports
   `load_size_limit` and retains its other results.
+
+### Changed
+
+- The `model` extra requires NetLab-Model 0.3.1 or later within 0.3.
 
 ### Fixed
 

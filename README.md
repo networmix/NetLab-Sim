@@ -101,7 +101,7 @@ The command writes `recovery.answers.json` in the current directory. In
 the cut run, `loss[0].volume` is `2000` in Gb/s × ms,
 `downtime[0].duration` is `50` ms of partial delivery, and
 `peak.utilization` is `"4/5"`, or 80% of the surviving links' capacity.
-Use `-r -` to write the answer to stdout. [Standalone command options](https://github.com/networmix/NetLab-Sim/blob/v0.2.1/docs/reference.md#standalone-command)
+Use `-r -` to write the answer to stdout. [Standalone command options](https://github.com/networmix/NetLab-Sim/blob/v0.2.2/docs/reference.md#standalone-command)
 
 ## Explore from here
 
@@ -109,30 +109,30 @@ Use `-r -` to write the answer to stdout. [Standalone command options](https://g
   one excavation can cut both paths. Delivery falls to 0 Gb/s even if
   you upgrade all four links to 200 Gb/s. Routing the second fibre
   separately lets its path carry all 80 Gb/s after convergence.
-  [Describe physical routes and failures with NetLab-Model](https://github.com/networmix/NetLab-Model/blob/v0.3.0/README.md)
+  [Describe physical routes and failures with NetLab-Model](https://github.com/networmix/NetLab-Model/blob/v0.3.1/README.md)
 - **Inspect forwarding before and after the update.** Pass
   `tables_at=(0, 60)` to `Outputs` to record the installed tables at those
   offsets in milliseconds. Replay a capture with NetGraph for a static
   traffic placement question.
-  [Forwarding captures and replay](https://github.com/networmix/NetLab-Sim/blob/v0.2.1/docs/reference.md#numbers-and-forwarding-captures) ·
+  [Forwarding captures and replay](https://github.com/networmix/NetLab-Sim/blob/v0.2.2/docs/reference.md#numbers-and-forwarding-captures) ·
   [NetGraph](https://github.com/networmix/NetGraph/blob/v0.28.0/README.md)
 - **Track load and capacity on a link.** Pass `loads=("DC1-PoP2",)` to
   `Outputs` for both directions of DC1–PoP2. Each run gives the intervals
   during which its carried traffic and available capacity stayed constant.
-  [Direction load series](https://github.com/networmix/NetLab-Sim/blob/v0.2.1/docs/reference.md#direction-load-series)
+  [Direction load series](https://github.com/networmix/NetLab-Sim/blob/v0.2.2/docs/reference.md#direction-load-series)
 - **Study outages or maintenance.** Schedule a cut and its repair, or
   check whether a proposed maintenance step can start. Install `netlab[sim]`
   and use `netlab run` to evaluate static questions before a step starts.
-  [Maintenance and gates](https://github.com/networmix/NetLab-Sim/blob/v0.2.1/docs/reference.md#maintenance-and-gates) ·
+  [Maintenance and gates](https://github.com/networmix/NetLab-Sim/blob/v0.2.2/docs/reference.md#maintenance-and-gates) ·
   [Run and build models from the command line](https://github.com/networmix/NetLab/blob/v0.8.0/README.md#run-and-build-models-from-the-command-line)
 
 The public interface is `netlab_sim.frontend` (`run`, `Outputs` and
 `GateRequest`) and `netlab-sim run`. The `model` extra requires
-`netlab-model>=0.3.0,<0.4`. Sim runs time questions without NetGraph.
+`netlab-model>=0.3.1,<0.4`. Sim runs time questions without NetGraph.
 Time questions install every eligible equal-cost next hop, including
 parallel links. Demands that NetLab-Model discards, such as a demand
 from a node to itself, contribute no traffic or loss.
-[Reference](https://github.com/networmix/NetLab-Sim/blob/v0.2.1/docs/reference.md#model-time-questions)
+[Reference](https://github.com/networmix/NetLab-Sim/blob/v0.2.2/docs/reference.md#model-time-questions)
 
 ## Development
 
@@ -148,8 +148,8 @@ make check-ci
 `make check-ci` checks formatting, lint, types and tests with coverage.
 `make qt` skips coverage, slow tests and benchmarks. CI covers Python 3.11
 through 3.14 and free-threaded 3.14t.
-[Installed wheel checks](https://github.com/networmix/NetLab-Sim/blob/v0.2.1/docs/reference.md#installed-wheel-checks) ·
-[Roadmap](https://github.com/networmix/NetLab-Sim/blob/v0.2.1/docs/roadmap.md)
+[Installed wheel checks](https://github.com/networmix/NetLab-Sim/blob/v0.2.2/docs/reference.md#installed-wheel-checks) ·
+[Roadmap](https://github.com/networmix/NetLab-Sim/blob/v0.2.2/docs/roadmap.md)
 
 ## License
 
