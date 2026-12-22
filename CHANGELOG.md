@@ -4,11 +4,24 @@
 
 ### Changed
 
+- Plain-IP `FLUID` placement reports `EGRESS_DOWN` at the selected directed link
+  (`edge:<id>`) when there is a physical link for the unusable egress.
+  The corresponding attempts count toward that direction's offered traffic.
+  A loss without a selected physical link keeps its device location, as does
+  `EGRESS_DOWN` on the `HASH` path when the selected egress is unusable.
+
 - Devices can use different profiles for the same routing client.
   Register a client on each device where it submits routes directly.
 
 ### Fixed
 
+- Keep failed legs distinct when allocating whole traffic quanta in a weighted
+  group with multiple failed links before the forwarding table is replaced.
+  Delivery, loss and downtime may change even without `loads`. The corrected
+  allocation can also change whether a time question requires `local_repair`.
+  Direction loads and peak utilization can also change. A question with
+  controlled admission can now be refused if the corrected allocation exceeds
+  capacity.
 - In equal-ranked groups with a discard, receive or local SID action, rows
   without a usable next hop report `UNRESOLVED` and are excluded from the
   installed entry's contributing rows.

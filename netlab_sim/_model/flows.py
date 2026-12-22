@@ -606,9 +606,24 @@ def _egress_edges(
         share = Fraction(weight, total)
         egress = dev.interfaces.get(adj.interface)
         if egress is None or not l3_usable(egress, af):
-            drops.append(
-                _Terminal(fw.EGRESS_DOWN, share, packet_state.policies, branch)
-            )
+            link = derive.link_of(state, device, adj.interface)
+            # Keep each failed physical leg visible to the integrality check.
+            if link is None:
+                drops.append(
+                    _Terminal(fw.EGRESS_DOWN, share, packet_state.policies, branch)
+                )
+            else:
+                edges.append(
+                    _Edge(
+                        link.edge_id((device, adj.interface)),
+                        link.other((device, adj.interface))[0],
+                        share,
+                        fw.EGRESS_DOWN,
+                        frame_len,
+                        packet_state,
+                        branch,
+                    )
+                )
             continue
         if adj.mac is None:
             drops.append(

@@ -23,6 +23,7 @@ from netlab_sim._model.flows import (
     ControlledAdmissionBinds,
     SharingDidNotSettle,
     _capacity_units,
+    edge_of_location,
 )
 from netlab_sim._model.igp import oracle_igp
 from netlab_sim._model.network import Network, _View
@@ -534,15 +535,20 @@ class ModelNetwork:
     def check_repair(self, state: NetworkState, report: PlacementReport) -> None:
         if all(value is not None for value in self.request.network.node_local_repair):
             return
+        senders = {
+            2 * state.links[wire.id].index + side: row
+            for wire in self.wires.values()
+            for side, row in enumerate((wire.a, wire.b))
+        }
         for flow in self.flows:
-            for reason, router, amount in report.demands[flow.id].drops:
-                if (
-                    reason != fw.EGRESS_DOWN
-                    or not amount
-                    or router not in self.node_rows
-                ):
+            for reason, where, amount in report.demands[flow.id].drops:
+                if reason != fw.EGRESS_DOWN or not amount:
                     continue
-                node = self.node_rows[router]
+                edge = edge_of_location(where)
+                node = self.node_rows.get(where) if edge is None else senders[edge]
+                if node is None:
+                    continue
+                router = self.device_names[node]
                 if self.request.network.node_local_repair[node] is not None:
                     continue
                 device = state.devices[router]
