@@ -1,13 +1,13 @@
 # Changelog
 
-## Unreleased
+## 0.2.5 - 2026-12-22
 
 ### Added
 
 - **BGP in model time questions**. `routing: bgp` in a NetLab-Model domain runs
   BGP between ASes and over a full iBGP mesh, with `decision_delay`, link
-  `delay` and drains by `as_path_prepend`. It needs a NetLab-Model that reads BGP
-  domains. See [BGP in a model](docs/reference.md#bgp-in-a-model).
+  `delay` and drains by `as_path_prepend`. It needs NetLab-Model 0.3.3. See
+  [BGP in a model](docs/reference.md#bgp-in-a-model).
 - **BGP agent**. `BgpAgent` runs eBGP over links and a full iBGP mesh between
   loopbacks on native networks. See [BGP](docs/reference.md#bgp).
 - `as_path_prepend` in the device and Ethernet port configuration lengthens
@@ -17,6 +17,24 @@
 - Agents can leave a session with `SessionOp('leave')` and hear nothing more of
   it, open one that waits for its peer without a time limit (`timeout=None`),
   and read when a port last went down in `InterfaceView.lost_since`.
+- `add_link(delay_back=...)` gives the reverse direction its own delay, and
+  `EthernetConfig(igp=False)` keeps a port out of the IGP.
+
+### Changed
+
+- Agents run on [exact clocks](docs/reference.md): integer and `Fraction`
+  times stay exact through timers, messages and sessions.
+- When a port change affects only routes from agents, the FIB installation
+  window opens with the new table, not with the port change. The router waits
+  once for each agent run that was due.
+- `Link.configure` refuses a negative or NaN `delay`.
+
+### Fixed
+
+- A router that was off for a moment lost its forwarding table if a neighbour
+  meanwhile noticed an older cut of their link. Answers for such
+  double failures could be wrong. In a check of 900 random time questions without BGP, one
+  gave a different answer.
 
 ## 0.2.4 - 2026-12-22
 
