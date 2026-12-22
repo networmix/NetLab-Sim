@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- **BGP agent**. `BgpAgent` runs eBGP over links and a full iBGP mesh between
+  loopbacks on native networks. See [BGP](docs/reference.md#bgp).
+- `as_path_prepend` in the device and Ethernet port configuration lengthens
+  the paths that a drained router or link advertises.
+- `AgentConfig.route_results`. Set it to `False` for an agent that should not
+  run again when its own routes are installed.
+
 ## 0.2.4 - 2026-12-22
 
 ### Added

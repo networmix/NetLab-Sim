@@ -347,9 +347,12 @@ class AgentRuntime:
             if not (routes_changed or nht_changed or sids_changed):
                 continue
             for name, node in new.agents.items():
-                if routes_changed and self._outcomes(
-                    old, node.client
-                ) != self._outcomes(new, node.client):
+                if (
+                    routes_changed
+                    and node.config.route_results
+                    and self._outcomes(old, node.client)
+                    != self._outcomes(new, node.client)
+                ):
                     self._cause(device, name, c.Cause(c.CAUSE_ROUTES))
                     out.add((device, name))
                 if nht_changed and self._nht_changed(old, new, node.client):

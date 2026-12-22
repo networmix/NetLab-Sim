@@ -143,6 +143,8 @@ class AgentConfig:
     listen_ports: tuple[int, ...] = ()
     params: Any = None
     """Protocol-specific immutable options (peers, AS, hold timers ...)."""
+    route_results: bool = True
+    """Run the agent when the programming status of its routes changes."""
 
     def __post_init__(self) -> None:
         _check_duration('run_delay', self.run_delay)

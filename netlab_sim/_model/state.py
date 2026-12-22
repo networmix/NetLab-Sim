@@ -898,6 +898,8 @@ class DeviceConfig:
     dropped: bool = False
     excluded: bool = False
     drain_metric: int = 0
+    as_path_prepend: int = 0
+    """Extra AS numbers a drained BGP speaker puts into the paths it advertises."""
     last_resort: bool = False
     seed: int = 0
     fib_update_time: SimTime = 0.0
@@ -921,6 +923,8 @@ class DeviceConfig:
                 raise ValueError(
                     f'{setting} must be finite and non-negative, got {value!r}'
                 )
+        if type(self.as_path_prepend) is not int or self.as_path_prepend < 0:
+            raise ValueError('as_path_prepend must be a whole number >= 0')
 
 
 @record

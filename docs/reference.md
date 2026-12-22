@@ -24,6 +24,52 @@ the ready port change opens the window. This includes recursive next hops.
 A table from any routing source joins an already open window for that router.
 Changes to SRv6 resolver settings can also open a window.
 
+An agent runs again when the programming status of its routes changes. Set
+`route_results=False` in its `AgentConfig` if an installation should not start
+a run.
+
+### BGP
+
+`BgpAgent(BgpConfig(asn, loopback, ports, mesh))` makes a router a BGP
+speaker. Both classes are in `netlab_sim._agents`. Add one agent to every
+router with `Network.add_agent`:
+
+- `loopback` is the router's own IPv4 address as an integer. The router
+  advertises it as a /32.
+- `ports` lists the Ethernet ports to routers of other ASes. A session runs
+  over each. Create these ports with `igp=False`.
+- `mesh` lists the loopbacks of the other routers of the same AS. Sessions
+  between them need an IGP or other routes with a cost.
+- `decision_delay` is the time from noticing a change to a new table and the
+  UPDATEs that report it. Every link needs a positive delay.
+
+A router prefers higher LOCAL_PREF, then a shorter AS path, then an external
+path, then the nearest next hop. A path that contains the router's own AS is
+not used. With `multipath` (the default) traffic uses every path that is still
+equal, even through different ASes. Otherwise it uses one BGP path, over all
+equal IGP paths to its next hop. One of the equal paths is advertised: the one
+with the lowest AS numbers from left to right, then the one from the peer that
+`ports` and `mesh` list first.
+
+A session ends when the router notices that its port went down. If the port is
+up again when the router acts, the peer gets a Cease and the session starts
+anew with the whole table. A router that was off for so short a time that no
+peer noticed keeps its sessions, and handles the messages that were waiting
+when it is back.
+
+To drain a router, set `as_path_prepend` with `Device.configure`. External
+peers then see its AS number that many extra times. Internal peers see
+`drain_asn` in front of every external path. The router's own choice does not
+change. Set `drain_metric` too if the IGP should avoid the router. `drain_asn`
+must not be the AS number of any router. Among equal paths, one with this
+number is advertised last. To drain a link, set `as_path_prepend` on the ports
+at both ends with `Interface.configure`.
+
+There is no routing policy: every path is accepted and passed on, so any AS
+carries transit traffic. There are no hold, connect-retry or advertisement
+timers. MED, ORIGIN, communities, route reflection and IPv6 prefixes are not
+modelled. A session opens in one path delay.
+
 ## Model time questions
 
 Install `netlab-sim[model]`, which requires `netlab-model>=0.3.2,<0.4`.

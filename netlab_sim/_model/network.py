@@ -890,6 +890,8 @@ class Network:
                 raise ValueError(f'{device}:{name}: metric must be positive')
             if type(cfg.igp_weight) is not int or cfg.igp_weight < 1:
                 raise ValueError('igp_weight must be a positive integer')
+            if type(cfg.as_path_prepend) is not int or cfg.as_path_prepend < 0:
+                raise ValueError('as_path_prepend must be a whole number >= 0')
             if cfg.aggregate_id is not None:
                 if cfg.ipv4 or cfg.ipv6:
                     raise ValueError(

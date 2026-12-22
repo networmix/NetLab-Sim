@@ -95,6 +95,8 @@ class EthernetConfig:
     carrier_delay_down: SimTime = 0
     igp_weight: int = 1
     igp: bool = True
+    as_path_prepend: int = 0
+    """Extra copies of its own AS number a BGP speaker advertises on this port."""
 
 
 @record
