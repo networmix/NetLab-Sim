@@ -355,7 +355,9 @@ class AgentRuntime:
                 ):
                     self._cause(device, name, c.Cause(c.CAUSE_ROUTES))
                     out.add((device, name))
-                if nht_changed and self._nht_changed(old, new, node.client):
+                if nht_changed and self._nht_changed(
+                    old, new, node.client, node.config.route_results
+                ):
                     self._cause(device, name, c.Cause(c.CAUSE_NHT))
                     out.add((device, name))
                 if sids_changed and self._sids(old, node.client) != self._sids(
@@ -375,14 +377,17 @@ class AgentRuntime:
         )
 
     @staticmethod
-    def _nht_changed(old: Any, new: Any, client: c.ClientId) -> bool:
+    def _nht_changed(old: Any, new: Any, client: c.ClientId, reasons: bool) -> bool:
         """Result identity is the notification contract (``nht.refresh``
-        keeps the old object for an unchanged answer, even across epochs)."""
+        keeps the old object for an unchanged answer, even across epochs).
+        Without ``reasons`` a next hop that stays unreachable is unchanged."""
         before = old.nht.registrations if old.nht else PMap()
         after = new.nht.registrations if new.nht else PMap()
         for key, value in after.items():
             if key.owner == client and before.get(key, value) is not value:
-                return True
+                known = before[key]
+                if reasons or known is None or known.eligible or value.eligible:
+                    return True
             if key.owner == client and key not in before:
                 return True
         return any(key.owner == client and key not in after for key in before)
@@ -506,6 +511,7 @@ class AgentRuntime:
                 else None,
                 generation=interface.generation,
                 config=cfg,
+                lost_at=getattr(oper, 'lost_at', None),
             )
         neighbors = (
             tuple(
@@ -557,7 +563,7 @@ class AgentRuntime:
                     name,
                     node.generation,
                 )
-                if not (a or b):
+                if not (a or b) or (0 if a else 1) in conn.left:
                     continue
                 local, remote = (
                     (conn.a_local, conn.b_local) if a else (conn.b_local, conn.a_local)

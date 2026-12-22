@@ -144,7 +144,8 @@ class AgentConfig:
     params: Any = None
     """Protocol-specific immutable options (peers, AS, hold timers ...)."""
     route_results: bool = True
-    """Run the agent when the programming status of its routes changes."""
+    """Run the agent when the programming status of its routes changes, and when
+    a next hop stays unreachable for another reason."""
 
     def __post_init__(self) -> None:
         _check_duration('run_delay', self.run_delay)
@@ -278,6 +279,9 @@ class InterfaceView:
     """Interface incarnation for scoped NHT registrations."""
     config: Any = None
     """Immutable local interface configuration; no carrier or peer state."""
+    lost_at: SimTime | None = None
+    """When this router last noticed an Ethernet port going down, which a run
+    after a short outage no longer sees in ``oper``. Its own stop does not count."""
 
 
 @record
@@ -631,7 +635,9 @@ LISTEN_OP = 'listen'
 UNLISTEN_OP = 'unlisten'
 OPEN_OP = 'open'
 CLOSE_OP = 'close'
+LEAVE_OP = 'leave'
 ABORT_OP = 'abort'
+_SESSION_OPS = (LISTEN_OP, UNLISTEN_OP, OPEN_OP, CLOSE_OP, LEAVE_OP, ABORT_OP)
 
 
 @record
@@ -640,27 +646,30 @@ class SessionOp:
 
     ``listen`` / ``unlisten`` take ``local``; ``open`` takes ``local`` and
     ``remote`` (an active open against a listener; ``timeout`` is the
-    no-progress timeout of the connection); ``close`` drains queued messages
-    then closes; ``abort`` invalidates every pending, in-flight and queued
-    entry of the incarnation.
+    no-progress timeout of the connection, None to wait for ever); ``close``
+    drains queued messages then closes; ``abort`` invalidates every pending,
+    in-flight and queued entry of the incarnation. After ``leave`` this end
+    hears nothing more of the connection, not even that it is DOWN. What it has
+    sent still arrives. The connection closes when both ends have left.
     """
 
     kind: str
     local: Endpoint | None = None
     remote: Endpoint | None = None
     connection: int | None = None
-    timeout: SimTime = 30
+    timeout: SimTime | None = 30
 
     def __post_init__(self) -> None:
-        if self.kind not in (LISTEN_OP, UNLISTEN_OP, OPEN_OP, CLOSE_OP, ABORT_OP):
+        if self.kind not in _SESSION_OPS:
             raise ValueError(f'unknown session op {self.kind!r}')
         if self.kind in (LISTEN_OP, UNLISTEN_OP, OPEN_OP) and self.local is None:
             raise ValueError(f'{self.kind} needs a local endpoint')
         if self.kind == OPEN_OP and self.remote is None:
             raise ValueError('open needs a remote endpoint')
-        if self.kind in (CLOSE_OP, ABORT_OP) and self.connection is None:
+        if self.kind in (CLOSE_OP, LEAVE_OP, ABORT_OP) and self.connection is None:
             raise ValueError(f'{self.kind} needs a connection id')
-        _check_duration('timeout', self.timeout, positive=True)
+        if self.timeout is not None:
+            _check_duration('timeout', self.timeout, positive=True)
 
 
 @record
@@ -799,7 +808,7 @@ class ConnectionState:
     initiator_a: bool = True
     state: str = CONNECTING
     reason: str | None = None
-    timeout: SimTime = 30
+    timeout: SimTime | None = 30
     a_to_b_reachable: bool = False
     b_to_a_reachable: bool = False
     deps: tuple[str, ...] = ()
@@ -812,6 +821,8 @@ class ConnectionState:
     b_to_a_delay: SimTime = 0
     draining: bool = False
     """Close requested; accepted messages drain before DOWN/CLOSED."""
+    left: tuple[int, ...] = ()
+    """The ends that have left: 0 for ``a``, 1 for ``b``."""
 
 
 @record
@@ -1032,6 +1043,7 @@ __all__ = [
     'CAUSE_SUBSCRIPTION',
     'CAUSE_TIMER',
     'CLOSE_OP',
+    'LEAVE_OP',
     'CLOSED',
     'CONNECTED',
     'CONNECTED_PROFILE',

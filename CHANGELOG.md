@@ -10,6 +10,9 @@
   the paths that a drained router or link advertises.
 - `AgentConfig.route_results`. Set it to `False` for an agent that should not
   run again when its own routes are installed.
+- Agents can leave a session with `SessionOp('leave')` and hear nothing more of
+  it, open one that waits for its peer without a time limit (`timeout=None`),
+  and read when a port last went down in `InterfaceView.lost_at`.
 
 ## 0.2.4 - 2026-12-22
 

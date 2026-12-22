@@ -24,9 +24,9 @@ the ready port change opens the window. This includes recursive next hops.
 A table from any routing source joins an already open window for that router.
 Changes to SRv6 resolver settings can also open a window.
 
-An agent runs again when the programming status of its routes changes. Set
-`route_results=False` in its `AgentConfig` if an installation should not start
-a run.
+An agent runs again when the programming status of its routes changes, or when
+a next hop that it tracks stays unreachable for another reason. Set
+`route_results=False` in its `AgentConfig` if neither should start a run.
 
 ### BGP
 
@@ -47,22 +47,26 @@ A router prefers higher LOCAL_PREF, then a shorter AS path, then an external
 path, then the nearest next hop. A path that contains the router's own AS is
 not used. With `multipath` (the default) traffic uses every path that is still
 equal, even through different ASes. Otherwise it uses one BGP path, over all
-equal IGP paths to its next hop. One of the equal paths is advertised: the one
-with the lowest AS numbers from left to right, then the one from the peer that
-`ports` and `mesh` list first.
+equal IGP paths to its next hop.
 
-A session ends when the router notices that its port went down. If the port is
-up again when the router acts, the peer gets a Cease and the session starts
-anew with the whole table. A router that was off for so short a time that no
-peer noticed keeps its sessions, and handles the messages that were waiting
-when it is back.
+Only the best path is advertised, and a path from an internal peer never goes
+to another internal peer. Paths without `drain_asn` go before equal paths with
+it. Then the AS paths are compared number by number from left to right, with
+`drain_asn` as the largest number. If they are the same, the path from the peer
+that `ports` and `mesh` list first is the best.
+
+A session ends when the router notices that its port went down, even if the
+port is up again when the router acts. The peer gets a Cease as soon as the
+port is up, and a new session starts with the whole table. Without a path to
+the peer, a session and its messages wait for one. A router that was off for
+so short a time that no peer noticed keeps its other sessions. Once it is back
+it handles the messages that were waiting.
 
 To drain a router, set `as_path_prepend` with `Device.configure`. External
 peers then see its AS number that many extra times. Internal peers see
 `drain_asn` in front of every external path. The router's own choice does not
 change. Set `drain_metric` too if the IGP should avoid the router. `drain_asn`
-must not be the AS number of any router. Among equal paths, one with this
-number is advertised last. To drain a link, set `as_path_prepend` on the ports
+must not be the AS number of any router. To drain a link, set `as_path_prepend` on the ports
 at both ends with `Interface.configure`.
 
 There is no routing policy: every path is accepted and passed on, so any AS

@@ -127,6 +127,30 @@ def test_drain_close_versus_abort_inflight(operation, delivered, reason):
     assert sim.transport.budget()['queued_messages'] == 0
 
 
+def test_an_end_that_left_hears_nothing_more():
+    sim, ga, gb, cid = open_pair(timeout=None)
+    sim.run_until(0.125)
+    heard = len(sim.agents.entries)
+    assert message(sim, ga, cid, 'last') is None
+    leave = c.SessionOp(c.LEAVE_OP, connection=cid)
+    assert sim.transport.session_op('R1', 'ref', ga, leave) is None
+    # The peer does not know yet: its message is accepted and goes unheard.
+    assert message(sim, gb, cid, 'late', device='R2') is None
+    sim.run_until(0.25)
+    assert [(d, e.payload) for d, _, e in sim.agents.entries[heard:]] == [
+        ('R2', 'last')
+    ]
+    assert sim.state.transport.connections[cid].state == c.ESTABLISHED
+    assert message(sim, ga, cid, 'again').reason == 'NOT_ESTABLISHED'
+    heard = len(sim.agents.entries)
+    assert sim.transport.session_op('R2', 'ref', gb, leave) is None
+    sim.run_until(1)
+    conn = sim.state.transport.connections[cid]
+    assert (conn.state, conn.reason) == (c.DOWN, c.CLOSED)
+    assert len(sim.agents.entries) == heard
+    assert sim.transport.budget()['down_awaiting_consumption'] == 0
+
+
 def test_backpressure_is_explicit_and_accepted_data_is_not_lost():
     sim, ga, _, cid = open_pair(queue_limit=2, size_limit=5)
     sim.run_until(0.125)

@@ -133,7 +133,7 @@ class Device(_Handle):
         def fn(state: _Edits) -> None:
             dev = self._node_in(state)
             cfg = dev.config
-            if 'enabled' in fields and fields['enabled'] != cfg.enabled:
+            if fields.get('enabled') and not cfg.enabled:
                 fields['enabled_since'] = now
             new_cfg = dataclasses.replace(cfg, **fields)
             srv6.agent_srdb_view(dataclasses.replace(dev, config=new_cfg))

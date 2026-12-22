@@ -27,6 +27,11 @@ from tests.agents.test_locality import guard
 DRAINED = 4294967294
 
 
+def of(value, name):
+    """One value for all routers or a value for each."""
+    return value[name] if isinstance(value, dict) else value
+
+
 @dataclass(frozen=True)
 class Net:
     """AS numbers by router; links with a metric inside an AS, None between two."""
@@ -69,10 +74,12 @@ class Lab:
         net,
         *,
         delay=1,
+        delays=(),
         back=(),
         detect=20,
         slow=(),
         decide=10,
+        install=50,
         local_repair=True,
         multipath=True,
         drain_asn=DRAINED,
@@ -87,7 +94,7 @@ class Lab:
         area = {name: {name} for name in net.asn}
         for name, ip in self.ip.items():
             self.net.add_device(
-                name, local_repair=local_repair, fib_update_time=50, spf_delay=10
+                name, local_repair=local_repair, fib_update_time=install, spf_delay=10
             ).add_loopback('lo', ipv4=(f'{ip}/32',))
         for link, metric in net.links.items():
             a, b = link.split('-')
@@ -98,13 +105,14 @@ class Lab:
                     unnumbered=True,
                     metric=metric or 1,
                     igp=metric is not None,
-                    carrier_delay_down=200 if near in slow else detect,
+                    carrier_delay_down=200 if near in slow else of(detect, near),
                 )
                 for near, far in ((a, b), (b, a))
             ]
-            self.links[link] = self.net.add_link(
-                *ends, delay=delay, delay_back=15 if link in back else delay
+            there, back_ = dict(delays).get(
+                link, (delay, 15 if link in back else delay)
             )
+            self.links[link] = self.net.add_link(*ends, delay=there, delay_back=back_)
             if metric is None:
                 ports[a].append(b)
                 ports[b].append(a)
@@ -123,7 +131,7 @@ class Lab:
                 ),
                 multipath,
                 drain_asn,
-                decide,
+                of(decide, name),
             )
             self.net.add_agent(name, dict(agents).get(name, BgpAgent)(config))
         source, target = net.demand
@@ -131,8 +139,11 @@ class Lab:
         self.sim = Simulation(Environment(initial_time=-1000), self.net)
         self.sim.run_until(0)
 
-    def act(self, action):
-        verb, *names = action.split()
+    def act(self, actions):
+        for action in actions.split(', '):
+            self.act_once(*action.split())
+
+    def act_once(self, verb, *names):
         for name in names:
             if verb == 'cut':
                 self.links[name].fail()
@@ -176,6 +187,13 @@ class Lab:
         return self.state(name).sessions[key].sent.get((self.address[target], 32))
 
 
+PAIR = Net({'A': 65001, 'B': 65002}, {'A-B': None}, ('A', 'B'))
+# R loses its way to E and Y at 530 and hears of Z again at 535.
+SPLIT = Net(
+    {'R': 65000, 'E': 65000, 'X': 65100, 'Y': 65200, 'Z': 65300},
+    {'R-E': 1, 'E-Y': None, 'R-X': None, 'X-Z': None},
+    ('R', 'Z'),
+)
 DOWN_THEN_WITHDRAWN = [(0, 80, 'down'), (80, 91, 'no_route')]
 CASES = {
     # A spine keeps its route until 80 and the leaf keeps the spine until 91.
@@ -266,6 +284,68 @@ CASES = {
         3800,
         [(0, 35, 'down'), (45, 80, 'down'), (80, 105, 'no_route')],
     ),
+    # Leaf 2 starts to decide at 33, when it is back, not at 28.
+    'message during a stop, soon back': (
+        FABRIC,
+        {},
+        {0: 'cut L1-S1', 28: 'stop L2', 33: 'start L2'},
+        3520,
+        [(0, 28, 'down'), (33, 80, 'down'), (80, 93, 'no_route')],
+    ),
+    # B sends a Cease at 14. At 18 A drops the rest of that connection and opens
+    # the next, which is up at 58. B gets the table at 101.
+    'Cease after an UPDATE': (
+        PAIR.but({'C': 65003}, {'A-C': None}, demand=('B', 'A')),
+        {
+            'delays': {'A-B': (40, 1)},
+            'detect': {'A': 100, 'B': 1, 'C': 1},
+            'decide': 3,
+            'install': 0,
+        },
+        {10: 'cut A-B, drain A', 13: 'mend A-B'},
+        7440,
+        [(10, 13, 'down'), (14, 104, 'no_route')],
+    ),
+    # The second session is up at 23. A reads its UPDATE at 33, after the second
+    # cut, and opens a third one. That is up at 35 and B's table comes at 38.
+    'second cut before the decision': (
+        PAIR,
+        {
+            'delay': 2,
+            'detect': {'A': 1, 'B': 100},
+            'decide': {'A': 10, 'B': 1},
+            'install': 0,
+        },
+        {10: 'cut A-B', 13: 'mend A-B', 27: 'cut A-B', 30: 'mend A-B'},
+        2160,
+        [(10, 13, 'down'), (21, 45, 'no_route')],
+    ),
+    # A noticed the cut at 11 and still sends the Cease at 21. Traffic to a
+    # router that is off does not count as lost.
+    'cut before a stop': (
+        PAIR.but(demand=('B', 'A')),
+        {'delay': 10, 'detect': {'A': 1, 'B': 100}, 'install': 0},
+        {10: 'cut A-B', 13: 'mend A-B', 15: 'stop A', 17: 'start A'},
+        1840,
+        [(10, 13, 'down'), (41, 61, 'no_route')],
+    ),
+    # Both ends give the session up, A at 21 and B at 31. The next is up at 41 and
+    # B, which nothing has woken since, answers at 61.
+    'both ends notice': (
+        PAIR,
+        {'delay': 20, 'detect': 1, 'decide': {'A': 10, 'B': 20}, 'install': 0},
+        {10: 'cut A-B', 13: 'mend A-B'},
+        5840,
+        [(10, 13, 'down'), (21, 91, 'no_route')],
+    ),
+    # At 530 the IGP only confirms that E is out of reach. R decides at 545.
+    'next hop still out of reach': (
+        SPLIT,
+        {'install': 0},
+        {0: 'cut X-Z', 500: 'cut R-E', 502: 'mend X-Z'},
+        43600,
+        [(0, 30, 'down'), (30, 545, 'no_route')],
+    ),
     'drained spine': (FABRIC, {}, {0: 'drain S1', 300: 'stop S1'}, 0, []),
     'drained fabric link': (FABRIC, {}, {0: 'drain L1-S1', 300: 'cut L1-S1'}, 0, []),
     # The IGP installs at 80 and the choice that follows from it joins in.
@@ -322,7 +402,7 @@ CASES = {
     ),
 }
 # R tells S of the path that avoids the drained E1. It leads through the AS of S.
-for number in (DRAINED, 65200, 64512):
+for number in (DRAINED, 64512):
     CASES[f'equal paths, drain number {number}'] = (
         SITES,
         {'drain_asn': number},
@@ -336,6 +416,18 @@ for number in (DRAINED, 65200, 64512):
 def test_loss(name):
     net, settings, events, total, spans = CASES[name]
     assert Lab(net, **settings).run(events) == (total, spans)
+
+
+def test_network_that_fell_apart_comes_to_rest():
+    net = Net({'A': 65000, 'B': 65000, 'X': 65100}, {'A-B': 1, 'B-X': None}, ('A', 'X'))
+    lab = Lab(net)
+    lab.run({10: 'cut B-X', 20: 'cut A-B'}, until=30)
+    lab.sim.run()
+    assert lab.sim.env.now == 100  # the last installation
+    # The internal session waited for its path.
+    lab.act('mend A-B, mend B-X')
+    lab.sim.run()
+    assert lab.sent('B', 'A', 'X') == Path((65100,), next_hop=lab.address['B'])
 
 
 def test_each_session_has_one_connection_and_carries_only_changes(monkeypatch):

@@ -1,25 +1,6 @@
 """A BGP speaker for one router (RFC 4271, RFC 7938).
 
-Register ``net.add_agent(device, BgpAgent(BgpConfig(asn, loopback, ...)))`` on
-every router that speaks BGP. A session runs over each port in ``ports`` to the
-speaker at its other end (eBGP, on IPv6 link-local addresses), and from the
-loopback to each loopback in ``mesh`` (iBGP). The end with the lower address
-opens it. Every router advertises its own loopback, and accepts and passes on
-all the paths it hears: there is no routing policy.
-
-A session on a port ends as soon as the router notices that the port went
-down. If the port is up again by the time the router acts on it, the peer gets
-a Cease and the session starts anew with the whole table. Otherwise the peer
-learns of the failure from its own port. Internal sessions have no hold timer.
-They wait for a path between the loopbacks, and a next hop that the IGP cannot
-reach takes its paths out of the decision. There is no advertisement interval,
-so an UPDATE leaves with the decision that caused it.
-
-A drained router keeps its own choice and makes its paths longer for others.
-``as_path_prepend`` in the device configuration repeats its AS number to
-external peers and puts ``drain_asn`` as many times into the external paths it
-sends to internal ones. ``as_path_prepend`` of a port repeats the AS number on
-that port only.
+``docs/reference.md`` says what it does and what it leaves out.
 """
 
 from __future__ import annotations
@@ -29,7 +10,7 @@ from typing import Any
 
 from netlab_sim._core import SimTime
 from netlab_sim._model import contracts as c
-from netlab_sim._model.interfaces import OperState
+from netlab_sim._model.interfaces import IfKind, OperState
 from netlab_sim._model.routing import Nexthop, Route
 from netlab_sim._model.state import PMap, empty_pmap
 
@@ -37,8 +18,6 @@ _CLIENT = c.ClientId('bgp', 0)
 _PORT = 179
 _MAX_ASN = (1 << 32) - 1
 _EXTERNAL_DISTANCE, _INTERNAL_DISTANCE = 20, 200
-_NO_TIMEOUT = 10**9
-"""Seconds a session waits for a path to its peer."""
 
 Prefix = tuple[int, int]
 Peer = str | int
@@ -98,7 +77,7 @@ class Update:
 
 @dataclass(frozen=True, slots=True)
 class Cease:
-    """The last message of a session whose port went down and came back."""
+    """The last message on a connection. Its port went down and came back."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -106,8 +85,8 @@ class Session:
     connection: int
     address: int
     """The peer's address."""
-    port_since: SimTime | None
-    """When the port came up, None for an internal session."""
+    since: SimTime
+    """When it was established."""
     learned: PMap[Prefix, Path] = field(default_factory=empty_pmap)
     sent: PMap[Prefix, Path] = field(default_factory=empty_pmap)
 
@@ -115,9 +94,9 @@ class Session:
 @dataclass(frozen=True, slots=True)
 class BgpState:
     sessions: PMap[Peer, Session] = field(default_factory=empty_pmap)
-    ended: PMap[int, bool] = field(default_factory=empty_pmap)
-    """Connections given up when their port went down, and whether a Cease was sent."""
-    held: tuple[c.Delivery, ...] = ()
+    ended: frozenset[int] = frozenset()
+    """Connections given up when their port went down. The Cease waits for it."""
+    held: tuple[c.Delivery | c.SessionEvent, ...] = ()
     """Messages the router had not handled when it went off."""
 
 
@@ -149,28 +128,34 @@ class BgpAgent:
         )
 
     def subscriptions(self) -> tuple[c.Path, ...]:
+        # What the router notices, so its own stop does not start a decision.
         paths: list[c.Path] = [
-            ('config', 'enabled'),
+            ('config', 'enabled_since'),
             ('config', 'as_path_prepend'),
             ('neighbors',),
         ]
         for port in self.config.params.ports:
-            paths.append(('interfaces', port, 'oper', 'oper'))
-            paths.append(('interfaces', port, 'config', 'as_path_prepend'))
+            paths.append(('interfaces', port, 'config'))
+            paths.append(('interfaces', port, 'oper', 'carrier_effective'))
         return tuple(paths)
 
     def on_init(self, ctx: c.AgentContext) -> c.AgentOutput:
         cfg: BgpConfig = self.config.params
         output = self._run(ctx, BgpState(), ())
+        track = tuple(c.NhtOp(c.REGISTER_NHT, _track(hop)) for hop in cfg.mesh)
         local = [self._local(ctx, port) for port in cfg.ports]
         if cfg.mesh:
             local.append(self._local(ctx, cfg.loopback))
         listen = tuple(c.SessionOp(c.LISTEN_OP, end) for end in local)
-        return replace(output, sessions=listen + output.sessions)
+        return replace(output, sessions=listen + output.sessions, nht_ops=track)
 
     def on_run(self, ctx: c.AgentContext) -> c.AgentOutput:
         state: BgpState = ctx.agent_state
-        inbox = tuple(e for e in ctx.inbox if isinstance(e, c.Delivery))
+        inbox = tuple(
+            entry
+            for entry in ctx.inbox
+            if isinstance(entry, (c.Delivery, c.SessionEvent))
+        )
         for entry in ctx.inbox:
             if isinstance(entry, c.Rejection) and entry.reason == c.OVERFLOW:
                 raise RuntimeError(
@@ -184,78 +169,56 @@ class BgpAgent:
         return self._run(ctx, state, state.held + inbox)
 
     def _run(
-        self, ctx: c.AgentContext, old: BgpState, inbox: tuple[c.Delivery, ...]
+        self,
+        ctx: c.AgentContext,
+        old: BgpState,
+        inbox: tuple[c.Delivery | c.SessionEvent, ...],
     ) -> c.AgentOutput:
-        current, ended, closing = self._connections(ctx, old)
-        sessions, opening = self._sessions(ctx, old.sessions, current)
-        sessions = _receive(sessions, inbox)
-        hops = {
-            path.next_hop
-            for session in sessions.values()
-            for path in session.learned.values()
-            if path.next_hop is not None
+        sessions, leaving = _receive(old.sessions, inbox)
+        sessions, lost = _interrupted(ctx, sessions)
+        live = {i: view for i, view in ctx.connections.items() if view.state != c.DOWN}
+        ended = (old.ended | lost) & live.keys() - leaving
+        # Until its port is up again the peer cannot hear a Cease.
+        ceasing = {
+            i
+            for i in ended
+            if ctx.interfaces[live[i].local.scope or ''].oper == OperState.UP
         }
-        tracked = {key.address for key in ctx.nht}
+        leaving = (leaving | ceasing) & live.keys()
         best, rows = self._decide(ctx, sessions)
         sessions, updates = self._advertise(ctx, sessions, best)
-        state = BgpState(sessions, ended)
+        busy = [view for i, view in live.items() if i not in leaving | ended]
+        state = BgpState(sessions, ended - ceasing)
         return c.AgentOutput(
             state=old if state == old else state,
             route_ops=(c.RouteOp(4, sync=rows),),
-            nht_ops=tuple(
-                c.NhtOp(kind, _track(address))
-                for kind, addresses in (
-                    (c.REGISTER_NHT, hops - tracked),
-                    (c.UNREGISTER_NHT, tracked - hops),
-                )
-                for address in sorted(addresses)
-            ),
-            # A closed connection first delivers what it holds, here the Cease.
-            messages=tuple(c.Message(i, Cease()) for i in closing) + updates,
-            sessions=tuple(c.SessionOp(c.CLOSE_OP, connection=i) for i in closing)
-            + opening,
+            messages=tuple(c.Message(i, Cease()) for i in sorted(ceasing)) + updates,
+            sessions=tuple(
+                c.SessionOp(c.LEAVE_OP, connection=i) for i in sorted(leaving)
+            )
+            + self._opening(ctx, busy),
         )
 
     # -- sessions ---------------------------------------------------------------
 
     def _local(self, ctx: c.AgentContext, peer: Peer) -> c.Endpoint:
         if isinstance(peer, str):
-            address = ctx.interfaces[peer].link_local
-            assert address is not None, 'an external session needs an Ethernet port'
-            return c.Endpoint(6, address, _PORT, peer)
+            port = ctx.interfaces[peer]
+            if port.kind != IfKind.ETHERNET or port.link_local is None:
+                raise ValueError(f'{peer}: an external session needs an Ethernet port')
+            return c.Endpoint(6, port.link_local, _PORT, peer)
         return c.Endpoint(4, self.config.params.loopback, _PORT)
 
-    def _connections(
-        self, ctx: c.AgentContext, old: BgpState
-    ) -> tuple[dict[Peer, c.ConnectionView], PMap[int, bool], tuple[int, ...]]:
-        """The connection to use for every peer, those given up and those to close."""
-        current: dict[Peer, c.ConnectionView] = {}
-        ended: dict[int, bool] = {}
-        closing: list[int] = []
-        for view in ctx.connections.values():  # oldest first, so the newest is used
-            if view.state == c.DOWN:
-                continue
-            assert view.remote is not None
-            peer = view.local.scope or view.remote.address
-            if isinstance(peer, str) and view.state == c.ESTABLISHED:
-                up = ctx.interfaces[peer].oper == OperState.UP
-                if not up or view.id in old.ended or _interrupted(ctx, old, peer, view):
-                    told = old.ended.get(view.id, False)
-                    if up and not told:
-                        closing.append(view.id)
-                    ended[view.id] = up or told
-                    continue
-            current[peer] = view
-        return current, PMap(ended), tuple(closing)
-
-    def _sessions(
-        self,
-        ctx: c.AgentContext,
-        sessions: PMap[Peer, Session],
-        current: dict[Peer, c.ConnectionView],
-    ) -> tuple[PMap[Peer, Session], tuple[c.SessionOp, ...]]:
-        """Drop the sessions that lost their connection, start and open new ones."""
+    def _opening(
+        self, ctx: c.AgentContext, live: list[c.ConnectionView]
+    ) -> tuple[c.SessionOp, ...]:
+        """Open what is missing. The end with the lower address does it."""
         cfg: BgpConfig = self.config.params
+        busy = {
+            view.local.scope or view.remote.address
+            for view in live
+            if view.remote is not None
+        }
         remotes: dict[Peer, c.Endpoint] = {
             address: c.Endpoint(4, address, _PORT) for address in cfg.mesh
         }
@@ -264,21 +227,15 @@ class BgpAgent:
                 remotes[near.scope] = c.Endpoint(6, near.address, _PORT, near.scope)
         opening: list[c.SessionOp] = []
         for peer in cfg.peers:
-            view, session = current.get(peer), sessions.get(peer)
-            if session is not None and (view is None or view.id != session.connection):
-                sessions, session = sessions.remove(peer), None
-            if view is None:
-                local, remote = self._local(ctx, peer), remotes.get(peer)
-                if remote is not None and local.address < remote.address:
-                    opening.append(
-                        c.SessionOp(c.OPEN_OP, local, remote, timeout=_NO_TIMEOUT)
-                    )
-            elif session is None and view.state == c.ESTABLISHED:
-                assert view.remote is not None
-                since = ctx.interfaces[peer].since if isinstance(peer, str) else None
-                session = Session(view.id, view.remote.address, since)
-                sessions = sessions.set(peer, session)
-        return sessions, tuple(opening)
+            local, remote = self._local(ctx, peer), remotes.get(peer)
+            if (
+                peer not in busy
+                and remote is not None
+                and local.address < remote.address
+            ):
+                # No timeout: a session waits until there is a path to its peer.
+                opening.append(c.SessionOp(c.OPEN_OP, local, remote, timeout=None))
+        return tuple(opening)
 
     # -- decision ---------------------------------------------------------------
 
@@ -376,38 +333,54 @@ class BgpAgent:
         return lead + path.as_path
 
 
-def _interrupted(
-    ctx: c.AgentContext, old: BgpState, port: str, view: c.ConnectionView
-) -> bool:
-    """Whether the port went down and came back since the session began.
-
-    A router that was off for a moment also finds its ports restarted. Its
-    peers did not notice, so its sessions live on.
-    """
-    session = old.sessions.get(port)
-    return (
-        session is not None
-        and session.connection == view.id
-        and ctx.interfaces[port].since
-        not in (session.port_since, ctx.config.enabled_since)
-    )
-
-
 def _receive(
-    sessions: PMap[Peer, Session], inbox: tuple[c.Delivery, ...]
-) -> PMap[Peer, Session]:
+    sessions: PMap[Peer, Session], inbox: tuple[c.Delivery | c.SessionEvent, ...]
+) -> tuple[PMap[Peer, Session], set[int]]:
+    """Apply in order what arrived. Return also the connections the peer ended."""
     owners = {session.connection: peer for peer, session in sessions.items()}
+    leaving: set[int] = set()
     for entry in inbox:
-        peer = owners.get(entry.connection or 0)
-        if peer is None or not isinstance(entry.payload, Update):
-            continue
-        session = sessions[peer]
-        learned = session.learned
-        for prefix in entry.payload.withdrawn:
-            learned = learned.remove(prefix)
-        learned = learned.update(entry.payload.routes)
-        sessions = sessions.set(peer, replace(session, learned=learned))
-    return sessions
+        connection = entry.connection
+        assert connection is not None
+        peer = owners.get(connection)
+        if isinstance(entry, c.SessionEvent) and entry.state == c.ESTABLISHED:
+            assert entry.local is not None and entry.remote is not None
+            peer = entry.local.scope or entry.remote.address
+            before = sessions.get(peer)
+            if before is not None:  # its Cease is still on the way
+                leaving.add(before.connection)
+                del owners[before.connection]
+            session = Session(connection, entry.remote.address, entry.time)
+            sessions, owners[connection] = sessions.set(peer, session), peer
+        elif isinstance(entry, c.SessionEvent) or isinstance(entry.payload, Cease):
+            leaving.add(connection)
+            if peer is not None:
+                sessions = sessions.remove(peer)
+                del owners[connection]
+        elif peer is not None:
+            session, update = sessions[peer], entry.payload
+            learned = session.learned
+            for prefix in update.withdrawn:
+                learned = learned.remove(prefix)
+            learned = learned.update(update.routes)
+            sessions = sessions.set(peer, replace(session, learned=learned))
+    return sessions, leaving
+
+
+def _interrupted(
+    ctx: c.AgentContext, sessions: PMap[Peer, Session]
+) -> tuple[PMap[Peer, Session], set[int]]:
+    """Drop the sessions whose port has gone down, even if it is up again."""
+    lost: set[int] = set()
+    for peer, session in sessions.items():
+        if isinstance(peer, str):
+            port = ctx.interfaces[peer]
+            if port.oper != OperState.UP or (
+                port.lost_at is not None and port.lost_at >= session.since
+            ):
+                sessions = sessions.remove(peer)
+                lost.add(session.connection)
+    return sessions, lost
 
 
 def _igp_cost(ctx: c.AgentContext, address: int) -> int | None:

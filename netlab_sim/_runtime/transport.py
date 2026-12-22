@@ -867,7 +867,8 @@ class TransportRuntime:
                 and (not scoped(op.local) or op.remote.scope != op.local.scope)
             ):
                 return self._reject(device, agent, generation, c.UNREACHABLE_ENDPOINT)
-            future(self.sim.env.now, op.timeout)
+            if op.timeout is not None:
+                future(self.sim.env.now, op.timeout)
             cid = transport.next_connection
             conn = c.ConnectionState(
                 cid,
@@ -912,6 +913,12 @@ class TransportRuntime:
             )
         if op.kind == c.ABORT_OP:
             self._down(conn, c.ABORTED)
+        elif op.kind == c.LEAVE_OP:
+            conn = replace(conn, left=(*conn.left, direction))
+            if conn.state == c.CONNECTING or len(conn.left) == 2:
+                self._down(conn, c.CLOSED)
+            else:
+                self._put(conn, 'leave')
         else:
             runtime = self._sessions.get(conn.id)
             if (
@@ -952,16 +959,17 @@ class TransportRuntime:
         self, conn: c.ConnectionState | None, device: str, agent: str, generation: int
     ) -> int | None:
         if conn is not None:
-            if (conn.a_device, conn.a_agent, conn.a_generation) == (
-                device,
-                agent,
-                generation,
+            owner = (device, agent, generation)
+            if 0 not in conn.left and owner == (
+                conn.a_device,
+                conn.a_agent,
+                conn.a_generation,
             ):
                 return 0
-            if (conn.b_device, conn.b_agent, conn.b_generation) == (
-                device,
-                agent,
-                generation,
+            if 1 not in conn.left and owner == (
+                conn.b_device,
+                conn.b_agent,
+                conn.b_generation,
             ):
                 return 1
         return None
@@ -970,8 +978,9 @@ class TransportRuntime:
         errors = []
         if conn.state == c.DOWN:
             self._down_waiting[conn.id] = {}
-        for device, agent, generation, local, remote, initiator in (
+        for side, device, agent, generation, local, remote, initiator in (
             (
+                0,
                 conn.a_device,
                 conn.a_agent,
                 conn.a_generation,
@@ -980,6 +989,7 @@ class TransportRuntime:
                 True,
             ),
             (
+                1,
                 conn.b_device,
                 conn.b_agent,
                 conn.b_generation,
@@ -989,7 +999,8 @@ class TransportRuntime:
             ),
         ):
             if (
-                device is None
+                side in conn.left
+                or device is None
                 or agent is None
                 or not self._live(device, agent, generation)
             ):
@@ -1084,8 +1095,8 @@ class TransportRuntime:
             runtime = self._sessions.setdefault(cid, _Session())
             if conn.state == c.CONNECTING:
                 if runtime.timer is None:
-                    runtime.timer = self._later(
-                        future(time, conn.timeout), lambda cid=cid: self._expire(cid)
+                    runtime.timer = self._deadline(
+                        conn, lambda cid=cid: self._expire(cid)
                     )
                 if conn.a_to_b_reachable:
                     if runtime.handshake is None:
@@ -1160,6 +1171,14 @@ class TransportRuntime:
             'established',
         )
 
+    def _deadline(
+        self, conn: c.ConnectionState, action: Callable[[], None]
+    ) -> _Pending | None:
+        """Arm the no-progress timeout unless the connection waits for ever."""
+        if conn.timeout is None:
+            return None
+        return self._later(future(self.sim.env.now, conn.timeout), action)
+
     def _expire(self, cid: int, side: int | None = None) -> None:
         runtime = self._sessions.get(cid)
         if runtime is None:
@@ -1209,7 +1228,8 @@ class TransportRuntime:
         target = (
             future(self.sim.env.now, delay, config.processing_delay) if reachable else 0
         )
-        future(self.sim.env.now, conn.timeout)
+        if conn.timeout is not None:
+            future(self.sim.env.now, conn.timeout)
         if derived is not conn:
             self.sim.pipeline.mark(self._kind, {conn.id}, self.sim.env.now)
         if derived.state != c.ESTABLISHED:
@@ -1227,10 +1247,7 @@ class TransportRuntime:
         if not reachable or not published_reachable:
             direction.stalled = True
         if direction.timer is None:
-            direction.timer = self._later(
-                future(self.sim.env.now, conn.timeout),
-                lambda: self._expire(conn.id, side),
-            )
+            direction.timer = self._deadline(conn, lambda: self._expire(conn.id, side))
         if reachable and published_reachable:
             self._kick(conn, side)
         return None
@@ -1286,7 +1303,8 @@ class TransportRuntime:
                 seq=queued.seq,
                 generation=conn.b_generation if side == 0 else conn.a_generation,
             )
-            if not self.sim.agents.deliver(device, agent, entry):
+            left = 1 - side in conn.left
+            if not left and not self.sim.agents.deliver(device, agent, entry):
                 self._inbox_rejected += 1
                 direction.stalled = True
                 if not queued.inbox_reported:
@@ -1306,10 +1324,7 @@ class TransportRuntime:
             self._cancel(direction.timer)
             direction.timer = None
             if direction.queue:
-                direction.timer = self._later(
-                    future(self.sim.env.now, conn.timeout),
-                    lambda: self._expire(cid, side),
-                )
+                direction.timer = self._deadline(conn, lambda: self._expire(cid, side))
         if conn.draining and not any(d.queue for d in runtime.directions):
             self._down(conn, c.CLOSED)
         else:
