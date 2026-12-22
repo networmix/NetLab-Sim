@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### Added
+
+- **Time loss series**. `Outputs(loads=...)` records where traffic was lost
+  and why, by demand priority, alongside carried traffic and capacity. These
+  series use `netlab-answers/4` and share the 16 MiB limit.
+
 ### Changed
 
 - Plain-IP `FLUID` placement reports `EGRESS_DOWN` at the selected directed link

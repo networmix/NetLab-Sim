@@ -22,9 +22,14 @@ from netlab_sim._adapter import (
     require_gate,
 )
 from netlab_sim._core import Environment, SimTime
-from netlab_sim._loads import _LOAD_SIZE_LIMIT, LoadCollector
+from netlab_sim._loads import (
+    _LOAD_SIZE_LIMIT,
+    LoadCollector,
+    _LossKey,
+    loss_cause,
+    loss_units,
+)
 from netlab_sim._model import derive
-from netlab_sim._model import forwarding as fw
 from netlab_sim._model.flows import (
     AmbiguousLoopShares,
     ControlledAdmissionBinds,
@@ -202,7 +207,7 @@ def run(
             for index, study in enumerate(studies):
                 runs = []
                 for row in study.runs:
-                    directions, loops = next(series)
+                    directions, loops, losses = next(series)
                     series_row = nm.LoadSeries(
                         scopes[0].scope,
                         tuple(
@@ -210,6 +215,22 @@ def run(
                             for direction in directions
                         ),
                         loops,
+                        tuple(
+                            nm.LoadLoss(
+                                cause,
+                                priority,
+                                tuple(
+                                    nm.LossInterval(*interval)
+                                    for interval in losses[side, place, cause, priority]
+                                ),
+                                out=cast(int, place) if side == 'out' else None,
+                                in_=cast(int, place) if side == 'in' else None,
+                                at=cast(str, place) if side == 'at' else None,
+                            )
+                            for side, place, cause, priority in sorted(
+                                losses, key=_loss_order
+                            )
+                        ),
                     )
                     runs.append(replace(row, loads=(series_row,)))
                 studies[index] = replace(study, runs=tuple(runs), scopes=scopes)
@@ -221,6 +242,16 @@ def run(
             load_size_limit=limit,
         )
     raise callback_error
+
+
+def _loss_order(key: _LossKey) -> tuple[object, ...]:
+    side, place, cause, priority = key
+    return (
+        ('out', 'in', 'at').index(side),
+        nm.address_order(place) if isinstance(place, str) else place,
+        cause,
+        priority,
+    )
 
 
 def _number(value: nm.Number) -> nm.RecordValue:
@@ -253,17 +284,6 @@ def _event_rows(events: tuple[Event, ...]) -> tuple[dict[str, nm.RecordValue], .
             row['reason'] = event.reason
         rows.append(row)
     return tuple(rows)
-
-
-_DOWN = {fw.LINK_DOWN, fw.RX_DOWN, fw.EGRESS_DOWN, fw.IFACE_DOWN}
-_REASON = {
-    **dict.fromkeys(_DOWN, 'down'),
-    fw.ELEMENT_DROP: 'drop',
-    fw.CONGESTION: 'capacity',
-    fw.HARD_DRAIN: 'hard_drain',
-    fw.LOOP: 'loop',
-    fw.NO_ROUTE: 'no_route',
-}
 
 
 def _run_one(
@@ -389,7 +409,7 @@ def _run_one(
             if outputs.delivery:
                 reasons: dict[str, int] = {}
                 for reason, _, dropped in value.drops:
-                    key = _REASON.get(reason) or reason.lower()
+                    key = loss_cause(reason)
                     reasons[key] = reasons.get(key, 0) + int(dropped)
                 deliveries.append(
                     {
@@ -429,11 +449,13 @@ def _run_one(
             measure_ordinary(start, end)
             if end > start and not collector.exceeded:
                 assert report is not None
+                edges = tuple(model.directions(interval_state, all_wires=True))
                 collector.measure(
                     model.offset(start),
                     model.offset(end),
-                    model.directions(interval_state, all_wires=True),
+                    edges,
                     report,
+                    loss_units(model, edges, report).items(),
                 )
 
         measure = measure_with_loads

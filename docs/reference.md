@@ -182,12 +182,34 @@ A hard drain or a drop can leave capacity available while traffic is zero.
 scope lost traffic to a loop. These intervals are available with delivery
 rows disabled and include loops outside the selected links.
 
-If the question's combined roster and series exceed the collection limit of
+`series.loss` records rates by cause and demand priority. A row's `out`
+names the direction at its sender, `in_` names it at its receiver, and
+`at` names the router for loss of traffic it originated. For example, if
+A→B carries 100 Gb/s out of 130 over 10 seconds and all loss is from priority 1,
+the `netlab-answers/4` row for direction 0 is:
+
+```json
+{"out": 0, "cause": "capacity", "priority": 1, "intervals": [[0, 10, 30]]}
+```
+
+Multiplying rate by duration gives 300 Gbit, or 37.5 GB. The cause can be
+`capacity`, `down`, `drop`, `hard_drain`, `loop` or `no_route`. A failed
+direction still chosen by a route records `down` at its output. At a router
+without a route, its own traffic is lost at `at` and arriving traffic on
+the respective inputs. A loop is recorded on the input where traffic returned.
+
+Loss rows come with any enabled `loads` selection, including with
+`delivery=False`. `out` and `in_` cover the selected directions and
+`at` covers all routers. Within coverage, an absent row or interval for one
+of those places means zero. Older `netlab-answers/3` load series have no
+loss readings. Unselected directions have unknown loss.
+
+If the question's combined roster, load and loss series exceed the collection limit of
 16 MiB in estimated compact JSON bytes, all its studies omit `scopes` and
 `loads`. The live answer's
 `load_size_limit` gives the limit and the context in which it was exceeded.
 Loss, downtime, peak, requested delivery and captures remain available.
-This Python API requires NetLab-Model with time load series support.
+This Python API requires NetLab-Model with support for `LoadSeries.loss`.
 
 ### Supported routing
 

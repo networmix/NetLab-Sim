@@ -396,7 +396,7 @@ def test_false_does_not_create_a_collector(monkeypatch):
 
 @pytest.mark.parametrize(
     'limit,where',
-    [(351, 'rosters'), (947, 'wrapper'), (972, 'last_interval'), (987, None)],
+    [(351, 'rosters'), (987, 'wrapper'), (1012, 'last_interval'), (1027, None)],
 )
 def test_question_budget_keeps_other_outputs_and_other_questions(
     limit, where, monkeypatch
@@ -410,8 +410,8 @@ def test_question_budget_keeps_other_outputs_and_other_questions(
     options = {'delivery': True, 'tables_at': (0, 60)}
     original = run(request, outputs=Outputs(**options))
 
-    # Two 176-byte rosters. Before the last wrapper the total is 822,
-    # before its second interval 972, and at the end 987.
+    # Two 176-byte rosters. Before the last wrapper the total is 852,
+    # before its second interval 1012, and at the end 1027.
     monkeypatch.setattr(frontend, '_LOAD_SIZE_LIMIT', limit)
     result = run(request, outputs=Outputs(loads=('A-C',), **options))
     answer = n.attach(model, request, result)

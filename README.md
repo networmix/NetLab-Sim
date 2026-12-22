@@ -116,9 +116,9 @@ Use `-r -` to write the answer to stdout. [Standalone command options](https://g
   traffic placement question.
   [Forwarding captures and replay](https://github.com/networmix/NetLab-Sim/blob/v0.2.3/docs/reference.md#numbers-and-forwarding-captures) ·
   [NetGraph](https://github.com/networmix/NetGraph/blob/v0.28.0/README.md)
-- **Track load and capacity on a link.** Pass `loads=("DC1-PoP2",)` to
-  `Outputs` for both directions of DC1–PoP2. Each run gives the intervals
-  during which its carried traffic and available capacity stayed constant.
+- **Track load, capacity and loss on a link.** Pass `loads=("DC1-PoP2",)` to
+  `Outputs` for both directions of DC1–PoP2. Each run gives intervals for
+  traffic carried, capacity available and loss by cause and priority.
   [Direction load series](https://github.com/networmix/NetLab-Sim/blob/v0.2.3/docs/reference.md#direction-load-series)
 - **Study outages or maintenance.** Schedule a cut and its repair, or
   check whether a proposed maintenance step can start. Install `netlab[sim]`

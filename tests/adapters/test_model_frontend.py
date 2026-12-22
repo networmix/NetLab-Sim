@@ -920,7 +920,7 @@ def test_direction_mask_follows_sim_endpoint_order(sender, mask):
     loads = LoadCollector(('domain', 'net'), keys, 1, Fraction(1))
     loads.start_run()
     loads.measure(0, 5, edges, report)
-    assert loads.finish() == (((((0, 5, 5, 6),), ((0, 5, 0, 0),)), ()),)
+    assert loads.finish() == (((((0, 5, 5, 6),), ((0, 5, 0, 0),)), (), {}),)
 
 
 def test_quantize_exact_model_capacity_down_and_offer_up_before_placement():

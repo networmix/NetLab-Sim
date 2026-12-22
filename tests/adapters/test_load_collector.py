@@ -45,6 +45,7 @@ def test_loads_merge_only_when_load_and_capacity_are_equal():
                 ),
             ),
             (),
+            {},
         ),
     )
 
@@ -57,7 +58,7 @@ def test_loads_mask_only_the_side_configured_absent():
     loads.measure(5, 6, edges, report((0, 0), (0, 0)))
     loads.measure(6, 8, edges, report((0, 0), (6, 6)))
     assert loads.finish() == (
-        ((((0, 8, 0, 0),), ((0, 5, 4, 6), (5, 6, 0, 0), (6, 8, 0, 6))), ()),
+        ((((0, 8, 0, 0),), ((0, 5, 4, 6), (5, 6, 0, 0), (6, 8, 0, 6))), (), {}),
     )
 
 
@@ -68,7 +69,7 @@ def test_loop_marks_are_scope_wide_even_on_an_empty_roster():
     loads.measure(1, 2, EDGES, report(drops=(('LOOP', 'B', 2),)))
     loads.measure(2, 3, EDGES, report(drops=(('LOOP', 'A', 0), ('other', 'B', 2))))
     loads.measure(3, 4, EDGES, report(drops=(('LOOP', 'C', 1),)))
-    assert loads.finish() == (((), ((0, 2), (3, 4))),)
+    assert loads.finish() == (((), ((0, 2), (3, 4)), {}),)
 
 
 def test_uncovered_runs_keep_empty_series_and_roster_order():
@@ -78,9 +79,9 @@ def test_uncovered_runs_keep_empty_series_and_roster_order():
     loads.measure(0, 1, EDGES, report())
     loads.start_run()
     assert loads.finish() == (
-        (((), ()), ()),
-        ((((0, 1, 3, 6),), ((0, 1, 0, 6),)), ()),
-        (((), ()), ()),
+        (((), ()), (), {}),
+        ((((0, 1, 3, 6),), ((0, 1, 0, 6),)), (), {}),
+        (((), ()), (), {}),
     )
 
 
@@ -145,7 +146,7 @@ def test_overflow_releases_earlier_and_active_runs_without_consuming_more_edges(
     loads.start_run()
     loads.measure(2, 3, edges(), report())
     assert loads.size == size and loads.finish() is None
-    assert calibration.finish() == (((((0, 1, 3, 6),), ((0, 1, 0, 6),)), ()),) * 2
+    assert calibration.finish() == (((((0, 1, 3, 6),), ((0, 1, 0, 6),)), (), {}),) * 2
 
 
 def test_loop_cost_alone_can_exceed_budget():
@@ -180,4 +181,22 @@ def test_fraction_cost_and_growing_end_width_are_charged_without_extra_rows():
     assert fractional.size == wider
     fractional.measure(13, bound + 13, EDGES, report())
     assert fractional.size == wider
-    assert fractional.finish() == (((((0, bound + 13, Fraction(3, 2), 3),),), ()),)
+    assert fractional.finish() == (((((0, bound + 13, Fraction(3, 2), 3),),), (), {}),)
+
+
+def test_loss_alone_can_exceed_budget_and_release_all_series():
+    own = (('at', 'A', 'no_route', 2), 3)
+    omitted = (('out', BA, 'down', 1), 4)
+
+    def measured(limit):
+        loads = collector((AB,), limit=limit)
+        loads.start_run()
+        loads.measure(0, 1, EDGES, report(), (own, omitted))
+        loads.measure(1, 2, EDGES, report(), (own,))
+        return loads
+
+    loads = measured(1 << 20)
+    ((_, _, losses),) = loads.finish()
+    assert losses == {('at', 'A', 'no_route', 2): [(0, 2, 3)]}
+    assert measured(loads.size).finish() is not None
+    assert measured(loads.size - 1).finish() is None
