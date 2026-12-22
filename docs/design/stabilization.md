@@ -11,9 +11,8 @@ ownership and state are in [docs/roadmap.md](../roadmap.md).
   first principles give a different answer. It is shown by the source and a
   reproducer on a pinned commit.
 - Behaviour that a planned slice adds is not a defect unless a current
-  contract is shown to be violated. Two examples: an idle agent run still
-  commits ([C6](protocols.md#current-behaviour)), and client profiles are
-  network-wide ([F0](protocols.md#per-node-client-profiles)).
+  contract is shown to be violated. An idle agent run still commits
+  ([C6](protocols.md#current-behaviour)).
 
 ## RV: review of the implemented product
 

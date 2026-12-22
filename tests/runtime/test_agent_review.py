@@ -204,7 +204,7 @@ def test_transport_control_overflow_propagates_out_of_run_until():
 def test_prospective_nht_is_detached_and_excludes_the_candidate():
     net, routers = build_diamond()
     key = c.NhtKey(c.ClientId('test'), 4, A('192.0.2.1'))
-    net.register_client(c.ClientProfile(key.owner, 115))
+    net.register_client('R1', c.ClientProfile(key.owner, 115))
     candidate = Route(
         (A('192.0.2.0'), 24), 4, key.owner, 115, (Nexthop.recursive(key.address, 4),)
     )

@@ -183,22 +183,19 @@ or signatures.
   [S1b](#s1b-packedtable-and-its-index); S1b implements them.
 - **Settings root**: a settings field on the network state and labels on
   devices, with the delta rules of [settings](#settings-delta-and-precedence).
-- **Routing policy, programming and client profiles**: binding storage in
+- **Routing policy and programming**: binding storage in
   settings, the route submission helper, the programming request, result,
-  desired and installed action records and the `POLICY_EXCLUDED` reason, and
-  node-local client-profile settings with the regression below.
+  desired and installed action records and the `POLICY_EXCLUDED` reason.
 
 ### Per-node client profiles
 
-A client profile (for example a route source's administrative distance) is
-registered network-wide today. Two devices that run the same client with the
-same profile are accepted; if one device uses distance 20 and the other 200,
-the second registration is rejected because the client "is registered with a
-different profile" (`netlab_sim/_model/network.py`). Every protocol setting must
-be overridable per node, so F0 adds node-local client-profile settings with a
-regression test that fails on today's code: the same client with distance 20 on
-node A and 200 on node B. No change of client identity may be used to work
-around it.
+A device registers the profile of each routing client. The same client
+identity can use administrative distance 20 on one device and 200 on another.
+Adding an agent registers its profile or checks it against the profile on that
+device. Direct callers register with `Network.register_client(device, profile)`.
+New devices start with the built-in profiles. Removing or restarting an
+agent keeps the device's profile available to its existing rows and
+registrations. Removing the device removes its profiles.
 
 ### Programming, sync and feeds
 
@@ -375,6 +372,11 @@ orders, including the installed next hops and route status.
    prefixes and X4 needs seven. Both install. X2 and X1 need nine and ten
    respectively and remain unresolved.
 
+When a special next hop selects the action for an equal-ranked group, each
+contributing row has either that special next hop or a resolved forwarding
+next hop. Rows with neither report `UNRESOLVED`. The chosen discard, receive
+or local SID action still applies to the whole group.
+
 ### Future requirements
 
 Apply the resolver rules to protocol routes after the F0 records are available.
@@ -382,11 +384,6 @@ Extend the [fingerprints](../../tests/test_fingerprints.py) to the new route
 inputs and preserve the existing snapshots for static routes, policy selection,
 next-hop tracking and pending installation. Preserve the rules for lower-ranked
 routes, covering prefixes and partial groups.
-
-A discard or receive row decides the action of its whole equal-ranked group.
-An equally ranked row whose next hop is unresolved is then still reported as
-`INSTALLED` and listed as contributing, although forwarding is correct. Correct
-its status before X publishes row outcomes to route owners and subscribers.
 
 ## C6: zero-commit publication
 

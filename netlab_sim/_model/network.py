@@ -327,6 +327,20 @@ def _members(where: str, members: object) -> list[str]:
     return list(members)
 
 
+_BUILTIN_PROFILES = PMap(
+    {
+        profile.client: profile
+        for profile in (
+            STATIC_PROFILE,
+            IGP_PROFILE,
+            CONNECTED_PROFILE,
+            LOCAL_PROFILE,
+            SRV6_LOCAL_PROFILE,
+        )
+    }
+)
+
+
 class Network:
     netlab_sim_risk_groups: Mapping[str, Iterable[tuple[str, str]]]
 
@@ -347,18 +361,11 @@ class Network:
         self.seed = seed
         self.clock: Callable[[], SimTime] = lambda: 0.0
         self.on_delta: list[DeltaHook] = []
-        self.profiles: dict[ClientId, ClientProfile] = {
-            STATIC_PROFILE.client: STATIC_PROFILE,
-            IGP_PROFILE.client: IGP_PROFILE,
-            CONNECTED_PROFILE.client: CONNECTED_PROFILE,
-            LOCAL_PROFILE.client: LOCAL_PROFILE,
-            SRV6_LOCAL_PROFILE.client: SRV6_LOCAL_PROFILE,
-        }
         self.sources: list[RouteSource] = []
         self.agents: dict[tuple[str, str], DeviceAgent] = {}
         """Registered plugin objects by (device, agent name); the tree keeps
         the matching ``AgentNode`` (config, state, generation)."""
-        self._agent_undo: list[tuple[dict, Any, Any]] = []
+        self._agent_undo: list[tuple[tuple[str, str], DeviceAgent | None]] = []
         self.admission: Admission = admission
         self.q = q
         self.debug_validate = DEBUG_VALIDATE
@@ -413,11 +420,11 @@ class Network:
         finally:
             self._edits = None
             if self._state is old:
-                for mapping, key, value in reversed(self._agent_undo):
+                for key, value in reversed(self._agent_undo):
                     if value is None:
-                        mapping.pop(key, None)
+                        self.agents.pop(key, None)
                     else:
-                        mapping[key] = value
+                        self.agents[key] = value
                 # Only escaped provisional handles need invalidation. An
                 # existing entity first looked up in the block stays valid.
                 invalidated = False
@@ -503,9 +510,9 @@ class Network:
             if self._edits is not None
             else self._locator_blocks
         )
-        net.profiles = dict(self.profiles)
         net.sources = list(self.sources)
-        net.agents = dict(self.agents)
+        for name, dev in net._state.devices.items():
+            net.agents.update(((name, a), self.agents[name, a]) for a in dev.agents)
         net.debug_validate = self.debug_validate
         if hasattr(self, 'netlab_sim_risk_groups'):
             net.netlab_sim_risk_groups = copy.deepcopy(self.netlab_sim_risk_groups)
@@ -575,10 +582,28 @@ class Network:
 
     # -- clients --------------------------------------------------------------
 
-    def register_client(self, profile: ClientProfile) -> None:
-        if profile.client in self.profiles:
-            raise ValueError(f'client {profile.client} already registered')
-        self.profiles[profile.client] = profile
+    def register_client(self, device: Device | str, profile: ClientProfile) -> None:
+        """Register a client that submits operations directly on this device."""
+        owner = self.device(device) if isinstance(device, str) else device
+        self._own('register_client', owner)
+        # Each registration needs its own identity, even after a batch abort.
+        profile = dataclasses.replace(profile)
+
+        def apply(edits: _Edits) -> None:
+            dev = owner._node_in(edits)
+            if profile.client in dev.client_profiles:
+                raise ValueError(
+                    f'client {profile.client} already registered on {owner.name!r}'
+                )
+            edits.devices.set(
+                owner.name,
+                dataclasses.replace(
+                    dev,
+                    client_profiles=dev.client_profiles.set(profile.client, profile),
+                ),
+            )
+
+        self._edit(apply, ('register_client', owner.name, profile.client))
 
     def add_source(self, source: RouteSource) -> None:
         self.sources.append(source)
@@ -590,25 +615,27 @@ class Network:
     ) -> AgentNode:
         """Register a protocol agent on a device (``netlab_sim._model.contracts``).
 
-        Validates the plugin, registers its client profile (or checks it
-        against an existing registration of the same client), and commits an
+        Validates the plugin, registers its profile on this device (or checks
+        it against an existing registration there), and commits an
         ``AgentNode`` with a fresh generation. The runtime schedules
         ``on_init`` from the resulting delta; ``converge()`` never runs agents.
         One agent per name and one agent per client on a device.
         """
         check_agent(agent)
         owner = self.device(device) if isinstance(device, str) else device
+        self._own('add_agent', owner)
         agent_name = check_name(agent.client.name if name is None else name)
-        existing = self.profiles.get(agent.client)
-        if existing is not None and existing != agent.profile:
-            raise ValueError(
-                f'client {agent.client} is registered with a different profile'
-            )
         client = agent.client
+        profile = dataclasses.replace(agent.profile)
         config = agent.config
 
         def apply(state: NetworkState) -> NetworkState:
             dev = owner._node_in(state)
+            existing = dev.client_profiles.get(client)
+            if existing is not None and existing != profile:
+                raise ValueError(
+                    f'client {client} is registered with a different profile on {owner.name!r}'
+                )
             if agent_name in dev.agents:
                 raise ValueError(f'agent {agent_name!r} exists on {owner.name!r}')
             for other in dev.agents.values():
@@ -618,7 +645,11 @@ class Network:
                     )
             allocators, generation = state.allocators.take_generation()
             node = AgentNode(agent_name, generation, client, config)
-            dev = dataclasses.replace(dev, agents=dev.agents.set(agent_name, node))
+            dev = dataclasses.replace(
+                dev,
+                agents=dev.agents.set(agent_name, node),
+                client_profiles=dev.client_profiles.set(client, existing or profile),
+            )
             return dataclasses.replace(
                 state,
                 devices=state.devices.set(owner.name, dev),
@@ -628,7 +659,6 @@ class Network:
         key = (owner.name, agent_name)
         previous = self.agents.get(key)
         self.agents[key] = agent
-        self.profiles[client] = agent.profile
         try:
             self.update(apply, ('add_agent', owner.name, agent_name))
         except BaseException as error:
@@ -637,13 +667,9 @@ class Network:
                     self.agents.pop(key, None)
                 else:
                     self.agents[key] = previous
-                if existing is None:
-                    self.profiles.pop(client, None)
             raise
         if self._edits is not None:
-            self._agent_undo.extend(
-                ((self.agents, key, previous), (self.profiles, client, existing))
-            )
+            self._agent_undo.append((key, previous))
         node = self.state.devices[owner.name].agents[agent_name]
         assert isinstance(node, AgentNode)
         return node
@@ -651,8 +677,9 @@ class Network:
     def remove_agent(self, device: Device | str, name: str) -> None:
         """Remove an agent's node and plugin; the runtime cancels its timers,
         sessions and inbox from the delta (``StateDelta.agents``). Its routes,
-        policies, SIDs and registrations stay until removed explicitly."""
+        policies, SIDs and registrations remain, along with its local profile."""
         owner = self.device(device) if isinstance(device, str) else device
+        self._own('remove_agent', owner)
 
         def apply(state: NetworkState) -> NetworkState:
             dev = owner._node_in(state)
@@ -671,7 +698,7 @@ class Network:
                 key = (owner.name, name)
                 previous = self.agents.pop(key, None)
                 if self._edits is not None:
-                    self._agent_undo.append((self.agents, key, previous))
+                    self._agent_undo.append((key, previous))
 
     def agent(self, device: str, name: str) -> DeviceAgent:
         return self.agents[(device, name)]
@@ -706,7 +733,7 @@ class Network:
                 local_repair=local_repair,
                 resolution_policy=resolution_policy,
             )
-            dev = DeviceState(name, gen, config=cfg)
+            dev = DeviceState(name, gen, config=cfg, client_profiles=_BUILTIN_PROFILES)
             state.devices.set(name, dev)
             state.allocators = allocators
 
@@ -781,7 +808,7 @@ class Network:
                     key = (name, agent_name)
                     previous = self.agents.pop(key, None)
                     if self._edits is not None:
-                        self._agent_undo.append((self.agents, key, previous))
+                        self._agent_undo.append((key, previous))
 
     def device(self, name: str) -> Device:
         dev = self._device_node(name)

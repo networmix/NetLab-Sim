@@ -456,7 +456,7 @@ class _Resolver:
         ) = {}
         self.stack: set[tuple[int, int, int]] = set()
         self.frames: list[_Frame] = []
-        self.row_outcomes: dict[RowKey, RowOutcome] = {}
+        self.row_outcomes: dict[RowKey, RowOutcome] | None = None
 
     # -- entry points --------------------------------------------------------
 
@@ -465,8 +465,8 @@ class _Resolver:
         remaining = self.policy.max_recursion_depth - len(self.stack)
         if remaining <= 0 or key in self.stack:
             return None, ()
-        # Always expand the root to publish its own row outcomes. For a
-        # subsearch only ancestor tests that affected its traversal matter.
+        # Always expand the root.
+        # A subsearch only records ancestor tests that affected its traversal.
         variants = None
         if self.stack and self.memo is not None:
             variants = self.memo.setdefault((af, prefix, remaining), [])
@@ -498,16 +498,46 @@ class _Resolver:
         self.frames[-1].prefixes.add((af, prefix[0], prefix[1]))
         for group in self._groups(af, prefix):
             entry, legs, reason = self._resolve_group(af, prefix, group)
-            if len(self.stack) == 1:
+            if self.row_outcomes is not None and len(self.stack) == 1:
+                if (
+                    entry is not None
+                    and not legs
+                    and entry.program is None
+                    and len(group) > 1
+                ):
+                    entry = replace(
+                        entry, contributing=self._special_contributors(af, group)
+                    )
+                contributing = set(entry.contributing) if entry is not None else ()
                 for route in group:
                     self.row_outcomes[route.key] = (
                         RowOutcome(route.key, INSTALLED, None, entry.group_id)
-                        if entry is not None and route.key in entry.contributing
+                        if entry is not None and route.key in contributing
                         else RowOutcome(route.key, NOT_INSTALLED, reason or UNRESOLVED)
                     )
             if entry is not None:
                 return entry, legs
         return None, ()
+
+    def _special_contributors(
+        self, af: int, group: tuple[Route, ...]
+    ) -> tuple[RowKey, ...]:
+        # Shadowed next hops affect row status only. Keep the root on the gray
+        # stack and discard the dependencies from these separate probes.
+        self.frames.append(_Frame())
+        try:
+            usable = {
+                nh
+                for nh in {nh for route in group for nh in route.nexthops}
+                if nh.special is not None or self._resolve_nexthop(af, nh)
+            }
+        finally:
+            self.frames.pop()
+        return tuple(
+            sorted(
+                route.key for route in group if not usable.isdisjoint(route.nexthops)
+            )
+        )
 
     def _groups(self, af: int, prefix: Prefix) -> Iterator[tuple[Route, ...]]:
         return self.ctx.rib(af).best_groups(prefix)
@@ -532,7 +562,6 @@ class _Resolver:
     ) -> tuple[FibEntry | None, tuple[_Leg, ...], str | None]:
         nexthops = sorted({nh for r in group for nh in r.nexthops}, key=_nh_sort_key)
         specials = {nh.special for nh in nexthops if nh.special is not None}
-        contributing = tuple(sorted(r.key for r in group))
         if specials:
             if len(specials) > 1:
                 return None, (), AMBIGUOUS_ACTION
@@ -543,6 +572,7 @@ class _Resolver:
                 if len(sids) != 1 or not isinstance(next(iter(sids)), LocalSid):
                     return None, (), AMBIGUOUS_ACTION
                 sid = next(iter(sids))
+            contributing = tuple(sorted(r.key for r in group))
             entry = FibEntry(prefix, action, None, contributing, self._deps(), sid=sid)
             return entry, (), None
         # A down DROP policy is a programmed discard, not an unresolved route
@@ -560,7 +590,7 @@ class _Resolver:
                         FibEntry(
                             prefix,
                             DROP_UNREACHABLE,
-                            contributing=contributing,
+                            contributing=tuple(sorted(r.key for r in group)),
                             depends_on=self._deps(),
                             program=PolicyRef(*key),
                         ),
@@ -886,6 +916,8 @@ def resolve_fib(
     to the previous FIB's are reused (canonicalization).
     """
     resolver = _Resolver(ctx, policy)
+    row_outcomes: dict[RowKey, RowOutcome] = {}
+    resolver.row_outcomes = row_outcomes
     bits = 32 if rib.af == AddressFamily.IPV4 else 128
     table: PrefixTable[FibEntry] = PrefixTable(bits)
     pending: list[tuple[Prefix, FibEntry, tuple[_Leg, ...]]] = []
@@ -936,11 +968,9 @@ def resolve_fib(
                 entry.prefix, entry.action, gid, entry.contributing, entry.depends_on
             )
             for row_key in entry.contributing:
-                o = resolver.row_outcomes.get(row_key)
+                o = row_outcomes.get(row_key)
                 if o is not None and o.status == INSTALLED:
-                    resolver.row_outcomes[row_key] = RowOutcome(
-                        row_key, INSTALLED, None, gid
-                    )
+                    row_outcomes[row_key] = RowOutcome(row_key, INSTALLED, None, gid)
         if old_entries is not None:
             prev = old_entries.get(prefix[0], prefix[1])
             if prev == entry:
@@ -965,7 +995,7 @@ def resolve_fib(
     ):
         fib = old
     outcome = ResolverOutcome(
-        rib.af, processed_epoch, PMap(sorted(resolver.row_outcomes.items()))
+        rib.af, processed_epoch, PMap(sorted(row_outcomes.items()))
     )
     return fib, outcome
 

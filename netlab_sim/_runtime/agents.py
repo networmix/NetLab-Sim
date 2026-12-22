@@ -652,7 +652,7 @@ class AgentRuntime:
                 add=op.add,
                 delete=op.delete,
                 sync=(client, op.sync) if op.sync is not None else None,
-                profile=self.sim.network.profiles.get(client),
+                profile=dev.client_profiles.get(client),
             )
             if changed is not rib:
                 ribs = ribs.set(op.af, changed)

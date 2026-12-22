@@ -7,7 +7,13 @@ import pytest
 
 from netlab_sim._model import derive, srv6
 from netlab_sim._model.addressing import AddressFamily
-from netlab_sim._model.contracts import SRV6_LOCAL, STATIC, ClientId, ClientProfile
+from netlab_sim._model.contracts import (
+    SRV6_LOCAL,
+    STATIC,
+    ClientId,
+    ClientProfile,
+    NhtKey,
+)
 from netlab_sim._model.igp import oracle_igp
 from netlab_sim._model.interfaces import AdminState
 from netlab_sim._model.network import Network
@@ -41,6 +47,45 @@ def f3216(net, name='r', **kw):
     dev = net.add_device(name)
     dev.add_locator('loc', structure=F3216_GIB, **kw)
     return dev
+
+
+@pytest.mark.parametrize('kind', ['rib', 'rib-write', 'nht', 'sid', 'policy'])
+def test_clients_from_aborted_registration_stay_invalid(kind):
+    net = Network()
+    dev = f3216(net)
+    owner = ClientId('controller')
+    profile = ClientProfile(owner, 20)
+    factory = 'rib' if kind == 'rib-write' else kind
+    operations = {
+        'rib': lambda client: client.get_routes(),
+        'rib-write': lambda client: client.sync(()),
+        'nht': lambda client: client.register(NhtKey(owner, 4, 1)),
+        'sid': lambda client: client.request_sid(
+            'request', srv6.END_DT46, {'structure': srv6.F3216_TERMINAL}
+        ),
+        'policy': lambda client: client.add(srv6.SrPolicy(owner, 1, 1)),
+    }
+    operate = operations[kind]
+    with pytest.raises(RuntimeError, match='abort'):
+        with net.batch():
+            net.register_client(dev, profile)
+            stale = getattr(dev, f'{factory}_client')(owner)
+            raise RuntimeError('abort')
+    before = net.state
+    with pytest.raises(ValueError, match='unregistered'):
+        operate(stale)
+    assert net.state is before
+
+    # Retry even with the very same immutable profile object.
+    net.register_client(dev, profile)
+    current = getattr(dev, f'{factory}_client')(owner)
+    before = net.state
+    with pytest.raises(ValueError, match='unregistered'):
+        operate(stale)
+    assert net.state is before
+    fork = net.fork()
+    operate(current)
+    operate(getattr(fork.device(dev.name), f'{factory}_client')(owner))
 
 
 def test_subranges_bare_composite_and_wide():
@@ -192,7 +237,7 @@ def test_requests_are_scoped_idempotent_and_owned():
     net = Network()
     dev = f3216(net)
     owner = ClientId('controller', 7)
-    net.register_client(ClientProfile(owner, 20))
+    net.register_client(dev, ClientProfile(owner, 20))
     args = {'structure': srv6.F3216_TERMINAL}
     first = dev.sid_client().request_sid('x', srv6.END_DT46, args)
     snapshot = net.state
@@ -217,7 +262,7 @@ def test_policy_ownership_bsid_and_client_steering():
     net = Network()
     dev = f3216(net)
     other = ClientId('controller')
-    net.register_client(ClientProfile(other, 20))
+    net.register_client(dev, ClientProfile(other, 20))
     client, remote = dev.policy_client(), dev.policy_client(other)
     p = srv6.SrPolicy(STATIC, 10, 1, bsid=address('5f00:0:efff::'))
     client.add(p)
@@ -251,7 +296,7 @@ def test_candidate_keys_have_one_owner_and_unsupported_terms_rejected():
     net = Network()
     dev = f3216(net)
     other = ClientId('pcep')
-    net.register_client(ClientProfile(other, 20))
+    net.register_client(dev, ClientProfile(other, 20))
     path = srv6.CandidatePath(segment_lists=(srv6.SegmentList((srv6.TermSeg('r'),)),))
     dev.policy_client().add(srv6.SrPolicy(STATIC, 1, 1, candidate_paths=(path,)))
     with pytest.raises(ValueError, match='candidate key'):

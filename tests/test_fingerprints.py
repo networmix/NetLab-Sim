@@ -19,8 +19,8 @@ from netlab_sim._model.contracts import STATIC, NhtKey
 from netlab_sim._model.igp import oracle_igp
 from netlab_sim._model.network import Network
 from netlab_sim._model.packets import IPv4Packet, IPv6Packet
-from netlab_sim._model.routing import Nexthop, ResolutionPolicy, RibState
-from netlab_sim._model.srv6 import PolicyRef, SteeringRule
+from netlab_sim._model.routing import SRV6_LOCAL_NH, Nexthop, ResolutionPolicy, RibState
+from netlab_sim._model.srv6 import END, LocalSid, PolicyRef, SteeringRule
 from netlab_sim._runtime import Simulation
 from tests.model.clos import build_clos
 from tests.model.test_network import build_diamond
@@ -462,6 +462,72 @@ def test_partially_resolved_row_contributes_to_its_group():
     assert [(leg.interface, leg.weight) for leg in fib.group(entry).adjacencies] == [
         ('eth3', 1)
     ]
+
+
+@pytest.mark.parametrize(
+    'special,action',
+    [
+        ('blackhole', fw.DROP_BLACKHOLE),
+        ('receive', fw.RECEIVE),
+        ('sid', fw.SRV6_LOCAL),
+    ],
+)
+@pytest.mark.parametrize('strict', [False, True])
+def test_special_group_requires_each_row_to_have_a_usable_hop(special, action, strict):
+    net = Network()
+    a, b = net.add_device('A'), net.add_device('B')
+    link = net.add_p2p(a, 'ab', b, 'ba', unnumbered=True)
+    a.configure(resolution_policy=ResolutionPolicy(all_or_nothing=strict))
+    dest = '2001:db8:1::1'
+    prefix = f'{dest}/128'
+    address = int(ip_address(dest))
+    sid = LocalSid(address, 128, END) if special == 'sid' else None
+    hop = Nexthop(special=SRV6_LOCAL_NH, behavior=sid) if sid else special
+    terminal = a.add_route(prefix, [hop])
+    bad = a.add_route(prefix, [dest, 'missing'], distinguisher=('bad',))
+    partial = a.add_route(prefix, ['ab', 'missing'], distinguisher=('partial',))
+    net.converge()
+
+    def check(contributing):
+        fib = a.fib(6)
+        entry = fib.lookup(address)
+        assert (entry.action, entry.sid, entry.group_id) == (action, sid, None)
+        assert entry.contributing == tuple(row.key for row in contributing)
+        for row in (terminal, bad, partial):
+            expected = (
+                ('INSTALLED', None)
+                if row in contributing
+                else ('NOT_INSTALLED', 'UNRESOLVED')
+            )
+            assert a.route_status(6, row.key) == expected
+
+    check((terminal, partial))
+    key = NhtKey(STATIC, 6, address)
+    result = a.nht_client().resolve(key)
+    assert (result.eligible, result.reason) == (
+        (True, 'COST_UNAVAILABLE') if special == 'receive' else (False, 'UNRESOLVED')
+    )
+    link.fail()
+    net.converge()
+    check((terminal,))
+
+
+@pytest.mark.parametrize('depth,width', [(128, 1), (8, 4)])
+def test_nht_stops_at_special_groups(depth, width):
+    a = Network().add_device(
+        'A', resolution_policy=ResolutionPolicy(max_recursion_depth=depth)
+    )
+    with a.network.batch():
+        for i in range(depth):
+            prefix = f'10.0.{i}.1/32' if width == 1 else f'10.0.{i}.0/24'
+            a.add_route(prefix, ['blackhole'])
+            for j in range(1, width + 1):
+                a.add_route(prefix, [f'10.0.{i + 1}.{j}'], distinguisher=(j,))
+    address = int(ip_address('10.0.0.1'))
+    result = a.nht_client().resolve(NhtKey(STATIC, 4, address))
+    assert (result.eligible, result.reason) == (False, 'UNRESOLVED')
+    assert result.queries == ((4, address, True),)
+    assert result.interfaces == ()
 
 
 @pytest.mark.parametrize(

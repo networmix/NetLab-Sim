@@ -34,6 +34,7 @@ from netlab_sim._core import SimTime
 from netlab_sim._model.lpm import FrozenPrefixTable
 
 if TYPE_CHECKING:
+    from netlab_sim._model.contracts import ClientId, ClientProfile
     from netlab_sim._model.domains import EndpointEligibility, RoutingDomain, Scope
     from netlab_sim._model.forwarding import Fib
     from netlab_sim._model.routing import Route
@@ -966,6 +967,7 @@ class DeviceState:
     """Endpoint-to-context selector computed with the ready oracle rows."""
     installed_eligibility: EndpointEligibility | None = None
     """Selector published with the installed tables, even if their rows did not change."""
+    client_profiles: PMap[ClientId, ClientProfile] = field(default_factory=empty_pmap)
 
 
 @record

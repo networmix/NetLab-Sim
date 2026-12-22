@@ -179,7 +179,7 @@ def test_link_local_scope_and_interface_generation(diamond):
 def test_best_same_prefix_source_withdrawal_and_cost(diamond):
     net, dev = diamond
     backup = ClientId('ls-backup')
-    net.register_client(ClientProfile(backup, 120, link_state=True))
+    net.register_client(dev, ClientProfile(backup, 120, link_state=True))
     a, b = (
         route('192.0.2.0/24', metric=7),
         route('192.0.2.0/24', backup, 19, distance=120),

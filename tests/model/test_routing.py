@@ -202,8 +202,8 @@ def test_client_rejects_foreign_deletions_atomically(batched, mixed, foreign):
     from netlab_sim._model.network import Network
 
     net = Network()
-    net.register_client(ClientProfile(foreign, distance=20))
     device = net.add_device('a')
+    net.register_client(device, ClientProfile(foreign, distance=20))
     static_client = device.rib_client(STATIC)
     other_client = device.rib_client(foreign, distance=20)
     own = static('10.0.0.1/32', [Nexthop.blackhole()])

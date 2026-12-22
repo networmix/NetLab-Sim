@@ -202,6 +202,19 @@ class TestPluginValidation:
 
 
 class TestRegistration:
+    def test_remove_agent_rejects_a_device_from_a_fork(self):
+        net, devices = build_diamond()
+        original = net.add_agent(devices['R1'], Minimal())
+        fork = net.fork()
+        before = net.state
+        with pytest.raises(ValueError, match='another network'):
+            net.remove_agent(fork.device('R1'), 'ref')
+        assert net.state is before
+        assert devices['R1'].node.agents['ref'] is original
+        net.remove_agent(devices['R1'], 'ref')
+        assert 'ref' not in devices['R1'].node.agents
+        assert fork.device('R1').node.agents['ref'] is original
+
     def test_add_agent_commits_node_with_fresh_generation(self):
         net, R = build_diamond()
         before = net.state
@@ -211,7 +224,7 @@ class TestRegistration:
         assert not node.initialized and node.state is None and node.receipt is None
         assert node.generation == before.allocators.next_generation
         assert net.state.devices['R1'].agents['ref'] is node
-        assert net.profiles[REF] == REF_PROFILE
+        assert R['R1'].node.client_profiles[REF] == REF_PROFILE
         assert net.agent('R1', 'ref').client == REF
         # Unrelated devices keep their identity (one shard touched).
         assert net.state.devices['R3'] is before.devices['R3']
@@ -229,14 +242,44 @@ class TestRegistration:
 
     def test_profile_conflict_rejected(self):
         net, R = build_diamond()
-        net.add_agent('R1', Minimal())
+        net.register_client(R['R1'], REF_PROFILE)
+        rib = R['R1'].rib_client(REF)
 
         class Other(Minimal):
             profile = ClientProfile(REF, distance=20)
 
-        with pytest.raises(ValueError):
-            net.add_agent('R2', Other())
-        assert ('R2', 'ref') not in net.agents
+        before = net.state
+        with pytest.raises(ValueError, match='different profile'):
+            net.add_agent('R1', Other())
+        assert net.state is before
+        assert ('R1', 'ref') not in net.agents
+        net.add_agent('R1', Minimal())
+        net.add_agent('R2', Other())
+        assert rib.get_routes() == ()
+        assert R['R1'].rib_client(REF).distance == 115
+        assert R['R2'].rib_client(REF).distance == 20
+
+    def test_explicit_registration_uses_local_defaults_and_rolls_back(self):
+        net, devices = build_diamond()
+        a, b = devices['R1'], devices['R2']
+        for dev in (a, b):
+            assert tuple(
+                dev.rib_client(client).distance
+                for client in (c.STATIC, c.IGP, c.CONNECTED, c.LOCAL, c.SRV6_LOCAL)
+            ) == (1, 110, 0, 0, 0)
+        net.register_client(a, REF_PROFILE)
+        before = net.state
+        with pytest.raises(ValueError, match='already registered'):
+            with net.batch():
+                net.register_client(b, ClientProfile(REF, 200))
+                assert b.rib_client(REF).distance == 200
+                net.register_client(a, ClientProfile(REF, 20))
+        assert net.state is before
+        with pytest.raises(ValueError, match='unregistered'):
+            b.rib_client(REF)
+        net.register_client(b, ClientProfile(REF, 200))
+        assert b.rib_client(REF, distance=9).distance == 9
+        assert a.rib_client(REF).distance == 115
 
     def test_failed_registration_leaves_tree_and_registry_unchanged(self):
         net, R = build_diamond()

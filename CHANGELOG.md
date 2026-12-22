@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+
+- Devices can use different profiles for the same routing client.
+  Register a client on each device where it submits routes directly.
+
+### Fixed
+
+- In equal-ranked groups with a discard, receive or local SID action, rows
+  without a usable next hop report `UNRESOLVED` and are excluded from the
+  installed entry's contributing rows.
+
 ## 0.2.3 - 2026-12-22
 
 ### Fixed

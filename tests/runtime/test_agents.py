@@ -1,13 +1,16 @@
 """Agent receipt publication, retry, locality and scheduling."""
 
 from dataclasses import dataclass, replace
+from ipaddress import ip_address
 
 import pytest
 
 from netlab_sim._core import Environment
 from netlab_sim._model import contracts as c
+from netlab_sim._model import forwarding as fw
 from netlab_sim._model import routing
 from netlab_sim._model.network import Network
+from netlab_sim._model.packets import IPv4Packet
 from netlab_sim._model.routing import Nexthop, Route
 from netlab_sim._runtime.simulation import Simulation
 from tests.runtime.inbox import deliver_now, stamped
@@ -19,10 +22,12 @@ class Plugin:
     config: c.AgentConfig = c.AgentConfig(run_delay=0)
     paths: tuple = ()
     callback: object = None
+    distance: int = 115
+    link_state: bool = False
 
     @property
     def profile(self):
-        return c.ClientProfile(self.client, 115)
+        return c.ClientProfile(self.client, self.distance, link_state=self.link_state)
 
     def subscriptions(self):
         return self.paths
@@ -61,6 +66,127 @@ def test_registration_after_binding_indexes_before_commit_dispatch():
     sim.network.add_agent('r', Plugin(paths=(('config',),)))
     sim.settle()
     assert sim.state.devices['r'].agents['test'].runs == 1
+
+
+def test_shadowed_recursion_updates_row_status_without_forwarding_dependencies():
+    net = Network()
+    a, b = net.add_device('a'), net.add_device('b')
+    net.add_p2p(a, 'peer', b, 'peer', unnumbered=True)
+    dest = int(ip_address('192.0.2.1'))
+    terminal = a.add_route('192.0.2.1/32', ['blackhole'])
+    shadow = a.add_route('192.0.2.1/32', ['198.51.100.1'], distinguisher=('shadow',))
+    observer = Plugin(paths=(('fibs',),))
+    net.add_agent(a, observer)
+    nht = a.nht_client(observer.client)
+    key = nht.register(c.NhtKey(observer.client, 4, dest))
+    sim = Simulation(Environment(), net)
+    sim.settle()
+    before = a.fib(4)
+    runs = net.state.devices[a.name].agents[observer.client.name].runs
+
+    a.add_route('198.51.100.1/32', ['missing'])
+    sim.settle()
+    assert a.fib(4).version == before.version
+    assert net.state.devices[a.name].agents[observer.client.name].runs == runs
+    answer = nht.result(key)
+    assert (answer.reason, answer.queries, answer.interfaces) == (
+        'UNRESOLVED',
+        ((4, dest, True),),
+        (),
+    )
+    assert a.fib(4).lookup(dest).depends_on == fw.DependsOn(((4, dest, 32),))
+    assert a.route_status(4, shadow.key) == ('NOT_INSTALLED', 'UNRESOLVED')
+
+    a.add_route('198.51.100.1/32', ['peer'])
+    sim.settle()
+    entry = a.fib(4).lookup(dest)
+    assert (entry.action, entry.group_id, entry.depends_on) == (
+        fw.DROP_BLACKHOLE,
+        None,
+        fw.DependsOn(((4, dest, 32),)),
+    )
+    assert entry.contributing == (terminal.key, shadow.key)
+    assert a.route_status(4, shadow.key) == ('INSTALLED', None)
+    trace = net.trace(a, IPv4Packet(1, dest, 17))
+    assert (trace.outcome, trace.reason) == (fw.DROP, 'DROP_BLACKHOLE')
+
+
+def test_agent_profiles_are_local_to_each_device():
+    net = Network()
+    a, b, spare = (net.add_device(name) for name in ('a', 'b', 'spare'))
+    net.add_p2p(a, 'peer', b, 'peer', unnumbered=True)
+    preferred = (0xC0000200, 24)
+    cost_probe = (0xC6336400, 24)
+
+    def install(profile):
+        routes = tuple(
+            Route(
+                prefix,
+                4,
+                profile.client,
+                profile.distance,
+                (Nexthop.via('peer'),),
+                metric=31,
+            )
+            for prefix in (preferred, cost_probe)
+        )
+        return lambda ctx: c.AgentOutput(route_ops=(c.RouteOp(4, sync=routes),))
+
+    low = Plugin(distance=20, link_state=True)
+    high = Plugin(distance=200)
+    for dev, plugin in ((a, low), (b, high)):
+        dev.add_route('192.0.2.0/24', ['blackhole'], distance=100)
+        net.add_agent(dev, replace(plugin, callback=install(plugin.profile)))
+    client = low.client
+    for factory in (
+        spare.rib_client,
+        spare.nht_client,
+        spare.sid_client,
+        spare.policy_client,
+    ):
+        with pytest.raises(ValueError, match='unregistered'):
+            factory(client)
+
+    sim = Simulation(Environment(), net)
+    sim.settle()
+    key = c.NhtKey(c.STATIC, 4, cost_probe[0] + 1)
+
+    def check(device, distance, source, cost):
+        dev = device.network.device(device.name)
+        rib_client = dev.rib_client(client)
+        assert rib_client.distance == distance
+        assert {route.distance for route, _ in rib_client.get_routes()} == {distance}
+        assert dev.fib(4).lookup(preferred[0] + 1).contributing[0][2] == source
+        result = dev.nht_client().resolve(key)
+        assert (
+            result.eligible,
+            result.via_source,
+            result.cost,
+            result.cost_source,
+        ) == (True, client, cost, client if cost is not None else None)
+
+    check(a, 20, client, 31)
+    check(b, 200, c.STATIC, None)
+    old = sim.agents.generation(b.name, client.name)
+    sim.agents.reset_agent(b.name, client.name, purge=True)
+    assert sim.agents.generation(b.name, client.name) != old
+    assert not b.rib_client(client).get_routes()
+    sim.settle()
+    check(a, 20, client, 31)
+    check(b, 200, c.STATIC, None)
+
+    fork = net.fork()
+    fork_sim = Simulation(Environment(), fork)
+    fork_sim.settle()
+    check(fork.device('a'), 20, client, 31)
+    check(fork.device('b'), 200, c.STATIC, None)
+    net.remove_agent(a, client.name)
+    check(a, 20, client, 31)
+    net.remove_device('a')
+    a = net.add_device('a')
+    net.add_agent(a, high)
+    assert a.rib_client(client).distance == 200
+    check(fork.device('a'), 20, client, 31)
 
 
 def test_partial_failure_retry_and_captured_prefix(monkeypatch):
@@ -557,7 +683,9 @@ def test_registration_rollback_and_observer_failure():
         with sim.network.batch():
             sim.network.add_agent('r', Plugin(client))
             raise RuntimeError('abort')
-    assert not sim.network.agents and client not in sim.network.profiles
+    assert not sim.network.agents
+    with pytest.raises(ValueError, match='unregistered'):
+        sim.network.device('r').rib_client(client)
     plugin = Plugin()
     sim.network.add_agent('r', plugin)
     with pytest.raises(ValueError):
@@ -572,6 +700,11 @@ def test_registration_rollback_and_observer_failure():
     with pytest.raises(ValueError):
         sim.network.remove_agent('r', 'test')
     assert not sim.network.agents and not sim.agents.budget()['agents']
+    assert sim.network.device('r').rib_client(plugin.client).distance == 115
+    with pytest.raises(ValueError, match='observer'):
+        sim.network.add_agent('r', Plugin(client, distance=20))
+    assert sim.network.device('r').rib_client(client).distance == 20
+    assert sim.network.agent('r', client.name).client == client
 
 
 def test_positive_run_delay_must_advance_clock():
@@ -591,6 +724,21 @@ def test_device_removal_cancels_registered_agents():
     sim.network.remove_device('r')
     assert sim.agents.budget()['agents'] == sim.agents.budget()['armed_timers'] == 0
     sim.run_until(10)
+
+
+def test_fork_from_device_removal_observer_keeps_only_published_agents():
+    original = fixture(Plugin()).network
+    original.add_device('survivor')
+    original.add_agent('survivor', Plugin())
+    copies = []
+    original.on_delta.append(lambda *_: copies.append(original.fork()))
+    original.remove_device('r')
+
+    (fork,) = copies
+    assert tuple(fork.agents) == (('survivor', 'test'),)
+    sim = Simulation(Environment(), fork)
+    sim.settle()
+    assert sim.state.devices['survivor'].agents['test'].initialized
 
 
 def test_policy_ops_and_purge_keep_other_client():

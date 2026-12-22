@@ -19,8 +19,8 @@ from netlab_sim._model.addressing import (
 )
 from netlab_sim._model.contracts import (
     STATIC,
-    STATIC_PROFILE,
     ClientId,
+    ClientProfile,
     LookupView,
     NhtKey,
     NhtResult,
@@ -344,17 +344,19 @@ class Device(_Handle):
             'remove_local_sid',
         )
 
-    def _sr_client(self, client: ClientId) -> None:
-        _ = self.node
-        if client not in self.network.profiles:
+    def _sr_client(
+        self, client: ClientId, expected: ClientProfile | None = None
+    ) -> ClientProfile:
+        dev = self._node_in(self.network._edits or self.network.state)
+        profile = dev.client_profiles.get(client)
+        if profile is None or (expected is not None and profile is not expected):
             raise ValueError(f'unregistered client {client}')
+        return profile
 
     def sid_client(self, client: ClientId = STATIC) -> SidClient:
-        self._sr_client(client)
         return SidClient(self, client)
 
     def policy_client(self, client: ClientId = STATIC) -> PolicyClient:
-        self._sr_client(client)
         return PolicyClient(self, client)
 
     def remove_interface(self, name: str) -> None:
@@ -376,7 +378,6 @@ class Device(_Handle):
         return self.node.fibs.get(address_family(af))
 
     def nht_client(self, client: ClientId = STATIC) -> NhtClient:
-        self._sr_client(client)
         return NhtClient(self, client)
 
     def rib_client(
@@ -385,15 +386,10 @@ class Device(_Handle):
         af: int = AddressFamily.IPV4,
         distance: int | None = None,
     ) -> RibClient:
-        self._check_valid()
         af = address_family(af)
-        d = STATIC_PROFILE.distance if distance is None else distance
-        if client != STATIC:
-            profile = self.network.profiles.get(client)
-            if profile is None:
-                raise ValueError(f'unregistered client {client}')
-            d = profile.distance if distance is None else distance
-        return RibClient(self.network, self.name, client, af, d)
+        profile = self._sr_client(client)
+        d = profile.distance if distance is None else distance
+        return RibClient(self, profile, af, d)
 
     def add_route(
         self,
@@ -426,11 +422,18 @@ class Device(_Handle):
         )
 
 
-class SidClient:
-    """Owner-scoped SID requests; request ids are local to a client."""
-
+class _DeviceClient:
     def __init__(self, device: Device, client: ClientId) -> None:
         self.device, self.client = device, client
+        self._profile = device._sr_client(client)
+
+    def _sr_update(self, fn: Any, operation: str) -> Any:
+        self.device._sr_client(self.client, self._profile)
+        return self.device._sr_update(fn, operation)
+
+
+class SidClient(_DeviceClient):
+    """Owner-scoped SID requests; request ids are local to a client."""
 
     def request_sid(
         self,
@@ -443,7 +446,7 @@ class SidClient:
         if options.keys() & kwargs.keys():
             raise ValueError('duplicate SID request arguments')
         options.update(kwargs)
-        return self.device._sr_update(
+        return self._sr_update(
             lambda state: srv6.request_sid(
                 state, self.device.name, self.client, request_id, behavior, options
             ),
@@ -451,7 +454,7 @@ class SidClient:
         )
 
     def remove_sid(self, sid: int | str) -> None:
-        self.device._sr_update(
+        self._sr_update(
             lambda state: (
                 srv6.remove_local_sid(state, self.device.name, sid, self.client),
                 None,
@@ -460,11 +463,8 @@ class SidClient:
         )
 
 
-class PolicyClient:
+class PolicyClient(_DeviceClient):
     """One owner per policy key; client-scoped steering replacement."""
-
-    def __init__(self, device: Device, client: ClientId) -> None:
-        self.device, self.client = device, client
 
     def _put(
         self, policy: srv6.SrPolicy, replace_existing: bool, locator: str | None
@@ -482,7 +482,7 @@ class PolicyClient:
             assert table is not None
             return new, table.policies[policy.key]
 
-        return self.device._sr_update(
+        return self._sr_update(
             apply, 'replace_policy' if replace_existing else 'add_policy'
         )
 
@@ -499,7 +499,7 @@ class PolicyClient:
         return self._put(policy, True, locator)
 
     def delete(self, key: tuple[int, int]) -> None:
-        self.device._sr_update(
+        self._sr_update(
             lambda state: (
                 srv6.delete_policy(state, self.device.name, self.client, key),
                 None,
@@ -509,7 +509,7 @@ class PolicyClient:
 
     def set_steering(self, rules: Iterable[srv6.SteeringRule]) -> None:
         rows = tuple(rules)
-        self.device._sr_update(
+        self._sr_update(
             lambda state: (
                 srv6.set_steering(state, self.device.name, self.client, rows),
                 None,
@@ -595,15 +595,11 @@ def parse_nexthop(spec: Any) -> Nexthop:
     raise TypeError(f'cannot parse next-hop {spec!r}')
 
 
-class NhtClient:
+class NhtClient(_DeviceClient):
     """One owner's registrations, prospective answers and installed forwarding."""
 
-    def __init__(self, device: Device, client: ClientId) -> None:
-        self.device = device
-        self.client = client
-
     def _check(self, key: NhtKey) -> None:
-        _ = self.device.node
+        self.device._sr_client(self.client, self._profile)
         if key.owner != self.client:
             raise ValueError('NHT key does not belong to this client')
 
@@ -666,14 +662,14 @@ class RibClient:
     """The one door for a client's rows in one device and address family."""
 
     def __init__(
-        self, network: Network, device: str, client: ClientId, af: int, distance: int
+        self, owner: Device, profile: ClientProfile, af: int, distance: int
     ) -> None:
-        self.network = network
-        self.device = device
-        self.client = client
+        self.network = owner.network
+        self.device = owner.name
+        self.client, self._profile = profile.client, profile
         self.af = af
         self.distance = distance
-        self._owner = network.device(device)
+        self._owner = owner
 
     def _check(self, rows: Iterable[Route]) -> tuple[Route, ...]:
         rows = tuple(rows)
@@ -685,15 +681,11 @@ class RibClient:
         return rows
 
     def _apply(self, origin: str, **kw: Any) -> Any:
-        self._owner._check_valid()
-        profile = self.network.profiles.get(self.client)
-        if profile is not None and profile.link_state:
+        edits = self.network._edits
+        profile = self._owner._sr_client(self.client, self._profile)
+        if profile.link_state:
             kw['profile'] = profile
-        if self.network._edits is not None and not (
-            profile is not None and profile.link_state
-        ):
-            edits = self.network._edits
-            self._owner._node_in(edits)
+        if edits is not None and not profile.link_state:
             edits.rib_ops.setdefault(self.device, {}).setdefault(self.af, []).append(kw)
             self.network._batch_ops += 1
             return None
@@ -726,6 +718,7 @@ class RibClient:
         return self._apply('sync', sync=(self.client, self._check(rows)))
 
     def get_routes(self) -> tuple[tuple[Route, tuple[str, str | None]], ...]:
+        self._owner._sr_client(self.client, self._profile)
         dev = self._owner.node
         rib = dev.ribs.get(self.af) or RibState.empty(self.af)
         return tuple(
