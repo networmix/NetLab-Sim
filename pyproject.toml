@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "netlab-sim"
-version = "0.2.3"
+version = "0.2.4"
 description = "Discrete-event simulation for IP networks."
 readme = "README.md"
 authors = [{ name = "Andrey Golovanov" }]
@@ -41,7 +41,7 @@ netlab-sim = "netlab_sim._cli:main"
 
 [project.optional-dependencies]
 # The model extra uses the shared answers writer and typed time-gate evidence.
-model = ["netlab-model>=0.3.1,<0.4"]
+model = ["netlab-model>=0.3.2,<0.4"]
 dev = [
     "pytest>=8,<9.2",
     "pytest-cov",

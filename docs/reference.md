@@ -4,7 +4,7 @@ NetLab-Sim runs time questions bound by NetLab-Model.
 
 ## Model time questions
 
-Install `netlab-sim[model]`, which requires `netlab-model>=0.3.1,<0.4`.
+Install `netlab-sim[model]`, which requires `netlab-model>=0.3.2,<0.4`.
 The [worked example](../README.md#answer-a-time-question) includes a complete
 model and shows how to ask a question, run it and attach the answer.
 

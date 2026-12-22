@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.2.4 - 2026-12-22
 
 ### Added
 
@@ -16,8 +16,10 @@
   A loss without a selected physical link keeps its device location, as does
   `EGRESS_DOWN` on the `HASH` path when the selected egress is unusable.
 
-- Devices can use different profiles for the same routing client.
-  Register a client on each device where it submits routes directly.
+- `Network.register_client` takes the device first: `register_client(device, profile)`.
+  Code that calls it with only a profile must register the client on each device
+  where it submits routes directly. Devices can now use different profiles for
+  the same routing client.
 
 ### Fixed
 
