@@ -42,10 +42,10 @@ ownership and state are in [docs/roadmap.md](../roadmap.md).
   cover the cycle with a direct exit and the chain at the depth limit.
   Further changes must preserve these cases and cover the remaining F1a
   rules for existing static routes, links and next-hop types.
-  Before those changes, FX meets F1a's fingerprint rule
-  ([future requirements](protocols.md#future-requirements)) for current inputs. It extends
-  `tests/test_fingerprints.py` to the outputs and scenarios listed there,
-  records the baselines, and lists and confirms every difference as intended.
+  Before those changes, FX extends `tests/test_fingerprints.py` for current
+  inputs to route status and reason, MAC, encapsulation, adjacency family,
+  next-hop tracking, policy selection and pending state. It records the
+  baselines, and lists and confirms every difference as intended.
   The correction changes the one resolver in place, with no fallback or
   second resolver.
 - FX is complete when every blocker assigned to it is fixed and confirmed and

@@ -377,15 +377,16 @@ orders, including the installed next hops and route status.
 
 ### Future requirements
 
-Extend the resolver tests to cover cycle exits, unequal branch depths,
-cross-family recursion, fallback and combined next-hop weights. Check the
-installed paths and row outcomes under different prefix orders.
+Apply the resolver rules to protocol routes after the F0 records are available.
+Extend the [fingerprints](../../tests/test_fingerprints.py) to the new route
+inputs and preserve the existing snapshots for static routes, policy selection,
+next-hop tracking and pending installation. Preserve the rules for lower-ranked
+routes, covering prefixes and partial groups.
 
-Before extending resolution to protocol routes, extend the fingerprints in
-`tests/test_fingerprints.py` to cover status and reason, MAC, encapsulation,
-adjacency family, next-hop tracking, selection and pending state. Record
-baselines and explain any intended differences. Preserve the rules for
-lower-ranked routes, covering prefixes and partial groups.
+A discard or receive row decides the action of its whole equal-ranked group.
+An equally ranked row whose next hop is unresolved is then still reported as
+`INSTALLED` and listed as contributing, although forwarding is correct. Correct
+its status before X publishes row outcomes to route owners and subscribers.
 
 ## C6: zero-commit publication
 

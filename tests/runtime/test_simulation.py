@@ -5,6 +5,7 @@ from netlab_sim._model import forwarding as fw
 from netlab_sim._model.addressing import AddressFamily, to_int
 from netlab_sim._model.contracts import STATIC
 from netlab_sim._model.interfaces import OperState, StateReason
+from netlab_sim._model.network import Network
 from netlab_sim._model.packets import PacketTemplate
 from netlab_sim._runtime import Simulation
 from netlab_sim._runtime.pipeline import ConvergenceError
@@ -308,3 +309,37 @@ def test_failed_baseline_releases_network_clock_binding_and_hooks():
     sim = Simulation(env, net)
     assert net.clock() == 7
     assert sim.network is net and sim.state.placement.delivered_total == 100e6
+
+
+@pytest.mark.parametrize('method', ['settle', 'run_derivations'])
+@pytest.mark.parametrize('budget', [0, 1, 2, 3])
+def test_step_limit_requires_remaining_eligible_work(method, budget):
+    net = Network()
+    device = net.add_device('a')
+    sim = Simulation(Environment(), net)
+    sim.settle()
+    op = getattr(sim, method)
+
+    called = []
+    if method == 'settle':
+        sim.at(0, lambda: called.append(0))
+        sim.at(0, lambda: called.append(1))
+    else:
+        device.add_route('10.0.0.0/8', ['blackhole'])
+    sim.at(1, lambda: called.append(2))
+
+    if budget < 2:
+        with pytest.raises(RuntimeError, match='exceeded max_steps'):
+            op(max_steps=budget)
+        assert op() == 2 - budget
+    else:
+        assert op(max_steps=budget) == 2
+    assert sim.env.peek() == 1
+    assert called == ([0, 1] if method == 'settle' else [])
+
+
+@pytest.mark.parametrize('method', ['settle', 'run_derivations'])
+def test_zero_step_limit_accepts_no_eligible_work(method):
+    sim = Simulation(Environment(), Network())
+    sim.settle()
+    assert getattr(sim, method)(max_steps=0) == 0

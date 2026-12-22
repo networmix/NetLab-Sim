@@ -502,7 +502,7 @@ class _Resolver:
                 for route in group:
                     self.row_outcomes[route.key] = (
                         RowOutcome(route.key, INSTALLED, None, entry.group_id)
-                        if entry is not None
+                        if entry is not None and route.key in entry.contributing
                         else RowOutcome(route.key, NOT_INSTALLED, reason or UNRESOLVED)
                     )
             if entry is not None:
@@ -568,13 +568,13 @@ class _Resolver:
                         None,
                     )
         legs: list[_Leg] = []
-        unresolved = 0
+        resolved_nexthops: set[Nexthop] = set()
         total_weight = sum(nh.weight for nh in nexthops)
         for nh in nexthops:
             resolved = self._resolve_nexthop(af, nh)
             if not resolved:
-                unresolved += 1
                 continue
+            resolved_nexthops.add(nh)
             for leg in resolved:
                 legs.append(
                     _Leg(
@@ -586,8 +586,13 @@ class _Resolver:
                         leg.af,
                     )
                 )
-        if not legs or (unresolved and self.policy.all_or_nothing):
+        if not legs or (
+            self.policy.all_or_nothing and len(resolved_nexthops) < len(nexthops)
+        ):
             return None, (), UNRESOLVED
+        contributing = tuple(
+            sorted(r.key for r in group if not resolved_nexthops.isdisjoint(r.nexthops))
+        )
         legs_t = _merge(legs)
         return FibEntry(prefix, FORWARD, None, contributing, self._deps()), legs_t, None
 
@@ -731,10 +736,13 @@ class _Resolver:
 
     def _substitute(
         self,
+        entry: FibEntry,
         af: int,
         address: int,
         legs: tuple[_Leg, ...],
     ) -> tuple[_Leg, ...]:
+        if not entry.connected:
+            return legs
         out = []
         for leg in legs:
             if leg.nexthop is None and leg.encap is None:
@@ -760,7 +768,7 @@ class _Resolver:
                 return ()
             if entry.action != FORWARD:
                 return ()
-            return self._substitute(af, address, legs)
+            return self._substitute(entry, af, address, legs)
         return ()
 
     def _deps(self) -> DependsOn:
@@ -1096,7 +1104,7 @@ class _CandidateResolver(_Resolver):
         if entry is None:
             del self.selected[start:]
         else:
-            self.selected.extend(group)
+            self.selected.extend(row for row in group if row.key in entry.contributing)
         return entry, legs, reason
 
 
@@ -1132,7 +1140,9 @@ def resolve_candidate(
                     continue
                 break
             if candidate.action == FORWARD:
-                candidate_legs = resolver._substitute(af, address, candidate_legs)
+                candidate_legs = resolver._substitute(
+                    candidate, af, address, candidate_legs
+                )
                 if interface is not None:
                     candidate_legs = tuple(
                         leg for leg in candidate_legs if leg.interface == interface

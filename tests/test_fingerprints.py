@@ -14,9 +14,11 @@ from unittest.mock import patch
 import pytest
 
 from netlab_sim._core import Environment
+from netlab_sim._model import forwarding as fw
 from netlab_sim._model.contracts import STATIC, NhtKey
 from netlab_sim._model.igp import oracle_igp
 from netlab_sim._model.network import Network
+from netlab_sim._model.packets import IPv4Packet, IPv6Packet
 from netlab_sim._model.routing import Nexthop, ResolutionPolicy, RibState
 from netlab_sim._model.srv6 import PolicyRef, SteeringRule
 from netlab_sim._runtime import Simulation
@@ -395,3 +397,93 @@ def test_fingerprints_are_stable():
     if differences:
         pytest.fail('\n'.join(differences[:20]) + f'\n{len(differences)} differences')
     assert {name: fingerprint(net) for name, net in _legacy_scenarios()} == EXPECTED
+
+
+@pytest.mark.parametrize('af,packet_type', [(4, IPv4Packet), (6, IPv6Packet)])
+@pytest.mark.parametrize('numbered', [False, True])
+def test_recursive_peer_retains_explicit_adjacency(af, packet_type, numbered):
+    net, a, peer, target, row, key, nh = recursive_peer(af, numbered)
+    peer_address = int(ip_address(peer))
+    target_address = int(ip_address(target))
+    assert net.trace('A', packet_type(1, peer_address, 17)).outcome == fw.DELIVER
+    fib = a.fib(af)
+    (direct,) = fib.group(fib.lookup(peer_address)).adjacencies
+    assert direct.interface == 'ab'
+    assert direct.mac == net.device('B').node.interfaces['ba'].mac
+    if not numbered:
+        assert direct.nexthop is None
+
+    prospective = a.nht_client(STATIC).resolve(key)
+    assert prospective.eligible, prospective
+    assert prospective.legs == (direct,)
+    assert a.node.nht.registrations[key] == prospective
+    assert a.route_status(af, row.key) == ('INSTALLED', None)
+    (recursive,) = fib.group(fib.lookup(target_address)).adjacencies
+    assert recursive == direct
+    trace = net.trace('A', packet_type(1, target_address, 17))
+    assert (trace.outcome, trace.path) == (fw.DELIVER, ('A', 'B'))
+    assert net.placement.delivered_total == 100
+
+    a.add_route(
+        f'{target}/{32 if af == 4 else 128}', [nh], distance=20, distinguisher=(20,)
+    )
+    net.converge()
+    assert net.trace('A', packet_type(1, target_address, 17)).outcome == fw.DELIVER
+
+
+@pytest.mark.parametrize('distance', [1, 2])
+@pytest.mark.parametrize('strict', [False, True])
+@pytest.mark.parametrize('order', ['bg', 'gb'])
+def test_equal_rows_require_their_own_exit(distance, strict, order):
+    a, rows = equal_rows(distance, strict, order)
+    assert a.route_status(4, rows['b'].key) == ('NOT_INSTALLED', 'UNRESOLVED')
+    entry = a.fib(4).lookup(int(ip_address('198.51.100.1')))
+    if strict and distance == 1:
+        assert entry is None
+        assert a.route_status(4, rows['g'].key) == ('NOT_INSTALLED', 'UNRESOLVED')
+    else:
+        assert entry.contributing == (rows['g'].key,)
+        assert a.route_status(4, rows['g'].key) == ('INSTALLED', None)
+        assert [leg.interface for leg in a.fib(4).group(entry).adjacencies] == ['eth3']
+
+
+def test_partially_resolved_row_contributes_to_its_group():
+    net, routers = build_diamond()
+    a = routers['R1']
+    partial = a.add_route('198.51.100.0/24', ['10.99.99.99', ('eth3', '10.1.13.1')])
+    full = a.add_route(
+        '198.51.100.0/24', [('eth3', '10.1.13.1')], distinguisher=('full',)
+    )
+    net.converge()
+    fib = a.fib(4)
+    entry = fib.lookup(int(ip_address('198.51.100.1')))
+    assert entry.contributing == (partial.key, full.key)
+    assert a.route_status(4, partial.key) == ('INSTALLED', None)
+    assert [(leg.interface, leg.weight) for leg in fib.group(entry).adjacencies] == [
+        ('eth3', 1)
+    ]
+
+
+@pytest.mark.parametrize(
+    'af,local,peer,absent',
+    [
+        (4, '192.0.2.1/29', '192.0.2.2/29', '192.0.2.3'),
+        (6, '2001:db8::1/125', '2001:db8::2/125', '2001:db8::3'),
+    ],
+)
+def test_connected_recursion_still_looks_up_the_neighbor(af, local, peer, absent):
+    net = Network()
+    a, b = [net.add_device(name) for name in 'AB']
+    net.add_p2p(a, 'ab', b, 'ba', **{f'ipv{af}': (local, peer)})
+    net.converge()
+    client = a.nht_client(STATIC)
+    addr = int(ip_address(peer.split('/')[0]))
+    result = client.resolve(NhtKey(STATIC, af, addr))
+    assert result.eligible
+    (leg,) = result.legs
+    assert (leg.interface, leg.nexthop, leg.mac) == (
+        'ab',
+        addr,
+        b.node.interfaces['ba'].mac,
+    )
+    assert not client.resolve(NhtKey(STATIC, af, int(ip_address(absent)))).eligible

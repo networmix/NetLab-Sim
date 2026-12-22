@@ -671,3 +671,45 @@ def test_reset_dispatch_rejects_peer_operations_before_transport_cleanup(operati
     assert rejection.generation == sim.agents.generation('R2', 'wire')
     sim.run_until(0.5)
     assert not observed(sim, 'R1', c.Delivery)
+
+
+@pytest.mark.parametrize('bundle', [False, True], ids=['ethernet', 'aggregate'])
+@pytest.mark.parametrize('disabled', ['before', 'during', 'never'])
+@pytest.mark.parametrize('ipv6_up', [False, True])
+def test_datagram_egress_requires_usable_family(bundle, disabled, ipv6_up):
+    net = Network()
+    a, b = [net.add_device(name) for name in ('R1', 'R2')]
+    ipv4 = ('10.1.12.0/31', '10.1.12.1/31')
+    if bundle:
+        net.add_lag(a, 'p', ['e', 'f'], b, 'p', ['e', 'f'], ipv4=ipv4)
+    else:
+        net.add_p2p(a, 'p', b, 'p', ipv4=ipv4)
+    a.interface('p').configure(forwarding_v6=ipv6_up)
+    for link in net.links.values():
+        link.configure(delay=0.125)
+
+    def disable():
+        a.interface('p').configure(forwarding_v4=False)
+
+    if disabled == 'before':
+        disable()
+    out = c.AgentOutput(
+        datagrams=(
+            c.Datagram('p', 'control', port=179, link_local=True),
+            c.Datagram('p', 'v4', port=179, af=4),
+        )
+    )
+    sim = bind(net, Plugin(initial=out))
+    if disabled == 'during':
+        sim.at(0.0625, disable)
+    sim.run_until(0.25)
+
+    expected = []
+    if disabled == 'never' or ipv6_up:
+        expected.append('control')
+    if disabled == 'never':
+        expected.append('v4')
+    assert [e.payload for e in observed(sim, 'R2', c.Delivery)] == expected
+    assert [e.reason for e in observed(sim, 'R1', c.Rejection)] == (
+        ['INTERFACE_DOWN'] * (2 - len(expected)) if disabled == 'before' else []
+    )

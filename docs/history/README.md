@@ -15,6 +15,7 @@ are in [benchmarks](../../benchmarks).
 
 ## Routing and failures
 
+- [Forwarding and time boundaries](stabilization.md)
 - [Routing timers](st-t-timers.md)
 - [Routing domains and transit](st7-routing-domains.md)
 - [Timed faults, drains and maintenance](st-e-timed-effects.md)

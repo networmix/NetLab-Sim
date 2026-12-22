@@ -171,6 +171,7 @@ from netlab_sim._model.packets import (  # noqa: E402
     IPPacket,
     IPv4Packet,
     IPv6Packet,
+    L4Header,
     decapsulate,
     encapsulate,
     ip_size,
@@ -369,7 +370,9 @@ def steering_policy(view: DeviceView, packet: IPPacket) -> PolicyRef | None:
             continue
         if rule.dscp is not None and rule.dscp != packet.dscp:
             continue
-        if rule.sport is not None and rule.sport != key.sport:
+        if rule.sport is not None and (
+            not isinstance(packet.payload, L4Header) or rule.sport != key.sport
+        ):
             continue
         return PolicyRef(*rule.policy)
     return None

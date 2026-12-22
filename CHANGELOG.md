@@ -1,5 +1,20 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- Recursive IPv4 and IPv6 routes and next-hop tracking retain the explicit
+  egress and peer MAC on unnumbered links.
+- In a partly resolved forwarding group, rows with no resolved next hop
+  report `UNRESOLVED` and are excluded from the installed entry's
+  contributing rows.
+- SRv6 steering rules with a source port require a transport header.
+- Agent datagrams on aggregates require a usable outgoing address family
+  at send and delivery.
+- `settle` and `run_derivations` return successfully when the last eligible
+  event fits exactly within the step limit.
+
 ## 0.2.2 - 2026-12-22
 
 ### Added

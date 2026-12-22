@@ -817,3 +817,32 @@ def test_a_next_hop_weight_is_refused_when_the_next_hop_is_formed(weight):
         match=rf'^next-hop weight must be a whole number >= 1, got {weight!r}',
     ):
         Nexthop.via('eth0', weight=weight)
+
+
+@pytest.mark.parametrize('compressed', [False, True])
+@pytest.mark.parametrize('port', [0, 1])
+def test_steering_port_requires_a_transport_header(compressed, port):
+    from netlab_sim._model.packets import L4Header
+
+    net, routers = diamond(compressed=compressed)
+    client = routers['R1'].policy_client()
+    preferred = policy(routers, backup=True)
+    reject = sr.SrPolicy(STATIC, 20, preferred.endpoint, fallback=sr.FALLBACK_DROP)
+    client.add(reject)
+    client.set_steering(
+        [
+            sr.SteeringRule('base', preferred.key),
+            sr.SteeringRule('port', reject.key, sport=port),
+        ]
+    )
+    net.converge()
+    udp = replace(packet(), payload=L4Header(123, 53))
+    zero = net.trace('R1', replace(udp, payload=L4Header(0, 53)))
+    assert zero.reason == (fw.POLICY_DOWN if port == 0 else None)
+    for probe in (
+        udp,
+        replace(udp, protocol=1, payload=b'12345678', payload_size=8),
+        replace(udp, payload=b'12345678', payload_size=8),
+    ):
+        trace = net.trace('R1', probe)
+        assert (trace.outcome, trace.path) == (fw.DELIVER, ('R1', 'R2', 'R4'))

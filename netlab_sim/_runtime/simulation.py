@@ -145,11 +145,11 @@ class Simulation:
     def settle(self, max_steps: int = 100_000) -> int:
         """Process every event at the current time; returns the step count."""
         steps = 0
-        while self.env.peek() == self.env.now and steps < max_steps:
+        while self.env.peek() == self.env.now:
+            if steps >= max_steps:
+                raise RuntimeError('settle() exceeded max_steps')
             self._step()
             steps += 1
-        if steps >= max_steps:
-            raise RuntimeError('settle() exceeded max_steps')
         return steps
 
     def run_derivations(self, max_steps: int = 100_000) -> int:
@@ -159,14 +159,13 @@ class Simulation:
         are left alone, so a recurring protocol timer never keeps this
         running. Returns the step count."""
         steps = 0
-        while steps < max_steps:
-            priority = self.env.peek_priority()
-            if priority is None or priority < core.DEFERRED:
-                break
+        while (
+            priority := self.env.peek_priority()
+        ) is not None and priority >= core.DEFERRED:
+            if steps >= max_steps:
+                raise RuntimeError('run_derivations() exceeded max_steps')
             self._step()
             steps += 1
-        if steps >= max_steps:
-            raise RuntimeError('run_derivations() exceeded max_steps')
         return steps
 
     def run_until(self, time: core.SimTime) -> None:

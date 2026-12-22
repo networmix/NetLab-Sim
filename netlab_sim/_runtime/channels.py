@@ -120,11 +120,7 @@ class Wire:
 def eligible(node: Any, af: int) -> bool:
     if af not in (4, 6) or not isinstance(node, (EthernetNode, PortChannelNode)):
         return False
-    return (
-        node.oper.oper == 1
-        if isinstance(node, PortChannelNode)
-        else l3_usable(node, af)
-    )
+    return l3_usable(node, af)
 
 
 def wires(
