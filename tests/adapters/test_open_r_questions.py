@@ -58,6 +58,36 @@ def test_soft_drain_shares_the_adjacency_throttle():
     assert losses(solve(doc)) == (0, [])
 
 
+def test_metric_reversion_preserves_the_first_publication_deadline():
+    doc = standalone(TRIANGLE, {'S-D': 1500}, drains=['S-D'])
+    work = doc['maintenance']['work-S-D']
+    doc['maintenance']['again'] = dict(
+        work, duration=2000, windows=[{'start': 900, 'end': 2900}]
+    )
+    doc['questions']['time']['maintenance'].append('again')
+    # The metric reverts at 600. The timer from 0 still publishes at 1000,
+    # in time to divert traffic before the cut.
+    assert losses(solve(doc)) == (0, [])
+
+
+@pytest.mark.parametrize(
+    ('links', 'repair', 'restart', 'total'),
+    [
+        ({'S-D': 1}, 1000, 510, 4925840),
+        ({'S-A': 1, 'S-D': 1}, 41000, 40000, 1766640),
+    ],
+)
+def test_restart_with_port_already_down(links, repair, restart, total):
+    # A short pause preserves S's state. In the long pause A detects S's
+    # failure and S starts fresh. D's original backoff expires at 60020.
+    net = Net(dict.fromkeys('SD' if len(links) == 1 else 'SAD', 1), links, ('S', 'D'))
+    doc = standalone(net, {'S-D': (0, repair), 'S': (500, restart)}, horizon=200000)
+    assert losses(solve(doc)) == (
+        total,
+        [(0, 81, 'down'), (81, 500, 'no_route'), (restart, 61583, 'no_route')],
+    )
+
+
 def test_heartbeat_expiry_and_backoff_are_domain_timers():
     doc = standalone(TRIANGLE, {'S-D': 0}, hold_time=90)
     for node in doc['network']['nodes'].values():

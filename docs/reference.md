@@ -177,10 +177,10 @@ below uses model time units. The table shows defaults in milliseconds.
 | Domain field | Default (ms) | Effect |
 | --- | ---: | --- |
 | `link_down_delay`, `link_up_delay` | 1, 100 | Time to pass a detected loss or return to discovery |
-| `linkflap_initial_backoff`, `linkflap_max_backoff` | 60000, 300000 | From detected loss until the interface may return, doubling on repeated losses within the maximum. Use zero for both to disable. |
+| `linkflap_initial_backoff`, `linkflap_max_backoff` | 60000, 300000 | An up-to-down transition starts the penalty. Another within the maximum doubles it up to that limit. Starting with a port down adds no penalty. Use zero for both to disable. |
 | `fastinit_hello_time`, `hello_time` | 500, 20000 | First probe after a port becomes eligible, then retry at the fast interval for six intervals and at the normal interval after that |
 | `hold_time` | 30000 | Neighbour lifetime since the last heartbeat. Heartbeats use one third of the smaller hold time. |
-| `adjacency_delay` | 1000 | Batch new adjacencies and metric edits, including soft drains. Losing a neighbour publishes immediately. |
+| `adjacency_delay` | 1000 | Batch new adjacencies and metric edits, including soft drains. Reverting a metric keeps the first deadline. Losing a neighbour publishes immediately. |
 | `spf_delay`, `debounce_max` | required, 250 | Wait from a topology change to SPF. Each further batch of updates while waiting doubles the delay and starts it again. At the maximum (at least the initial delay) the deadline stays fixed. Zero initial delay means immediate SPF. |
 | `route_delete_delay` | 1000 | Keep an unreachable route until this delay expires. A replacement cancels deletion. |
 

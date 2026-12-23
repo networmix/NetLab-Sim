@@ -5,7 +5,9 @@
 ### Added
 
 - A single-area Open/R agent and model time questions with `routing: open_r`
-  or `igp: open_r` under BGP. See [settings](docs/reference.md#openr-in-a-model).
+  or `igp: open_r` under BGP. Restarting with a port down preserves the
+  original recovery deadline at the peer. Reverting a metric keeps the
+  scheduled publication. See [settings](docs/reference.md#openr-in-a-model).
 - `AgentOutput.table_pending` keeps a port change waiting for a calculation
   that spans several agent runs.
 

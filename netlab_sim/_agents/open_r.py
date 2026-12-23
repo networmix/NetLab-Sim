@@ -129,7 +129,9 @@ class Publication:
 class Port:
     discovery_start: SimTime | None = None
     peer: Peer | None = None
-    lost: SimTime | None = None
+    up: bool = False
+    observed_loss: SimTime | None = None
+    last_flap: SimTime | None = None
     penalty: SimTime = 0
 
 
@@ -337,15 +339,14 @@ class OpenRAgent:
             before = {(e.port, e.peer, e.remote) for e in advertised}
             after = {(e.port, e.peer, e.remote) for e in edges}
             # LinkMonitor.cpp:541-542,623-636,840-850,1735,1787-1793,2139-2143.
-            # Metric edits share the up throttle. Removal flushes it.
+            # Metric edits share the first deadline even if the metric
+            # reverts (AsyncThrottle.cpp:25-27). Removal flushes it.
             if before <= after and cfg.adjacency_delay and 'adj' not in fired:
                 if 'adj' not in ctx.timers:
                     timers['adj'] = cfg.adjacency_delay
                 edges = advertised
             elif 'adj' in ctx.timers:
                 timers['adj'] = None
-        elif 'adj' in ctx.timers:
-            timers['adj'] = None
 
         db = old.database
         if previous is None or edges != advertised:
@@ -418,31 +419,40 @@ def _spark(
     hello, beat, hold, down = (
         f'{key}:{name}' for key in ('hello', 'beat', 'hold', 'down')
     )
+    # Enabling a router can refresh lost_since on an already down port.
+    # Remember that observation separately from the last penalized flap.
+    up = iface.oper == OperState.UP
     lost = iface.lost_since
+    flap = prior.up and lost != prior.observed_loss
     port = prior
-    if lost is not None and lost != prior.lost:
+    if up != prior.up or lost != prior.observed_loss:
+        port = replace(prior, up=up, observed_loss=lost)
+    if flap and lost is not None:
         penalty = cfg.linkflap_initial_backoff
-        if prior.lost is not None and lost - prior.lost <= cfg.linkflap_max_backoff:
+        if (
+            prior.last_flap is not None
+            and lost - prior.last_flap <= cfg.linkflap_max_backoff
+        ):
             penalty = min(cfg.linkflap_max_backoff, prior.penalty * 2)
-        port = replace(prior, lost=lost, penalty=penalty)
+        port = replace(port, last_flap=lost, penalty=penalty)
         if cfg.link_down_delay:
             timers[down] = cfg.link_down_delay
             return port
     if down in armed:
         return port
-    if down in fired or (lost != prior.lost and not cfg.link_down_delay):
+    if down in fired or (flap and not cfg.link_down_delay):
         port = replace(port, discovery_start=None, peer=None)
         for key in (hold, beat, hello):
             timers[key] = None
-    if iface.oper != OperState.UP:
+    if not up:
         return port
     send = hello in fired or beat in fired
     if port.discovery_start is None:
         if hello in armed and hello not in timers:
             return port
         ready = now + cfg.link_up_delay if hello not in fired else now
-        if port.lost is not None:
-            ready = max(ready, port.lost + port.penalty)
+        if port.last_flap is not None:
+            ready = max(ready, port.last_flap + port.penalty)
         if hello not in fired:
             ready += cfg.fastinit_hello_time
         if ready > now:
