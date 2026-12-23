@@ -26,6 +26,9 @@
 
 ### Fixed
 
+- Tunnels of one demand that share an overloaded link now divide its capacity
+  by highest averages, as different demands do. Before, the first tunnel took
+  all it asked for and the others the rest: 16 and 8 of 24 instead of 12 and 12.
 - Traffic that leaves an SRv6 tunnel for a port that is down is now lost on
   that link, as other traffic is. Before, traffic reports placed the loss on
   the router.

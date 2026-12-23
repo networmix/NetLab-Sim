@@ -207,6 +207,27 @@ def test_the_head_does_not_notice_a_failure_further_on():
     assert lost(net) == {(fw.EGRESS_DOWN, 'P>E'): 20}
 
 
+def test_tunnels_of_one_demand_share_a_link_evenly():
+    """Two tunnels bring 16 each to a link of 24, and each gets 12 over it. One of
+    them then crosses a link that has room for 10."""
+    names = ('R', 'P', 'Q', 'E')
+    links = (('R', 'P', 1), ('P', 'E', 1), ('P', 'Q', 1), ('Q', 'E', 1))
+    net, dev = backbone(names, links)
+    room = {('P', 'R'): 24, ('E', 'P'): 10}
+    for link in net.links.values():
+        ends = tuple(sorted(device for device, _ in link.endpoints))
+        link.configure(capacity=room.get(ends, 1000))
+    dev['E'].add_loopback('svc', ipv4=('10.9.0.1/32',))
+    both = along('R', 'P', 'E'), along('R', 'P', 'Q', 'E')
+    dev['R'].policy_client().add(group(net, GOLD, 'E', *both))
+    ref = sr.PolicyRef(GOLD, tail(net, 'E'))
+    dev['R'].add_route('10.9.0.1/32', [Nexthop(policy=ref)])
+    net.add_demand('gold', 'R', '10.9.0.1', 32)
+    net.converge()
+    assert edges(net, 'gold') == {'R>P': 32, 'P>E': 12, 'P>Q': 12, 'Q>E': 12}
+    assert lost(net) == {(fw.CONGESTION, 'R>P'): 8, (fw.CONGESTION, 'P>E'): 2}
+
+
 def test_decapsulated_traffic_is_lost_on_the_link_like_any_other():
     names, links = SQUARE
     net, dev = backbone((*names, 'X'), (*links, ('E', 'X', 1)), fib_update_time=0.050)

@@ -489,7 +489,9 @@ next unit to the claim with the greatest ratio of arrivals to one plus the
 amount already passed. An exact tie goes to the claim whose name sorts
 first. For example, offers of 4 and 12 on 12 pass 3 and 9 at resolution 1.
 Within a claim, Sim divides the passing units among its sources, then among
-each source's entries, by the same rule. The same rule splits units among a
+each source's entries, by the same rule. Tunnels of one demand that share a
+link are entries of their own. If traffic crosses a link again later on its
+way, the first crossing passes first. The same rule splits units among a
 group's next hops using their weights. An exact next-hop tie goes to the
 next router whose name sorts first. Controlled admission is supported only
 when no direction binds. Sim refuses binding controlled admission, naming
