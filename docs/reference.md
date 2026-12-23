@@ -88,7 +88,8 @@ A controller that computes strict paths installs them as SR policies:
 
 - `SrPolicy(validate=False)` installs every segment list that can be encoded.
   The head checks no SID and does not learn of a failure further along the
-  path. The lists stay until the owner replaces the policy.
+  path. The lists stay until the owner replaces the policy, in the order
+  written: the first of them wins an exact tie in the split.
 - `device.policy_client(client).sync(policies)` makes the given policies all
   that the client owns on the device. They change together when the device's
   `fib_update_time` has passed.
@@ -250,11 +251,13 @@ strict paths over the given links, at most one tunnel per path.
 **When tunnels change.** The first read comes `controller_phase` after zero and
 the next ones every `controller_period`. The phase is a whole period for
 `worst`, the default, half a period for `mean`, or the time written. The run
-records it with the word as `controller.mode`. Routers
-get their groups `controller_delay` after the read and forward by them when
-their own `fib_update_time` has passed. A router replaces all its groups at
-once. Before zero the controller reads until its tunnels no longer change. If
-they still do, the run is `incomplete_baseline`.
+records it with the word as `controller.mode`. Routers get their groups
+`controller_delay` after the read. Each one forwards by them when its own
+`fib_update_time` has passed, whatever the others still have to install, and
+replaces all its groups at once. Groups of a later cycle take the place of
+those that wait to be installed, in the same table at the same time. Before
+zero the controller reads until its tunnels no longer change. If they still do,
+the run is `incomplete_baseline`.
 
 **Which tunnels a flow takes.** Every router has a second loopback in the IGP.
 Under BGP the prefixes of meshed demands have it as their next hop, and other
@@ -280,13 +283,18 @@ the first, with a `detection_time` of 20, it would have lost 20 × 20 = 400.
 
 One segment list holds six links. A longer path goes on by a binding SID of the
 router after the sixth link. That router installs its part first and the head
-follows, so such a cycle takes one more `fib_update_time`.
+follows, so its new groups take one more `fib_update_time`. Other heads do not
+wait. If an SPF run is due at that router, its part comes after the run. A
+binding SID is never used again for another path. It stays until no head has it,
+installed or on the way.
 
-The run record has `controller: {period, delay, phase}`. A `tunnel_down` event
-names each tunnel whose link fails. A `tunnels_installed` event comes when
-every router has the groups of a cycle, with the tunnels `removed` and `added`.
-A cycle without changes has no event. A run does not converge while the
-controller has not yet read a change. A loss for want of a tunnel is `no_route`.
+The run record has `controller: {period, delay, phase, mode}`. A `tunnel_down`
+event names each tunnel whose link fails. A `tunnels_installed` event comes
+when every router that a cycle changes has its groups, or those of a later
+cycle. It has the tunnels that the cycle itself `removed` and `added`. A later
+cycle can come first, if it changes only faster routers. A cycle without
+changes has no event. A run does not converge while the controller has not yet
+read a change. A loss for want of a tunnel is `no_route`.
 
 Sim refuses meshes with `distributed_te`, `admission: controlled`, maintenance,
 more than 63 meshes and heads with `switchover: true`. A forwarding capture
@@ -485,18 +493,20 @@ Loads, capacity and utilization use the model's payload rates. A direction
 with zero effective capacity carries nothing and is excluded from the peak.
 
 Lower priority numbers are served first. At one priority, all sources send
-their offers on the installed forwarding. A binding direction gives each
-next unit to the claim with the greatest ratio of arrivals to one plus the
-amount already passed. An exact tie goes to the claim whose name sorts
-first. For example, offers of 4 and 12 on 12 pass 3 and 9 at resolution 1.
-Within a claim, Sim divides the passing units among its sources, then among
-each source's entries, by the same rule. Tunnels of one demand that share a
-link are entries of their own. If traffic crosses a link again later on its
-way, the first crossing passes first. The same rule splits units among a
-group's next hops using their weights. An exact next-hop tie goes to the
-next router whose name sorts first. Controlled admission is supported only
-when no direction binds. Sim refuses binding controlled admission, naming
-the direction and claims.
+their offers on the installed forwarding. A binding direction gives each next
+unit to the claim with the greatest ratio of arrivals to one plus the amount
+already passed. An exact tie goes to the claim whose name sorts first. For
+example, offers of 4 and 12 on 12 pass 3 and 9 at resolution 1. Within a claim,
+Sim divides the passing units among its sources, then among each source's
+entries, by the same rule. Tunnels of one demand that share a link are entries
+of their own, in the order of the routers ahead of them. If traffic crosses a
+link again later on its way, the first crossing passes first. The same rule
+splits units among a group's next hops using their weights. An exact next-hop
+tie goes to the next router whose name sorts first. So does a tie between
+tunnels: at the first router where their paths part, the name that sorts first
+wins. Names of links matter only between parallel links. Controlled admission
+is supported only when no direction binds. Sim refuses binding controlled
+admission, naming the direction and claims.
 
 A failed source or destination excuses its own traffic immediately. Excused
 traffic does not contribute to loss or downtime. An outage at a transit

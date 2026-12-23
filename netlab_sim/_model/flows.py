@@ -1563,6 +1563,27 @@ def _in_series(entries: list[_Entry], decisions: dict[_Vertex, _Decision]) -> bo
     return False
 
 
+def _route(
+    entry: _Entry, decisions: dict[_Vertex, _Decision]
+) -> tuple[tuple[str, int], ...]:
+    """The routers and edges that an entry goes over, until its traffic splits."""
+    vertex, leg = entry
+    hops: list[tuple[str, int]] = []
+    seen: set[_Vertex] = set()
+    while True:
+        seen.add(vertex)
+        edge = decisions[vertex][2][leg]
+        hops.append((edge.peer, edge.edge_id))
+        vertex, leg = (edge.peer, edge.packet_state), 0
+        if (
+            edge.blocked is not None
+            or vertex in seen
+            or vertex not in decisions
+            or len(decisions[vertex][2]) != 1
+        ):
+            return tuple(hops)
+
+
 def _integral(walk: ClassResult | SourceResult, units: int) -> bool:
     # Each leg must be exact, not merely the sum over its physical direction.
     return all(units % t.offered.denominator == 0 for t in walk.transmissions) and all(
@@ -1734,6 +1755,9 @@ def derive_placement(
             walk(d, {d.source: Fraction(1)}, sizes[d.id])  # The support was cached.
         if _in_series(entries, decisions):
             return {None: passing}
+        # By the names of the routers ahead, as next hops are. A packet state
+        # holds SIDs, whose values follow the order of a router's ports.
+        entries.sort(key=lambda entry: _route(entry, decisions))
         shares = _highest_averages(passing, [sent[entry] for entry in entries])
         return dict(zip(entries, shares, strict=True))
 

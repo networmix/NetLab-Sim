@@ -17,7 +17,7 @@ else:
     n = pytest.importorskip('netlab_model')
 
 from netlab_sim import _tunnels, frontend  # noqa: E402
-from tests.adapters.test_time_loss_series import balance_errors  # noqa: E402
+from tests.adapters.test_time_loss_series import balance_errors, located  # noqa: E402
 
 pytestmark = pytest.mark.skipif(
     not hasattr(n, 'TunnelController'), reason='NetLab-Model does not read controllers'
@@ -150,8 +150,9 @@ PATHS = {
 class Controller:
     """Answer with the hand-written paths and keep what was asked."""
 
-    def __init__(self, bound, paths=PATHS, count=None):
+    def __init__(self, bound, paths=PATHS, count=None, weights=()):
         self.model, self.paths, self.asked = bound, paths, []
+        self.weights = dict(weights)
         self.count = {'gold': 2, 'bulk': 1} if count is None else count
         links, nodes = bound.links, bound.nodes
         self.name = dict(enumerate(nodes.addresses))
@@ -178,7 +179,7 @@ class Controller:
                     left -= 1
                     links = tuple(link for link, _ in steps)
                     ends = offer.mesh, offer.head, offer.tail
-                    tunnels.append(n.Tunnel(*ends, links, 1))
+                    tunnels.append(n.Tunnel(*ends, links, self.weights.get(path, 1)))
         return tunnels
 
     def offers(self, request):
@@ -189,14 +190,15 @@ class Controller:
         }
 
 
-def ask(doc, paths=PATHS, count=None, *, outputs=None, **options):
+def ask(doc, paths=PATHS, count=None, weights=(), *, outputs=None, **options):
     if outputs is None:
         outputs = frontend.Outputs(loads=True)
     bound = n.build_model(doc)
     request = n.ask(bound, 'loss')
-    controller = Controller(bound, paths, count)
+    controller = Controller(bound, paths, count, weights)
     result = frontend.run(request, controller=controller, outputs=outputs, **options)
     (study,) = n.attach(bound, request, result).studies
+    controller.study = study
     return study.runs[-1], controller
 
 
@@ -243,7 +245,10 @@ def test_what_each_class_loses(failure, x1, gold, bulk):
     assert volumes(run) == {'x1': x1, 'gold': gold, 'bulk': bulk}
     assert run.run['status'] == 'converged'
     assert run.run['controller'] == {
-        'period': 30000, 'delay': 1000, 'phase': 30000, 'mode': 'worst',
+        'period': 30000,
+        'delay': 1000,
+        'phase': 30000,
+        'mode': 'worst',
     }
 
 
@@ -413,6 +418,232 @@ def test_the_second_list_goes_when_nothing_needs_it():
     run, _ = ask(doc, paths, {'gold': 1})
     assert [e['instant'] for e in events(run, 'tunnels_installed')] == [31100, 61050]
     assert volumes(run)['gold'] == 40 * 31100
+
+
+# -- cycles that overlap -----------------------------------------------------------
+
+
+def network(links, demands, *, fib=3, names=None, metrics=None, **question):
+    """Meshes without BGP. A port notices a failure in 5, an SPF run takes 2, and
+    the answer to a read comes 2 later.
+
+    `links` maps the two ends to a capacity. `names` gives a link another name.
+    """
+    names, metrics = names or {}, metrics or {}
+    fib = fib if isinstance(fib, dict) else {None: fib}
+    nodes = dict.fromkeys(node for ends in links for node in ends.split())
+    return {
+        'units': {'rate': 'Gb/s', 'time': 'ms', 'resolution': 1},
+        'network': {
+            'nodes': {
+                node: {
+                    **FACTS,
+                    'detection_time': 5,
+                    'fib_update_time': fib.get(node, fib[None]),
+                }
+                for node in nodes
+            },
+            'links': {
+                names.get(ends, ends.replace(' ', '-')): {
+                    'ends': ends.split(),
+                    'capacity': capacity,
+                    'metric': metrics.get(ends, 1),
+                    'delay': 1,
+                }
+                for ends, capacity in links.items()
+            },
+        },
+        'domains': {
+            'wan': {
+                'nodes': '**',
+                'spf_delay': 2,
+                'controller_period': 20,
+                'controller_delay': 2,
+                'forwarding': {'routing': 'shortest_paths', 'admission': 'none'},
+                'meshes': {'gold': {'demands': '**', 'count': 2, **MESH}},
+            }
+        },
+        'demands': {
+            name: {'source': source, 'destination': destination, 'rate': rate}
+            for name, (source, destination, rate) in demands.items()
+        },
+        'questions': {
+            'loss': {
+                'type': 'loss_over_time',
+                'demands': '**',
+                'horizon': 400,
+                **question,
+            }
+        },
+    }
+
+
+def outages(doc, *rows):
+    """Cut links, each given with its start and its end, or None for no end."""
+    doc['failures'] = {
+        link: {'links': link, 'effect': 'down'} for link in {row[0] for row in rows}
+    }
+    doc['questions']['loss']['outages'] = [
+        {'failures': link, 'start': start} | ({} if end is None else {'end': end})
+        for link, start, end in rows
+    ]
+    return doc
+
+
+DIAMOND = {'A B': 40, 'A C': 40, 'B D': 40, 'C D': 40}
+
+
+def installed(run):
+    return [
+        (e['cycle'], e['instant'], [path(t)[3] for t in e['added']])
+        for e in events(run, 'tunnels_installed')
+    ]
+
+
+def test_a_slow_head_does_not_delay_another_one():
+    """A has its new table at 7 + 50. E needs 3, and gets its path at 42."""
+    links = DIAMOND | {'D E': 40, 'E F': 40, 'E G': 40, 'F H': 40, 'G H': 40}
+    doc = network(
+        links, {'one': ('A', 'D', 20), 'two': ('E', 'H', 20)}, fib={None: 3, 'A': 50}
+    )
+    outages(doc, ('B-D', 0, None), ('F-H', 27, None))
+    paths = {
+        ('gold', 'A', 'D'): ('A B D', 'A C D'),
+        ('gold', 'E', 'H'): ('E F H', 'E G H'),
+    }
+    run, _ = ask(doc, paths, {'gold': 1})
+    assert volumes(run) == {'one': 20 * 57, 'two': 20 * (45 - 27)}
+    assert installed(run) == [(2, 45, ['E-G G-H']), (1, 57, ['A-C C-D'])]
+    assert run.convergence['start'] == 57
+
+
+def test_a_newer_program_takes_the_place_of_one_not_yet_installed():
+    """The answer of 22 goes over C-D, which fails at 27 when B-D is back. The one
+    of 42 comes before the table of 57 and keeps the old path."""
+    doc = network(DIAMOND, {'one': ('A', 'D', 20)}, fib=50)
+    outages(doc, ('B-D', 0, 27), ('C-D', 27, None))
+    paths = {('gold', 'A', 'D'): ('A B D', 'A C D')}
+    run, controller = ask(doc, paths, {'gold': 1})
+    assert volumes(run) == {'one': 20 * 27}
+    assert installed(run) == []
+    assert [request.cycle for request in controller.asked] == [0, 1, 2]
+    assert run.run['status'] == 'converged'
+
+
+STITCHED = {f'{a} {b}': 100 for a, b in zip('ABCDEFG', 'BCDEFG', strict=False)} | {
+    'A I': 100,
+    'G H': 100,
+    'H I': 100,
+    'G K': 100,
+    'K I': 100,
+}
+METRICS = {'A I': 100, 'H I': 50}
+LONG = {('gold', 'A', 'I'): ('A I', 'A B C D E F G H I', 'A B C D E F G K I')}
+
+
+def stitched():
+    demand = {'one': ('A', 'I', 40)}
+    doc = network(STITCHED, demand, fib=50, metrics=METRICS, controller_phase=30)
+    doc['domains']['wan']['controller_period'] = 40
+    return doc
+
+
+def lossy_links(controller):
+    """The links that lose traffic, and the routers that do."""
+    places = {(place, where) for place, where, *_ in located(controller.study)}
+    return {where if place == 'at' else where.link for place, where in places}
+
+
+@pytest.mark.parametrize(
+    ('rows', 'loss', 'cycles'),
+    [
+        # The answer of 32 goes by a second list at G, there at 82, and by H. The
+        # head has it at 132.
+        ([('A-I', 0, None)], 132, [(1, 132, 'H')]),
+        # H-I fails and the answer of 72 comes before the list at G is there.
+        # G gets the list by K in the same table. The head never hears of H.
+        ([('A-I', 0, None), ('H-I', 41, None)], 132, [(2, 132, 'K')]),
+        # The answer of 112 finds the list by H in use: the head was given it at
+        # 82. The one by K is there at 162 and the head follows at 212.
+        (
+            [('A-I', 0, None), ('H-I', 81, None)],
+            212,
+            [(1, 132, 'H'), (3, 212, 'K')],
+        ),
+        # The first link is back before the list at G is there: nothing changes.
+        ([('A-I', 0, 41)], 41, []),
+        # It is back when the head has been given the long path. The answer of 112
+        # takes that away again before it is in the table.
+        ([('A-I', 0, 81)], 81, []),
+    ],
+)
+def test_a_newer_program_between_a_joint_and_its_head(rows, loss, cycles):
+    """A path of eight links goes on by a second list at G, the seventh router.
+
+    Reads at 30, 70 and 110, and tables take 50. The IGP uses neither link that
+    fails, so it has no new tables. Traffic that reaches G must find the rest of
+    the path that its head has: it is lost only on failed links.
+    """
+    doc = stitched()
+    run, controller = ask(outages(doc, *rows), LONG, {'gold': 1})
+    assert volumes(run) == {'one': 40 * loss}
+    assert [
+        (cycle, instant, 'H' if 'G-H' in added[0] else 'K')
+        for cycle, instant, added in installed(run)
+    ] == cycles
+    assert lossy_links(controller) <= {link for link, *_ in rows}
+
+
+def test_a_head_waits_for_a_joint_that_waits_for_the_igp():
+    """The IGP learns of the failure at 5 and the SPF run of G ends at 105. Only then
+    does G have a route to the SID of its list, given at 32: 105 + 50 + 50."""
+    doc = stitched()
+    doc['domains']['wan']['spf_delay'] = 100
+    run, controller = ask(outages(doc, ('A-I', 0, None)), LONG, {'gold': 1})
+    assert volumes(run) == {'one': 40 * 205}
+    assert lossy_links(controller) == {'A-I'}
+
+
+# -- ties --------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize('nodes', ['ABCD', 'KLMZ'])
+@pytest.mark.parametrize('swap', [False, True])
+@pytest.mark.parametrize(
+    ('rate', 'capacity', 'weight', 'lost'),
+    [
+        # One unit goes by B, whose name sorts first, and is lost beyond it.
+        (1, 1, 1, 1),
+        # Two of three units go by B.
+        (3, 2, 1, 2),
+        # C has twice the weight and takes the first unit, 2/1 against 1/1. Then
+        # both stand at 1 and B, which sorts first, takes the second.
+        (2, 2, 2, 1),
+    ],
+)
+def test_the_name_of_a_link_decides_no_tie(nodes, swap, rate, capacity, weight, lost):
+    """Links may have any name and routers any that keeps their order."""
+    a, b, c, d = nodes
+    links = {f'{a} {b}': capacity, f'{a} {c}': 40, f'{b} {d}': capacity, f'{c} {d}': 40}
+    names = {f'{a} {b}': 'zz' if swap else 'aa', f'{a} {c}': 'mm', f'{b} {d}': 'cut'}
+    doc = network(links, {'one': (a, d, rate)}, names=names, controller_phase=20)
+    outages(doc, ('cut', 0, None))
+    paths = {('gold', a, d): (f'{a} {b} {d}', f'{a} {c} {d}')}
+    run, _ = ask(doc, paths, weights={f'{a} {c} {d}': weight})
+    assert volumes(run) == {'one': lost * 25}
+
+
+@pytest.mark.parametrize('swap', [False, True])
+def test_the_name_of_a_link_decides_no_tie_on_a_shared_one(swap):
+    """Two tunnels bring 2 each to R-S, which has room for 3. The one that goes on
+    by B passes 2, and loses them on the link that fails."""
+    links = {'A R': 40, 'R S': 3, 'S B': 40, 'S C': 40, 'B D': 40, 'C D': 40}
+    names = {'S B': 'zz' if swap else 'aa', 'S C': 'mm', 'B D': 'cut'}
+    doc = network(links, {'one': ('A', 'D', 4)}, names=names, controller_phase=20)
+    doc['questions']['loss']['horizon'] = 20
+    outages(doc, ('cut', 0, None))
+    run, _ = ask(doc, {('gold', 'A', 'D'): ('A R S B D', 'A R S C D')})
+    assert volumes(run) == {'one': (1 + 2) * 20}
 
 
 # -- what it refuses ---------------------------------------------------------------

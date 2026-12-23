@@ -15,6 +15,7 @@ from netlab_sim._core import SimTime
 from netlab_sim._model import srv6 as sr
 from netlab_sim._model.addressing import AddressFamily
 from netlab_sim._model.contracts import STATIC
+from netlab_sim._model.forwarding import SRV6_LOCAL
 from netlab_sim._model.igp import learned_links
 
 if TYPE_CHECKING:
@@ -47,7 +48,7 @@ Controller = Callable[[ControllerRequest], Sequence[nm.Tunnel]]
 
 @dataclass(frozen=True, slots=True)
 class Installed:
-    """A cycle whose tunnels are now in every router it reached."""
+    """A cycle whose groups, or newer ones, are now in every router it changed."""
 
     cycle: int
     read: Fraction
@@ -55,21 +56,29 @@ class Installed:
     added: tuple[nm.Tunnel, ...]
 
 
-@dataclass(slots=True)
+@dataclass(slots=True, eq=False)
 class _Cycle:
     number: int
     read: Fraction
     groups: dict[int, tuple[nm.Tunnel, ...]]
-    waiting: dict[int, object] = field(default_factory=dict)
-    """The routers still installing, with the groups they forward by meanwhile."""
-    heads: bool = False
-    """The heads have their groups. Before that, only the joints of long paths."""
     removed: list[nm.Tunnel] = field(default_factory=list)
     added: list[nm.Tunnel] = field(default_factory=list)
 
 
 _Joint = tuple[int, int, tuple[int, ...]]
 """A router in the middle of a long path, the tail and the links that remain."""
+
+
+@dataclass(frozen=True, slots=True)
+class _Binding:
+    """What a head needs to continue a path at a joint.
+
+    A color and a SID are never used again for another path, so an older table of
+    a head cannot lead traffic to a wrong one.
+    """
+
+    color: int
+    sid: sr.LiteralSid
 
 
 class TunnelControl:
@@ -88,12 +97,18 @@ class TunnelControl:
         self.installed: dict[int, tuple[nm.Tunnel, ...]] = {}
         """The groups the routers forward by."""
         self.configured: dict[int, tuple[nm.Tunnel, ...]] = {}
-        self.joints: dict[_Joint, tuple[int, sr.LiteralSid]] = {}
-        """The color and binding SID of each joint."""
+        """The groups the routers have been given. Their next table has them."""
+        self.wanted: dict[int, _Cycle] = {}
+        """The heads whose new groups wait for a joint, with the newest cycle."""
+        self.given: dict[int, tuple[_Cycle, int]] = {}
+        """The heads whose table does not have the groups given yet, with the
+        cycle that gave them and the inputs that the table must have taken in."""
+        self.joints: dict[_Joint, _Binding] = {}
         self.colors = MAX_MESHES
         self.due: list[int] = []
         self.scheduled = 0
-        self.queue: list[_Cycle] = []
+        self.open: list[_Cycle] = []
+        """The cycles that some router has still to install."""
 
     # -- reading ----------------------------------------------------------------
 
@@ -172,9 +187,20 @@ class TunnelControl:
             seen.add(path)
             groups[tunnel.head].append(tunnel)
         return {
-            head: tuple(sorted(rows, key=lambda t: (t.mesh, t.tail, t.links)))
+            head: tuple(sorted(rows, key=lambda t: (t.mesh, t.tail, self._route(t))))
             for head, rows in groups.items()
         }
+
+    def _route(self, tunnel: nm.Tunnel) -> tuple[tuple[int, int], ...]:
+        """The routers of a path, and the link to each. Rows sort as names do.
+
+        The tunnel whose next router sorts first wins a tie, as a next hop does.
+        """
+        node, hops = tunnel.head, []
+        for link in tunnel.links:
+            node = self.model.far_end(link, node)
+            hops.append((node, link))
+        return tuple(hops)
 
     # -- the clock --------------------------------------------------------------
 
@@ -191,7 +217,8 @@ class TunnelControl:
                 self.planned = dict(self.installed)
                 return True
             self._add_joints(self.answer)
-            self._configure(self.answer)
+            for head in sorted(self.configured.keys() | self.answer.keys()):
+                self._give(head, self.answer.get(head, ()))
             self.installed = dict(self.answer)
         return False
 
@@ -207,7 +234,7 @@ class TunnelControl:
     def step(self) -> tuple[Installed, ...]:
         """Do what is due once everything else at this instant has happened.
 
-        Return the cycles that every router has now installed.
+        Return the cycles that no router has still to install.
         """
         for cycle in self.due:
             at = self.model.offset(self.sim.env.now)
@@ -222,56 +249,68 @@ class TunnelControl:
                 )
             self._schedule_read(cycle + 1)
         self.due.clear()
-        done = []
-        while self.queue and self._progress(self.queue[0]):
-            work = self.queue.pop(0)
-            if work.removed or work.added:
-                done.append(
-                    Installed(
-                        work.number, work.read, tuple(work.removed), tuple(work.added)
-                    )
-                )
-            if self.queue:
-                self._begin(self.queue[0])
-        return tuple(done)
+        self._settle()
+        for head, work in sorted(self.wanted.items()):
+            tunnels = work.groups.get(head, ())
+            if all(map(self._continues, self._used_joints({head: tunnels}))):
+                # The next table has the new groups in place of any given before.
+                del self.wanted[head]
+                self.given[head] = work, self._give(head, tunnels)
+        self._settle()
+        busy = {id(work) for work in self.wanted.values()}
+        busy |= {id(work) for work, _ in self.given.values()}
+        done = [work for work in self.open if id(work) not in busy]
+        self.open = [work for work in self.open if id(work) in busy]
+        return tuple(
+            Installed(work.number, work.read, tuple(work.removed), tuple(work.added))
+            for work in done
+            if work.removed or work.added
+        )
 
     # -- installing -------------------------------------------------------------
 
     def _arrive(self, work: _Cycle) -> None:
+        """Take a cycle's groups. Each head installs its own as soon as it can."""
         self.scheduled -= 1
-        self.queue.append(work)
-        if len(self.queue) == 1:
-            self._begin(work)
+        self.open.append(work)
+        for head in sorted(
+            self.configured.keys() | self.wanted.keys() | work.groups.keys()
+        ):
+            tunnels = work.groups.get(head, ())
+            if tunnels == self.configured.get(head, ()):
+                self.wanted.pop(head, None)
+            elif (
+                head not in self.wanted
+                or self.wanted[head].groups.get(head, ()) != tunnels
+            ):
+                self.wanted[head] = work
+        # A table that is ready at this very instant may have just been
+        # installed. It has the groups given before, so look before they change.
+        self._settle()
+        self._drop_joints()
+        self._add_joints({head: work.groups.get(head, ()) for head in self.wanted})
 
-    def _begin(self, work: _Cycle) -> None:
-        """Install the joints of long paths first, for the heads to rely on."""
-        self._drop_joints(self.configured, work.groups)
-        work.waiting = self._add_joints(work.groups)
-        if not work.waiting:
-            self._install(work)
+    def _settle(self) -> None:
+        """Note the heads whose tables now have the groups given to them."""
+        for head, (work, epoch) in sorted(self.given.items()):
+            if self._has(head, epoch):
+                del self.given[head]
+                old = self.installed.get(head, ())
+                new = self.configured.get(head, ())
+                work.removed += (tunnel for tunnel in old if tunnel not in new)
+                work.added += (tunnel for tunnel in new if tunnel not in old)
+                self._set(self.installed, head, new)
 
-    def _install(self, work: _Cycle) -> None:
-        for head in sorted(self.configured.keys() | work.groups.keys()):
-            old = self.configured.get(head, ())
-            new = work.groups.get(head, ())
-            work.removed += (tunnel for tunnel in old if tunnel not in new)
-            work.added += (tunnel for tunnel in new if tunnel not in old)
-        work.waiting = self._configure(work.groups)
-        work.heads = True
+    def _has(self, router: int, epoch: int) -> bool:
+        """Whether a router's table has taken in its inputs up to an epoch.
 
-    def _progress(self, work: _Cycle) -> bool:
-        """Whether the cycle is in the tables of every router."""
-        for router, before in tuple(work.waiting.items()):
-            if self._programs(router) != before or not self._installing(router):
-                del work.waiting[router]
-                if work.heads:
-                    self._set(self.installed, router, work.groups.get(router, ()))
-        if work.waiting:
-            return False
-        if not work.heads:
-            self._install(work)
-            return not work.waiting
-        return True
+        Nothing waits for a router that is down.
+        """
+        device = self.sim.state.devices[self.model.device_names[router]]
+        outcome = device.resolver_outcomes.get(AddressFamily.IPV6)
+        return not device.config.enabled or (
+            outcome is not None and outcome.processed_epoch >= epoch
+        )
 
     @staticmethod
     def _set(
@@ -284,46 +323,44 @@ class TunnelControl:
         else:
             groups.pop(head, None)
 
-    def _programs(self, router: int) -> object:
-        fib = self.sim.state.devices[self.model.device_names[router]].fibs.get(
-            AddressFamily.IPV6
-        )
-        return None if fib is None else fib.policy_programs
+    def _continues(self, joint: _Joint) -> bool:
+        """Whether the table of a joint's router has its SID and its policy.
 
-    def _installing(self, router: int) -> bool:
-        """Whether the router is up and has a table on the way."""
+        They can come apart: a SID waits for an SPF run that is under way.
+        """
+        router, tail, _ = joint
         device = self.sim.state.devices[self.model.device_names[router]]
-        outcome = device.resolver_outcomes.get(AddressFamily.IPV6)
-        return device.config.enabled and (
-            outcome is None
-            or outcome.processed_epoch
-            != device.resolver_input_epoch.get(AddressFamily.IPV6, 0)
+        if not device.config.enabled:
+            return True
+        binding, fib = self.joints[joint], device.fibs.get(AddressFamily.IPV6)
+        return (
+            fib is not None
+            and (binding.color, self.model.endpoint(tail)) in fib.policy_programs
+            and (entry := fib.lookup(binding.sid.address)) is not None
+            and entry.action == SRV6_LOCAL
         )
 
-    def _configure(self, groups: dict[int, tuple[nm.Tunnel, ...]]) -> dict[int, object]:
-        """Give every head its groups. Return the tables that are to change."""
-        waiting = {}
-        for head in sorted(self.configured.keys() | groups.keys()):
-            tunnels = groups.get(head, ())
-            if self.configured.get(head, ()) != tunnels:
-                waiting[head] = self._programs(head)
-                self._set(self.configured, head, tunnels)
-                self._sync(head)
-        return waiting
+    def _give(self, head: int, tunnels: tuple[nm.Tunnel, ...]) -> int:
+        """Give a head its groups. Return the inputs its table must take in."""
+        self._set(self.configured, head, tunnels)
+        return self._sync(head)
 
-    def _sync(self, router: int) -> None:
-        """Replace all groups of a router, the joints included, in one change."""
+    def _sync(self, router: int) -> int:
+        """Replace all groups of a router, the joints included, in one change.
+
+        Return the epoch of the inputs that have it.
+        """
         groups: dict[tuple[int, int], list[sr.SegmentList]] = defaultdict(list)
         for tunnel in self.configured.get(router, ()):
             color = self.model.meshes.index(tunnel.mesh) + 1
             groups[color, tunnel.tail].append(
                 self._segments(router, tunnel.tail, tunnel.links, tunnel.weight)
             )
-        for (at, tail, links), (color, _) in self.joints.items():
+        for (at, tail, links), binding in self.joints.items():
             if at == router:
-                groups[color, tail].append(self._segments(router, tail, links))
-        device = self.sim.network.device(self.model.device_names[router])
-        device.policy_client().sync(
+                groups[binding.color, tail].append(self._segments(router, tail, links))
+        name = self.model.device_names[router]
+        self.sim.network.device(name).policy_client().sync(
             sr.SrPolicy(
                 STATIC,
                 color,
@@ -334,6 +371,8 @@ class TunnelControl:
             )
             for (color, tail), lists in groups.items()
         )
+        inputs = self.sim.state.devices[name].resolver_input_epoch
+        return inputs.get(AddressFamily.IPV6, 0)
 
     def _segments(
         self, node: int, tail: int, links: tuple[int, ...], weight: int = 1
@@ -345,7 +384,7 @@ class TunnelControl:
             )
             node = self.model.far_end(link, node)
         if rest := links[_LINES:]:
-            segments.append(self.joints[node, tail, rest][1])
+            segments.append(self.joints[node, tail, rest].sid)
         segments.append(sr.TermSeg(self.model.device_names[tail]))
         return sr.SegmentList(tuple(segments), weight)
 
@@ -370,14 +409,11 @@ class TunnelControl:
             for joint in self._joints_of(tunnel)
         )
 
-    def _add_joints(
-        self, groups: dict[int, tuple[nm.Tunnel, ...]]
-    ) -> dict[int, object]:
-        waiting = {}
+    def _add_joints(self, groups: dict[int, tuple[nm.Tunnel, ...]]) -> None:
+        changed = set()
         for joint in self._used_joints(groups):
             if joint not in self.joints:
                 router, tail, _ = joint
-                waiting.setdefault(router, self._programs(router))
                 self.colors += 1
                 device = self.sim.network.device(self.model.device_names[router])
                 local = device.add_local_sid(
@@ -387,23 +423,28 @@ class TunnelControl:
                     policy=(self.colors, self.model.endpoint(tail)),
                 )
                 sid = sr.LiteralSid(local.sid, local.structure, local.flavors)
-                self.joints[joint] = self.colors, sid
-        for router in waiting:
+                self.joints[joint] = _Binding(self.colors, sid)
+                changed.add(router)
+        for router in sorted(changed):
             self._sync(router)
-        return waiting
 
-    def _drop_joints(self, *used: dict[int, tuple[nm.Tunnel, ...]]) -> None:
-        """Remove the joints that no head has needed since the last cycle."""
-        needed = {joint for groups in used for joint in self._used_joints(groups)}
+    def _drop_joints(self) -> None:
+        """Remove the joints that no head has, is given or waits for."""
+        wanted = {head: work.groups.get(head, ()) for head, work in self.wanted.items()}
+        needed = {
+            joint
+            for groups in (self.installed, self.configured, wanted)
+            for joint in self._used_joints(groups)
+        }
         for joint in [joint for joint in self.joints if joint not in needed]:
-            _, sid = self.joints.pop(joint)
+            binding = self.joints.pop(joint)
             device = self.sim.network.device(self.model.device_names[joint[0]])
-            device.remove_local_sid(sid.address)
+            device.remove_local_sid(binding.sid.address)
             self._sync(joint[0])
 
     def forget(self, router: int) -> None:
         """A router that restarts has no groups until the controller's next cycle."""
-        for groups in (self.planned, self.installed):
+        for groups in (self.planned, self.installed, self.wanted, self.given):
             groups.pop(router, None)
         if self.configured.pop(router, None) is not None:
             self._sync(router)
@@ -413,7 +454,8 @@ class TunnelControl:
         """Whether the tunnels are due to change, or may be at the next read."""
         return bool(
             self.scheduled
-            or self.queue
+            or self.wanted
+            or self.given
             or self.answer != self.planned
             or self._read() != self.inputs
         )

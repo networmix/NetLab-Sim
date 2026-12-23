@@ -290,7 +290,8 @@ class SrPolicy:
     validate: bool = field(default=True, repr=False)
     """False installs every segment list that can be encoded and keeps it until
     the owner replaces it: the headend checks no SID and withdraws nothing. The
-    device's ``local_repair`` still skips a list whose first adjacency is down."""
+    device's ``local_repair`` still skips a list whose first adjacency is down.
+    Its lists keep the order they are written in, so the first one wins a tie."""
 
     @property
     def key(self) -> tuple[int, int]:
@@ -1470,7 +1471,9 @@ def policy_programs(table: Srv6Policies | None) -> PMap[tuple[int, int], PolicyP
                     -policy.candidate_paths[item[0]].segment_lists[item[1]].weight,
                     policy.candidate_paths[item[0]].segment_lists[item[1]].name or '',
                     item[1],
-                ),
+                )
+                if policy.validate
+                else item[1],
             )
         )
         programs.append(
