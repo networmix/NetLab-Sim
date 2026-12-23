@@ -80,14 +80,25 @@ def test_a_transient_loop_uses_the_link_back():
     assert "'B' has weights but none for its next hop 'A-B' at 1/100 s" in item.message
 
 
-def test_only_a_zero_that_traffic_meets_is_refused():
-    # B's direction to A carries nothing.
-    entries = {('A', 'A-B'): 1, ('A', 'A-C'): 1, ('B', 'B-D'): 1, ('B', 'A-B'): 0}
-    assert loads(weighted(entries))['A-B', 'A', 'B'] == 4
+def test_zero_weights_are_local_to_the_router():
+    entries = {('A', 'A-B'): 1, ('A', 'A-C'): 1, ('B', 'B-D'): 0, ('B', 'A-B'): 0}
+    sent = loads(weighted(entries))
+    assert (sent['A-B', 'A', 'B'], sent['A-C', 'A', 'C']) == (4, 4)
+    assert not sent.get(('B-D', 'B', 'D'))
+    assert sent['C-D', 'C', 'D'] == 4
     entries['A', 'A-C'] = 0
-    item = refusal(weighted(entries))
-    assert item.rule == 'release-1'
-    assert "'A' has weight 0 for its next hop 'A-C' at 0 s" in item.message
+    sent = loads(weighted(entries))
+    assert sent['A-B', 'A', 'B'] == 8
+    assert not sent.get(('B-D', 'B', 'D'))
+    assert not sent.get(('A-C', 'A', 'C'))
+    entries['A', 'A-B'] = 0
+    assert not any(loads(weighted(entries)).values())
+
+
+def test_a_zero_next_hop_does_not_reach_a_downstream_gap():
+    entries = {('A', 'A-B'): 0, ('A', 'A-C'): 1, ('B', 'A-B'): 1}
+    sent = loads(weighted(entries))
+    assert sent['C-D', 'C', 'D'] == 8
 
 
 def drained(entries, delay):
@@ -112,6 +123,9 @@ def test_a_next_hop_that_lasts_no_time_needs_no_weight(value):
     sent = loads(drained(entries, 0))
     assert sent['A-B', 'A', 'B'] == 8
     assert not sent.get(('A-C', 'A', 'C'))
-    # With a slower FIB, A uses A-C for the first 20 ms.
-    item = refusal(drained(entries, 0.02))
-    assert "next hop 'A-C' at 0 s" in item.message
+    # With a slower FIB, only a missing entry for A-C is refused.
+    if value is None:
+        item = refusal(drained(entries, 0.02))
+        assert "next hop 'A-C' at 0 s" in item.message
+    else:
+        assert loads(drained(entries, 0.02))['A-B', 'A', 'B'] == 8
