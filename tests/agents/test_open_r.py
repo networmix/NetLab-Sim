@@ -170,6 +170,26 @@ def test_parallel_adjacencies_and_delayed_deletion():
     assert not state(sim, 0).rows
 
 
+@pytest.mark.parametrize('slow', [0, 1])
+def test_each_peer_selects_its_own_parallel_session(slow):
+    # LinkMonitor.cpp:726-735,786-835. Only the fast end loses adjacency.
+    sim, links = lab(3, [(0, 1, 1), (0, 1, 1), (1, 2, 1)], carrier=0.02)
+    sim.network.device(f'r{slow}').interface('ab'[slow] + '0').configure(
+        carrier_delay_down=0.2
+    )
+    sim.run_until(0)
+    links[0].fail()
+    sim.run_until(0.06)
+    links[0].restore()
+    sim.run_until(0.25)
+    for i, prefix in enumerate('ab'):
+        assert prefix + ('0' if i == slow else '1') in state(sim, i).sessions
+    links[2].fail()
+    sim.run_until(0.5)
+    assert state(sim, 0).database[ip(1)] == state(sim, 1).database[ip(1)]
+    assert not any(e.peer == ip(2) for e in state(sim, 0).database[ip(1)].edges)
+
+
 def test_restarted_origin_wins_against_its_old_publication():
     sim, links = lab(3, [(0, 1, 1), (1, 2, 1), (0, 2, 4)], linkflap_initial_backoff=0)
     sim.run_until(0)
@@ -217,3 +237,15 @@ def test_all_single_failures(size):
             assert normalized_fibs(sim.network, name) == normalized_fibs(
                 oracle.network, name
             ), (cut, name)
+
+
+def test_publication_order_prefers_a_new_withdrawal_to_an_old_link():
+    edge = Edge('a', ip(1), 'b', 1)
+    old = Publication(ip(0), (1, 7), (edge,))
+    new = Publication(ip(0), (2, 1), ())
+    tied = Publication(ip(0), (1, 7), ())
+    assert new.newer_than(old)
+    assert not old.newer_than(new)
+    assert old.newer_than(tied)
+    assert not tied.newer_than(old)
+    assert not old.newer_than(old)

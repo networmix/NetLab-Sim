@@ -64,6 +64,8 @@ class BgpConfig:
     decision_delay: SimTime = 0
     """From noticing a change to a new table and the UPDATEs that report it."""
     tunnels: TunnelSteering | None = None
+    active_ports: frozenset[str] | None = None
+    """External ports to open locally. By default both peers open."""
 
     def __post_init__(self) -> None:
         for name in ('asn', 'drain_asn'):
@@ -237,7 +239,7 @@ class BgpAgent:
     def _opening(
         self, ctx: c.AgentContext, live: list[c.ConnectionView]
     ) -> tuple[c.SessionOp, ...]:
-        """Open what is missing. The end with the lower address does it."""
+        """Try each missing session while listening for the peer."""
         cfg: BgpConfig = self.config.params
         busy = {
             view.local.scope or view.remote.address
@@ -253,13 +255,24 @@ class BgpAgent:
         opening: list[c.SessionOp] = []
         for peer in cfg.peers:
             local, remote = self._local(ctx, peer), remotes.get(peer)
+            if peer in busy or remote is None:
+                continue
             if (
-                peer not in busy
-                and remote is not None
-                and local.address < remote.address
+                isinstance(peer, str)
+                and cfg.active_ports is not None
+                and peer not in cfg.active_ports
             ):
-                # No timeout: a session waits until there is a path to its peer.
-                opening.append(c.SessionOp(c.OPEN_OP, local, remote, timeout=None))
+                continue
+            opening.append(
+                c.SessionOp(
+                    c.OPEN_OP,
+                    local,
+                    remote,
+                    timeout=None,
+                    require_return_path=isinstance(peer, int),
+                    merge_opens=True,
+                )
+            )
         return tuple(opening)
 
     # -- decision ---------------------------------------------------------------

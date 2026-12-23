@@ -268,21 +268,6 @@ CASES = {
         1600,
         [(0, 20, 'down'), (600, 620, 'down')],
     ),
-    # Leaves noticed the failure and moved to spine 2. Spine 1 comes back with an
-    # empty table just before spine 2 fails.
-    'router back without its table': (
-        FABRIC,
-        {'S1': (0, 25), 'S2': 26},
-        (),
-        {},
-        6920,
-        [
-            (0, 20, 'down'),
-            (25, 26, 'no_route'),
-            (26, 46, 'down'),
-            (26, 102, 'no_route'),
-        ],
-    ),
     'drained spine': (FABRIC, {'S1': 300}, ['S1'], {}, 0, []),
     'drained fabric link': (FABRIC, {'L1-S1': 300}, ['L1-S1'], {}, 0, []),
     'drained exit': (BACKBONE, E1, ['E1'], {}, 0, []),
@@ -452,3 +437,62 @@ def test_internal_port_opens_one_fib_window_with_its_spf_table():
     doc['domains']['net']['spf_delay'] = 30
     # The internal port waits for SPF at 50. No separate window at 20.
     assert losses(solve(doc)) == (80 * 100, [(0, 100, 'down')])
+
+
+@pytest.mark.parametrize('destination', ['X', 'A'])
+def test_external_restart_is_independent_of_generated_addresses(destination):
+    net = Net(
+        {'R': 65000, 'E1': 65000, 'E2': 65000, destination: 65100},
+        {'R-E1': 10, 'R-E2': 10, f'E1-{destination}': None, f'E2-{destination}': None},
+        ('R', destination),
+    )
+    doc = document(net, outages={destination: (0, 500)})
+    doc['domains']['net']['forwarding']['igp'] = 'open_r'
+    # The destination opens at 500 and advertises at 511. The exits
+    # advertise at 522. R decides at 533 and installs at 583.
+    assert losses(solve(doc)) == (80 * 83, [(500, 583, 'no_route')])
+
+
+@pytest.mark.parametrize('asn', [64512, 65100])
+@pytest.mark.parametrize('delay, installed', [(10, 86), (200, 477), (1000, 2077)])
+def test_spine_opens_on_restart_regardless_of_asn(asn, delay, installed):
+    net = FABRIC.but({'S1': asn, 'S2': asn})
+    doc = document(net, {'S1': (0, 25), 'S2': 26}, decision_delay=delay, horizon=6000)
+    # S1 opens at 25. For delay 10 it gets the leaves' tables at 31,
+    # decides at 36 and installs at 86. For 200 it sends at 226, the leaf
+    # decides at 427 and installs at 477. The same two decisions cost
+    # another 1600 ms for delay 1000.
+    study = solve(doc)
+    assert study.runs[-1].run['status'] == 'converged'
+    assert losses(study) == (
+        40 * 21 + 80 * (installed - 26),
+        [
+            (0, 20, 'down'),
+            (25, 26, 'no_route'),
+            (26, 46, 'down'),
+            (26, installed, 'no_route'),
+        ],
+    )
+
+
+@pytest.mark.parametrize('router', ['B', 'Z'])
+@pytest.mark.parametrize(
+    'delay, down, installed', [(10, 80, 643), (200, 270, 951), (1000, 500, 2551)]
+)
+def test_internal_restart_is_independent_of_loopback_order(
+    router, delay, down, installed
+):
+    net = Net(
+        {'M': 1, router: 1, 'X': 2, 'S': 3},
+        {f'M-{router}': 1, 'M-X': None, f'S-{router}': None},
+        ('S', 'X'),
+    )
+    doc = document(net, {router: (0, 500)}, decision_delay=delay, horizon=6000)
+    # At delay 200 the returning router learns X from M and advertises
+    # it at 700. S installs the path at 701 + 200 + 50.
+    study = solve(doc)
+    assert study.runs[-1].run['status'] == 'converged'
+    assert losses(study) == (
+        80 * installed,
+        [(0, down, 'down'), (down, installed, 'no_route')],
+    )

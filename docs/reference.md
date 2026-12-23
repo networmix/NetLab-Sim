@@ -107,7 +107,17 @@ at both ends with `Interface.configure`.
 There is no routing policy: every path is accepted and passed on, so any AS
 carries transit traffic. There are no hold, connect-retry or advertisement
 timers. MED, ORIGIN, communities, route reflection and IPv6 prefixes are not
-modelled. A session opens in one path delay.
+modelled.
+
+Both peers listen and try to open a missing BGP session. The first successful
+handshake cancels the opposing attempt. Even if both complete at the same
+time, the peers see one session at that instant. This models the effect of
+collision resolution (RFC 4271 §6.8) without a separate OPEN exchange.
+An external attempt takes one forward path delay. An internal attempt waits
+for paths between the loopbacks in both directions, then takes the longer
+of their delays. The native `BgpConfig.active_ports` option restricts local
+external attempts to the listed ports. Model questions leave both ends active.
+Once open, each direction carries updates with its own delay.
 
 ### SR policy groups
 
@@ -253,12 +263,17 @@ does not count as convergence.
 This deterministic single-area profile follows
 [Open/R 81dae4c](https://github.com/facebook/openr/tree/81dae4ca2/openr).
 It starts undrained with static costs. It uses reflected hellos without
-jitter, one reliable duplex session per neighbour, a full exchange on
-connection and versioned updates after that. Publication time includes
-propagation over each link. A settled model starts heartbeat clocks at
-zero. One agent run processes simultaneous deliveries as one batch. The
-lower loopback initiates the session over the first available port, in
-port order for ties. Setting the link penalty or SPF time to zero is a
+jitter. Each router opens its own reliable session to each neighbour,
+exchanges databases on connection and sends versioned updates on that
+session. It uses the first Spark adjacency to come up and keeps it until
+that adjacency goes down. It then uses a remaining adjacency, if any.
+Port order breaks ties among simultaneous arrivals or several survivors.
+The two clients can use different links when one end detects a failure
+first. An incoming session does not determine the local client's port.
+
+Publication time includes propagation over each link. A settled model starts
+heartbeat clocks at zero. One agent run processes simultaneous deliveries
+as one batch. Setting the link penalty or SPF time to zero is a
 simulation option. A data-only `drop` still passes protocol traffic. A long carrier
 delay can let a heartbeat expire first. A router returning after a reported
 outage starts a fresh generation. A port that went down while the router
@@ -355,14 +370,24 @@ included. A group without traffic has an offer of 0 and still gets tunnels. The
 callback is not called again until the topology or an offer changes. It returns
 strict paths over the given links, at most one tunnel per path.
 
-With Open/R the controller reads the first enabled router in name order
-in each original connected component of internal links. It takes only pairs
-of matching advertisements from that router's database. Both directions
-cost the larger of the two published metrics, including soft drain increments.
-A read can precede publication, delivery or resynchronization after a partition.
-The controller keeps that view, including stale links, until its next read.
-It never combines reports from opposite sides of a partition. The controller
-can learn of a change before SPF runs. Losing a tunnel at its head leaves
+With Open/R the controller can reach every enabled router in the domain,
+even across a data-plane partition. At each read it combines their databases.
+For each origin it takes the newest whole publication, including one with no
+edges. Only matching advertisements at both ends make a link. Both directions
+cost the larger metric, including soft drain increments. A read can precede
+publication or precede SPF. The snapshot lasts until the next read.
+
+If every router is off the snapshot is empty. A disabled router contributes
+no database. Its last publication may survive in enabled routers until
+superseded or the last copy disappears. This profile has no TTL expiry.
+A neighbour's withdrawal alone removes their link. An empty database on
+restart contributes nothing. A stale copy cannot displace a newer one.
+The version compares restart generation first and then sequence, so the first
+local publication after a restart beats the old generation. As in KvStore,
+ties compare origin then value. Here each key has one writer, values compare
+by the ordered edges then the second loopback, and there are no TTL updates.
+
+Losing a tunnel at its head leaves
 the route to the second loopback in place. Like the first, that route waits
 `route_delete_delay` for removal when SPF finds no replacement.
 
@@ -639,8 +664,11 @@ wins. Names of links matter only between parallel links. Controlled admission
 is supported only when no direction binds. Sim refuses binding controlled
 admission, naming the direction and claims.
 
-A failed source or destination excuses its own traffic immediately. Excused
-traffic does not contribute to loss or downtime. An outage at a transit
+A failed source or destination excuses its own traffic immediately, including
+traffic in a mesh. Interface addresses and static host routes with only
+`receive` next hops both identify local destinations. A shared address stays
+available while any owner is enabled. Excused traffic contributes neither
+loss nor downtime. An outage at a transit
 router or link does not excuse the demand.
 
 A route to a directly connected subnet forwards only to an address that the

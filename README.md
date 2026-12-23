@@ -119,16 +119,22 @@ Use `-r -` to write the answer to stdout. [Standalone command options](https://g
 - **Run Open/R on every router.** With a Model version that reads Open/R, use
   `routing: open_r` alone or `routing: bgp, igp: open_r` to resolve BGP next
   hops over the routes each router has learned. Set a positive link delay.
-  With either IGP, BGP follows the published route to a remote next hop.
+  With either IGP, iBGP opens once both loopbacks have a path to each other.
+  Both peers try to open each iBGP or eBGP session. The first successful
+  attempt establishes one session for both peers, even on a tie.
+  BGP follows the published route to a remote next hop.
   A directly connected external peer follows its own port even while an
   IGP calculation is pending. Local repair can redirect traffic before
   a remote route changes.
-  Each neighbour detects an outage on its own timer. A restarting router
+  Each neighbour detects an outage on its own timer and can move its
+  Open/R session to a surviving parallel link independently. A restarting router
   sees a port that failed during the outage as down from the start.
   A port change alone starts no Open/R installation timer. With tunnels,
-  Open/R advertises both loopbacks. The controller reads the published
-  adjacencies and costs, so a change can arrive too late for a cycle.
+  Open/R advertises both loopbacks. The controller combines the newest
+  publications from all enabled routers, including across a partition.
   [Open/R timers and example](docs/reference.md#openr-in-a-model)
+- **Account for failed endpoints.** A disabled sender or receiver excuses
+  its traffic immediately, including demands carried by a tunnel mesh.
 - **Track load, capacity and loss on a link.** Pass `loads=("DC1-PoP2",)` to
   `Outputs` for both directions of DC1–PoP2. Each run gives intervals for
   traffic carried, capacity available and loss by cause and priority.

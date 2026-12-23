@@ -26,6 +26,7 @@ from typing import Any, Iterator, Literal, NamedTuple, Protocol
 from netlab_sim._model import derive
 from netlab_sim._model import forwarding as fw
 from netlab_sim._model.addressing import AddressFamily, to_int
+from netlab_sim._model.contracts import STATIC
 from netlab_sim._model.domains import FlowEndpoints
 from netlab_sim._model.hashing import BalancerKind
 from netlab_sim._model.interfaces import (
@@ -56,6 +57,7 @@ from netlab_sim._model.packets import (
     frame_size,
     ip_size,
 )
+from netlab_sim._model.routing import RECEIVE_NH
 from netlab_sim._model.srv6 import NESTED_ENCAP_UNSUPPORTED, PolicyRef
 from netlab_sim._model.state import (
     FloatArray,
@@ -1542,6 +1544,18 @@ def _excused_addresses(state: NetworkState) -> set[tuple[int, int]]:
         for port in dev.interfaces.values():
             addresses.update((AddressFamily.IPV4, addr) for addr, _ in port.config.ipv4)
             addresses.update((AddressFamily.IPV6, addr) for addr, _ in port.config.ipv6)
+        # A static receive host route also names a local address. Mesh
+        # destinations use these routes to keep their addresses out of the IGP.
+        for af, rib in dev.ribs.items():
+            local = rib.clients.get(STATIC)
+            if local:
+                bits = AddressFamily(af).bits
+                addresses.update(
+                    (af, route.prefix[0])
+                    for route in local.values()
+                    if route.prefix[1] == bits
+                    and all(hop.special == RECEIVE_NH for hop in route.nexthops)
+                )
     return down - live
 
 

@@ -9,8 +9,11 @@
   original recovery deadline at the peer. Reverting a metric keeps the
   scheduled publication. See [settings](docs/reference.md#openr-in-a-model).
 - With centralized meshes, Open/R advertises both loopbacks and delays
-  removing both routes. The controller reads one router's published
-  topology per initial IGP component, including soft metric increments.
+  removing both routes. The controller reads the newest publications across
+  all enabled routers, including soft metric increments. Each peer chooses
+  its own parallel link. Internal BGP sessions wait for both paths to open.
+  Both BGP peers initiate. The first handshake establishes one session
+  regardless of which peer has the lower AS number or address.
   Model checks selected routing modes before asking for timers.
 - `AgentOutput.table_pending` keeps a port change waiting for a calculation
   that spans several agent runs.
@@ -50,6 +53,8 @@
 
 ### Fixed
 
+- A failed mesh destination excuses its demands just like a failed IP
+  destination. An outage at a transit router still counts toward loss.
 - An open FIB window now sees a detected loss of a direct eBGP peer
   during a pending `shortest_paths` calculation, including one triggered
   in another AS. Internal ports still wait for their own IGP table.

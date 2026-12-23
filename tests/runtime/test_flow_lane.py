@@ -730,3 +730,25 @@ def test_exact_rates_and_speeds_are_counted_without_float_rounding(
     assert net.state.demands['d0000'].rate == rate
     assert (result.offered, result.delivered) == (float(units * q), float(units * q))
     assert list(report.capacity) == [capacity, capacity]
+
+
+@pytest.mark.parametrize(
+    'address, prefix, shared, excused',
+    [
+        ('192.0.2.1', '192.0.2.1/32', False, True),
+        ('2001:db8::1', '2001:db8::1/128', False, True),
+        ('192.0.2.1', '192.0.2.1/32', True, False),
+        ('192.0.2.0', '192.0.2.0/24', False, False),
+    ],
+)
+def test_receive_host_route_can_own_a_demand_destination(
+    address, prefix, shared, excused
+):
+    net, devices, _, _ = topology(DIAMOND)
+    devices['D'].add_route(prefix, ['receive'])
+    if shared:
+        devices['C'].add_route(prefix, ['receive'])
+    net.add_demand('d', 'A', address, G)
+    devices['D'].configure(enabled=False)
+    net.converge()
+    assert net.placement.demands['d'].excused == (G if excused else 0)
