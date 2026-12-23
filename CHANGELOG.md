@@ -9,6 +9,11 @@
   path is traced again only after something on it has changed. Results are the
   same.
 
+### Fixed
+
+- A time question can take down a link record that holds other links. The
+  answer now names the wires that went down; before, NetLab-Model refused it.
+
 ## 0.2.5 - 2026-12-22
 
 ### Added

@@ -1396,6 +1396,26 @@ def test_holder_does_not_add_capture_routers_or_change_fault_timing(tmp_path):
     assert replay(path, table)[0] == (10,)
 
 
+def grouped(doc, link):
+    """Hold the wire of *link* and its equal twin in one link record."""
+    wire = doc['network']['links'][link]
+    ends, capacity = wire['ends'], wire.pop('capacity')
+    wire['links'] = {
+        name: {'ends': ends, 'capacity': capacity} for name in ('w1', 'w2')
+    }
+    return doc
+
+
+@pytest.mark.parametrize('effect', ['down', 'drop'])
+def test_an_outage_of_a_link_group_names_its_wires(effect):
+    doc = grouped(with_fault(model_document(horizon=2), 'A-B', effect), 'A-B')
+    request = n.ask(n.build_model(doc), 'time')
+    (study,) = n.attach(request.model, request, run(request)).studies
+    start = next(event for event in study.runs[1].events if event.get('change'))
+    assert start['element'] == {'link': 'A-B'}
+    assert start['change'][effect] == targets(links=('A-B/w1', 'A-B/w2'))
+
+
 def test_tied_peak_directions_of_one_expanded_link_use_sender_and_peer_order():
     doc = model_document(
         ('A-B', 'A-C'),

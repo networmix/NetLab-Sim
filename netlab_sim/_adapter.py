@@ -181,6 +181,7 @@ class ModelNetwork:
             'questions', int(model.questions.rows((request.question,))[0])
         )
         self.scale = 1000 if self.time.unit == 'ms' else 1
+        self.forwards = request.model.links.column('forwards')
         self.multiple = {
             name: len(model.links.rows((name,))) != 1
             for name in set(model.links.addresses)
@@ -694,7 +695,9 @@ class ModelNetwork:
     def _targets(self, nodes, links, edges) -> dict[str, object]:
         return {
             'nodes': tuple(self.nodes[node] for node in nodes),
-            'links': tuple(self._link_ref(row) for row in links),
+            'links': tuple(
+                self._link_ref(row) for row in links if self.forwards.value_at(row)
+            ),
             'edges': tuple(self._link_ref(row, node) for row, node in edges),
         }
 
