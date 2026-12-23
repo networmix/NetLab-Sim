@@ -226,19 +226,6 @@ class ModelNetwork:
             name: len(model.links.rows((name,))) != 1
             for name in set(model.links.addresses)
         }
-        resolution = network.units.resolution
-        if resolution == 'auto':
-            _refuse(
-                'NetLab-Sim needs an explicit units.resolution; automatic quantum planning is unavailable',
-                model.units.resolution.place
-                if isinstance(model.units.resolution, nm.Stated)
-                else nm.Place(
-                    self.question_place.source, key_path=('units', 'resolution')
-                ),
-                request.question,
-            )
-        assert resolution != 'auto'
-        self.q = Fraction(resolution)
         self.weights: dict[tuple[int, int], int] | None = None
         self.admission: Admission = 'none'
         self.bgp: nm.BgpPlan | None = None
@@ -255,6 +242,19 @@ class ModelNetwork:
         )
         """The names of the meshes in use. A mesh is its position here plus 1."""
         self.domain = self._routing()
+        resolution = network.units.resolution
+        if resolution == 'auto':
+            _refuse(
+                'NetLab-Sim needs an explicit units.resolution; automatic quantum planning is unavailable',
+                model.units.resolution.place
+                if isinstance(model.units.resolution, nm.Stated)
+                else nm.Place(
+                    self.question_place.source, key_path=('units', 'resolution')
+                ),
+                request.question,
+            )
+        assert resolution != 'auto'
+        self.q = Fraction(resolution)
         igp_links = None if self.bgp is None else frozenset(self.bgp.igp_links)
         self.igp = igp_links is None or bool(igp_links)
         self.flows = tuple(self._flows())
@@ -409,6 +409,7 @@ class ModelNetwork:
                     tuple(ports[node]),
                     spf_delay=self._spf(),
                     heartbeat_start=0,
+                    second_loopback=_TUNNEL_LOOPBACK + node if self.meshes else None,
                     **timers,
                 )
             except TimerError as exc:
@@ -580,16 +581,6 @@ class ModelNetwork:
         for forwarding in policies:
             assert forwarding.domain is not None
             name = model.domains.addresses[forwarding.domain]
-            if forwarding.routing not in (
-                'shortest_paths',
-                'open_r',
-                'bgp',
-            ):
-                _refuse(
-                    f'{name}: NetLab-Sim does not implement {forwarding.routing} for this scope',
-                    forwarding.place(('routing',)),
-                    name,
-                )
             self.admission = forwarding.admission
             selected = forwarding.options.get('edge_weights')
             if forwarding.options.get('allocation') == 'weighted':
@@ -659,12 +650,6 @@ class ModelNetwork:
             name = model.domains.addresses[policy.domain]
             if policy.mesh is not None:
                 name = f'{name}/{policy.mesh}'
-                if policy.routing != 'centralized_te':
-                    _refuse(
-                        f'{name}: NetLab-Sim does not implement {policy.routing} for a mesh',
-                        policy.place(('routing',)),
-                        name,
-                    )
             if policy.admission != 'none':
                 _refuse(
                     f'{name}: NetLab-Sim runs meshes, and the forwarding beside them, '
@@ -678,7 +663,10 @@ class ModelNetwork:
                 self.question_place,
                 request.question,
             )
-        if self.time.maintenance:
+        if self.time.maintenance and not (
+            request.controller.forwarding.routing == 'open_r'
+            or request.controller.forwarding.options.get('igp') == 'open_r'
+        ):
             plan = self.time.maintenance[0].name
             _refuse(
                 f'{plan}: NetLab-Sim does not run maintenance beside meshes',

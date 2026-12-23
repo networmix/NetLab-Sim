@@ -1,4 +1,4 @@
-"""One Open/R area with static costs and one IPv4 loopback per router.
+"""One Open/R area with static costs and IPv4 loopbacks.
 
 Source references are to facebook/openr 81dae4ca2, under openr/.
 The deterministic timing profile and its limits are in docs/reference.md.
@@ -49,6 +49,7 @@ class OpenRConfig:
     fastinit_hello_time: SimTime = Fraction(1, 2)
     # A settled model starts its periodic checks at time zero.
     heartbeat_start: SimTime | None = None
+    second_loopback: int | None = None
 
     def __post_init__(self) -> None:
         for name in (
@@ -91,6 +92,11 @@ class OpenRConfig:
             raise TimerError('hold_time must be positive', 'hold_time')
         if len(set(self.ports)) != len(self.ports):
             raise ValueError('duplicate Open/R port')
+        if self.second_loopback is not None and (
+            self.second_loopback == self.loopback
+            or not 0 <= self.second_loopback < 2**32
+        ):
+            raise ValueError('Open/R needs a distinct second IPv4 loopback')
 
 
 @dataclass(frozen=True, slots=True)
@@ -123,6 +129,7 @@ class Publication:
     origin: int
     version: tuple[int, int]
     edges: tuple[Edge, ...]
+    second_loopback: int | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -158,6 +165,8 @@ def _topology_changed(
     """
     for node in changed:
         prior = before.get(node)
+        if prior and prior.second_loopback != after[node].second_loopback:
+            return True
         old = set(prior.edges) if prior else set()
         new = set(after[node].edges)
         for edge in old ^ new:
@@ -167,9 +176,24 @@ def _topology_changed(
     return False
 
 
+def adjacencies(
+    database: PMap[int, Publication],
+) -> dict[int, list[tuple[Edge, int]]]:
+    """The directions and costs visible in one router's published database."""
+    edges = {(node, e.port): e for node, pub in database.items() for e in pub.edges}
+    graph: dict[int, list[tuple[Edge, int]]] = {}
+    for node, pub in database.items():
+        graph[node] = []
+        for edge in pub.edges:
+            back = edges.get((edge.peer, edge.remote))
+            if back is not None and _reverse(node, edge, back):
+                graph[node].append((edge, max(edge.metric, back.metric)))
+    return graph
+
+
 def routes(source: int, database: PMap[int, Publication]) -> tuple[Route, ...]:
     """Decision (decision/LinkState.cpp:216-223,628-652 and Link.cpp:141-142)."""
-    edges = {(node, e.port): e for node, pub in database.items() for e in pub.edges}
+    graph = adjacencies(database)
     distances = {source: 0}
     hops: dict[int, set[str]] = {source: set()}
     heap = [(0, source)]
@@ -177,11 +201,8 @@ def routes(source: int, database: PMap[int, Publication]) -> tuple[Route, ...]:
         cost, node = heapq.heappop(heap)
         if cost != distances[node]:
             continue
-        for edge in database[node].edges:
-            back = edges.get((edge.peer, edge.remote))
-            if back is None or not _reverse(node, edge, back):
-                continue
-            distance = cost + max(edge.metric, back.metric)
+        for edge, metric in graph[node]:
+            distance = cost + metric
             # Strictly positive costs settle all equal predecessors first.
             first = {edge.port} if node == source else hops[node]
             if edge.peer not in distances or distance < distances[edge.peer]:
@@ -192,7 +213,7 @@ def routes(source: int, database: PMap[int, Publication]) -> tuple[Route, ...]:
                 hops[edge.peer].update(first)
     return tuple(
         Route(
-            (node, 32),
+            (address, 32),
             4,
             _CLIENT,
             10,
@@ -201,6 +222,8 @@ def routes(source: int, database: PMap[int, Publication]) -> tuple[Route, ...]:
         )
         for node in sorted(hops)
         if node != source
+        for address in (node, database[node].second_loopback)
+        if address is not None
     )
 
 
@@ -354,7 +377,10 @@ class OpenRAgent:
         if previous is None or edges != advertised:
             seq = 1 if previous is None else previous.version[1] + 1
             db = db.set(
-                cfg.loopback, Publication(cfg.loopback, (ctx.generation, seq), edges)
+                cfg.loopback,
+                Publication(
+                    cfg.loopback, (ctx.generation, seq), edges, cfg.second_loopback
+                ),
             )
         db, messages, changed = _flood(ctx, cfg.loopback, db, old, chosen)
         rows = old.rows

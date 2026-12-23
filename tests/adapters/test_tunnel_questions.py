@@ -742,3 +742,69 @@ def test_a_controller_that_does_not_settle_leaves_no_baseline(monkeypatch):
 def test_a_table_does_not_hold_tunnels():
     run, _ = ask(document(), outputs=frontend.Outputs(tables_at=(0,)))
     assert run.tables_at == ({'instant': 0, 'reason': 'unsupported_capture_action'},)
+
+
+def open_r_cut(failure, **question):
+    doc = cut(failure, **question)
+    doc['domains']['wan']['forwarding']['igp'] = 'open_r'
+    return doc
+
+
+@pytest.mark.parametrize('decision, head', [(10, 82), (200, 282)])
+@pytest.mark.parametrize('hold', [0, 1000])
+def test_open_r_holds_both_loopbacks_until_withdrawal(decision, head, hold):
+    doc = open_r_cut('E1')
+    doc['domains']['wan'].update(decision_delay=decision, route_delete_delay=hold)
+    run, _ = ask(doc)
+    # R gets both publications at 22 and computes at 32. P2 gets them
+    # at 21 and 22 and computes at 42. Only IP needs P2's new BGP route.
+    assert volumes(run) == {
+        'x1': 10 * (hold + head + 10),
+        'gold': 40 * (hold + head),
+        'bulk': 40 * (hold + head),
+    }
+
+
+def test_controller_uses_published_maximum_during_flooding():
+    doc = open_r_cut('P1-E1', controller_phase=20)
+    doc['network']['links']['P1-E1']['metric'] = {'P1': 5, 'E1': 6}
+    run, controller = ask(doc)
+    first = controller.asked[0]
+    link = controller.link['P1', 'E1']
+    assert [edge.metric for edge in first.topology if edge.link == link] == [6, 6]
+    assert volumes(run)['gold'] == 20 * 31070
+
+
+@pytest.mark.parametrize('phase, cycle', [(21, 2), (22, 1)])
+def test_controller_reads_at_e1_after_the_publication_crosses_one_link(phase, cycle):
+    doc = open_r_cut('R-P1', controller_phase=phase)
+    run, controller = ask(doc)
+    # P1 publishes at 21. Only a read at or after 22 sees the loss at E1.
+    changed = controller.asked[-1]
+    assert changed.cycle == cycle
+    assert controller.link['R', 'P1'] not in {e.link for e in changed.topology}
+    assert volumes(run)['gold'] == 20 * 20
+
+
+def test_controller_reads_soft_costs_only_after_publication():
+    doc, paths = long_ring()
+    wan = doc['domains']['wan']
+    wan['forwarding']['routing'] = 'open_r'
+    wan.update(controller_period=2000, drain={'soft': {'metric': 100}})
+    question = doc['questions']['loss']
+    del question['failures']
+    question.update(controller_phase=500, maintenance=['work'])
+    doc['maintenance'] = {
+        'work': {
+            'select': {'links': 'A0-A8', 'from': 'A0'},
+            'drain': 'soft',
+            'duration': 4000,
+            'order': [],
+        }
+    }
+    _, controller = ask(doc, paths, {'gold': 1})
+    link = controller.link['A0', 'A8']
+    assert [
+        (r.cycle, [e.metric for e in r.topology if e.link == link])
+        for r in controller.asked
+    ] == [(0, [1, 1]), (2, [101, 101]), (4, [1, 1])]

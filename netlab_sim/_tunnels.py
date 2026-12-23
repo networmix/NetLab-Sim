@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING
 import netlab_model as nm  # pyright: ignore[reportMissingImports]
 
 from netlab_sim._adapter import MAX_MESHES, CallbackError
+from netlab_sim._agents.open_r import OpenRState, adjacencies
 from netlab_sim._core import SimTime
 from netlab_sim._model import srv6 as sr
 from netlab_sim._model.addressing import AddressFamily
@@ -81,6 +82,29 @@ class _Binding:
     sid: sr.LiteralSid
 
 
+def _areas(model: ModelNetwork) -> tuple[tuple[int, ...], ...]:
+    """Group routers by connectivity before outages, excluding eBGP links."""
+    peers: dict[int, list[int]] = defaultdict(list)
+    for wire in model.wires.values():
+        if not wire.external:
+            peers[wire.a].append(wire.b)
+            peers[wire.b].append(wire.a)
+    unvisited = set(model.router_rows)
+    areas = []
+    while unvisited:
+        stack = [unvisited.pop()]
+        group = []
+        while stack:
+            node = stack.pop()
+            group.append(node)
+            for peer in peers[node]:
+                if peer in unvisited:
+                    unvisited.remove(peer)
+                    stack.append(peer)
+        areas.append(tuple(sorted(group, key=model.nodes.__getitem__)))
+    return tuple(areas)
+
+
 class TunnelControl:
     """The controller of one run and the groups it has put into the routers."""
 
@@ -90,6 +114,12 @@ class TunnelControl:
         assert model.request.controller is not None
         self.model, self.sim, self.controller = model, sim, controller
         self.clock = model.request.controller
+        self.areas = _areas(model) if model.open_r else ()
+        self.origins = (
+            dict(zip(model.ips, model.device_names, strict=True))
+            if model.open_r
+            else {}
+        )
         self.inputs: tuple[object, object] | None = None
         self.answer: dict[int, tuple[nm.Tunnel, ...]] = {}
         self.planned: dict[int, tuple[nm.Tunnel, ...]] = {}
@@ -112,10 +142,33 @@ class TunnelControl:
 
     # -- reading ----------------------------------------------------------------
 
+    def _links(self) -> Iterator[tuple[str, str, int]]:
+        state = self.sim.state
+        if not self.model.open_r:
+            yield from learned_links(state)
+            return
+        # One reader per original component. Never fill gaps in its view
+        # with newer information learned elsewhere after a partition.
+        links = []
+        for area in self.areas:
+            for node in area:
+                device = state.devices[self.model.device_names[node]]
+                if not device.config.enabled:
+                    continue
+                for agent in device.agents.values():
+                    if isinstance(agent.state, OpenRState):
+                        for origin, edges in adjacencies(agent.state.database).items():
+                            links.extend(
+                                (self.origins[origin], edge.port, metric)
+                                for edge, metric in edges
+                            )
+                break
+        yield from sorted(links)
+
     def _read(self) -> tuple[tuple[nm.TopologyEdge, ...], tuple[nm.TunnelOffer, ...]]:
         model, state = self.model, self.sim.state
         topology = []
-        for device, port, metric in learned_links(state):
+        for device, port, metric in self._links():
             wire = model.ports[port]
             capacity = state.links[wire.id].config.capacity * model.q
             topology.append(

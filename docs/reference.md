@@ -66,8 +66,9 @@ router with `Network.add_agent`:
 
 For a remote next hop, BGP tracks reachability and cost through the
 selected IPv4 /32 route from `shortest_paths` or Open/R. This applies to
-direct IGP routes to each advertised loopback. Open/R advertises only
-its configured loopback. A preferred static route, another client's route
+direct IGP routes to each advertised loopback. With tunnels, set
+`second_loopback` on `OpenRConfig` to a distinct IPv4 address. Open/R
+advertises both addresses together. A preferred static route, another client's route
 or an SR policy uses ordinary next-hop resolution. A default route alone
 cannot qualify a BGP next hop. A directly connected external peer follows
 the local port as soon as the router detects the failure.
@@ -217,7 +218,7 @@ domains:
 For Open/R alone use `forwarding: {routing: open_r, admission: none}`.
 Omit `decision_delay` and the AS numbers. Give each link a positive
 `delay` in both directions and capacity in both directions. Each router
-has one IPv4 loopback and learns routes to other loopbacks from its own
+has one IPv4 loopback (two with tunnels) and learns routes from its own
 link-state database. Both ends must advertise each other on matching
 ports. The cost is the larger of the two advertised metrics. A soft drain
 adds the domain's numeric increment on the sending side before comparison.
@@ -341,13 +342,24 @@ computes no paths. A question whose demands use no mesh takes no notice of the
 argument, and a question with meshes and no controller is refused.
 
 **What the controller gets.** `ControllerRequest` has the number of the read
-(`cycle`), its `time`, the `topology` and the `offers`. The topology is what the
-IGP knows at that instant: the links inside the AS that no end has detected
-down, with the metric each end advertises and the present capacity. An offer is
+(`cycle`), its `time`, the `topology` and the `offers`. With `shortest_paths` the topology
+includes the internal links that neither end has detected down, with the metric
+each end advertises. Both IGPs use current capacity. An offer is
 what a head sends into a mesh toward a tail at that instant, lost traffic
 included. A group without traffic has an offer of 0 and still gets tunnels. The
 callback is not called again until the topology or an offer changes. It returns
 strict paths over the given links, at most one tunnel per path.
+
+With Open/R the controller reads the first enabled router in name order
+in each original connected component of internal links. It takes only pairs
+of matching advertisements from that router's database. Both directions
+cost the larger of the two published metrics, including soft drain increments.
+A read can precede publication, delivery or resynchronization after a partition.
+The controller keeps that view, including stale links, until its next read.
+It never combines reports from opposite sides of a partition. The controller
+can learn of a change before SPF runs. Losing a tunnel at its head leaves
+the route to the second loopback in place. Like the first, that route waits
+`route_delete_delay` for removal when SPF finds no replacement.
 
 **When tunnels change.** The first read comes `controller_phase` after zero and
 the next ones every `controller_period`. The phase is a whole period for
@@ -397,7 +409,11 @@ cycle can come first, if it changes only faster routers. A cycle without
 changes has no event. A run does not converge while the controller has not yet
 read a change. A loss for want of a tunnel is `no_route`.
 
-Sim refuses meshes with `distributed_te`, `admission: controlled`, maintenance,
+Time questions check the selected routing modes before asking for controller
+or detection times. They support `centralized_te` on a mesh and
+`shortest_paths`, `open_r` or `bgp` on its domain. Maintenance with meshes
+requires Open/R and supports numeric soft drains. The controller follows
+its normal schedule during maintenance. Sim refuses `admission: controlled`,
 more than 63 meshes and heads with `switchover: true`. A forwarding capture
 reports `unsupported_capture_action`, because a table has no tunnels.
 

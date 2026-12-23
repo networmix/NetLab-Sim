@@ -8,6 +8,10 @@
   or `igp: open_r` under BGP. Restarting with a port down preserves the
   original recovery deadline at the peer. Reverting a metric keeps the
   scheduled publication. See [settings](docs/reference.md#openr-in-a-model).
+- With centralized meshes, Open/R advertises both loopbacks and delays
+  removing both routes. The controller reads one router's published
+  topology per initial IGP component, including soft metric increments.
+  Model checks selected routing modes before asking for timers.
 - `AgentOutput.table_pending` keeps a port change waiting for a calculation
   that spans several agent runs.
 - **Tunnels and their controller in time questions**. The demands of a

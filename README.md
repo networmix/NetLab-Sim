@@ -123,7 +123,9 @@ Use `-r -` to write the answer to stdout. [Standalone command options](https://g
   Local repair can redirect traffic before that route changes.
   Each neighbour detects an outage on its own timer. A restarting router
   sees a port that failed during the outage as down from the start.
-  A port change alone starts no Open/R installation timer.
+  A port change alone starts no Open/R installation timer. With tunnels,
+  Open/R advertises both loopbacks. The controller reads the published
+  adjacencies and costs, so a change can arrive too late for a cycle.
   [Open/R timers and example](docs/reference.md#openr-in-a-model)
 - **Track load, capacity and loss on a link.** Pass `loads=("DC1-PoP2",)` to
   `Outputs` for both directions of DC1–PoP2. Each run gives intervals for
