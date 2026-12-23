@@ -10,6 +10,19 @@
   scheduled publication. See [settings](docs/reference.md#openr-in-a-model).
 - `AgentOutput.table_pending` keeps a port change waiting for a calculation
   that spans several agent runs.
+- **Tunnels and their controller in time questions**. The demands of a
+  `centralized_te` mesh take strict SR tunnels, between second loopbacks that
+  BGP gives as next hops for their prefixes. `run(request, controller=...)`
+  calls a controller at every read of its cycle and installs the paths it
+  returns. The run records the period, the delay and the phase, and events name
+  the tunnels that fail and those that each cycle replaces. See
+  [Tunnels and their controller](docs/reference.md#tunnels-and-their-controller).
+- **SR policies that a controller owns**. A policy with `validate=False` keeps
+  its segment lists until the owner replaces them. `PolicyClient.sync` replaces
+  all of a client's policies on a device in one change. `PolicyByClass` picks a
+  policy by DSCP after the route is found. `End.B6.Encaps.Red` continues a path
+  with another policy, and a `persistent` End.X stays installed while its port
+  is down. See [SR policy groups](docs/reference.md#sr-policy-groups).
 
 ### Changed
 
@@ -20,6 +33,9 @@
   rises from 3200 to 43800 Gb/s·ms at a BGP decision delay of 10 ms and
   from 18800 to 52000 Gb/s·ms at 200 ms. Both IGPs update recursive
   forwarding on route replacement without waiting for BGP.
+- With `local_repair`, a head also skips a segment list whose first port it
+  sees down, as it already did for the next hops of a route. Before, the
+  traffic of that list was lost until the next table.
 
 ### Fixed
 
@@ -31,6 +47,14 @@
   during the outage as down from the start. Open/R adds no flap penalty.
   Losing an established neighbour flushes pending metric and adjacency
   changes even before that neighbour's first publication.
+- Tunnels of one demand that share an overloaded link now divide its capacity
+  by highest averages, as different demands do. Before, the first tunnel took
+  all it asked for and the others the rest: 16 and 8 of 24 instead of 12 and 12.
+- Traffic that leaves an SRv6 tunnel for a port that is down is now lost on
+  that link, as other traffic is. Before, traffic reports placed the loss on
+  the router.
+- Replacing an SR policy with one that has fewer segment lists raised
+  `IndexError`.
 
 ## 0.2.6 - 2026-12-23
 

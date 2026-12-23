@@ -35,8 +35,9 @@ END_DT6 = 5
 END_DX4 = 6
 END_DX6 = 7
 END_B6_ENCAPS = 8
+END_B6_ENCAPS_RED = 9
 
-SUPPORTED_BEHAVIORS = frozenset({END, END_X, END_DT46})
+SUPPORTED_BEHAVIORS = frozenset({END, END_X, END_DT46, END_B6_ENCAPS_RED})
 
 # Flavors are bit flags (RFC 8986 §4.16, RFC 9800 §4).
 PSP = 1
@@ -166,6 +167,11 @@ class LocalSid:
     request_id: str | None = None
     adjacency_up: bool = True
     """Derived: the bound adjacency is usable; the srv6-local row is installed only then."""
+    policy: tuple[int, int] | None = field(default=None, repr=False)
+    """End.B6.Encaps.Red: the (color, endpoint) of this device's policy it applies."""
+    persistent: bool = field(default=False, repr=False)
+    """End.X / uA: stay installed, with ``adjacency_up`` left alone, while the
+    adjacency is down. Its packets are then lost on the port."""
 
 
 @record
@@ -281,6 +287,11 @@ class SrPolicy:
     bsid: int | None = None
     candidate_paths: tuple[CandidatePath, ...] = ()
     fallback: int = FALLBACK_IGP
+    validate: bool = field(default=True, repr=False)
+    """False installs every segment list that can be encoded and keeps it until
+    the owner replaces it: the headend checks no SID and withdraws nothing. The
+    device's ``local_repair`` still skips a list whose first adjacency is down.
+    Its lists keep the order they are written in, so the first one wins a tie."""
 
     @property
     def key(self) -> tuple[int, int]:
@@ -368,6 +379,21 @@ class PolicyRef:
     endpoint: int
 
 
+@record
+class PolicyByClass:
+    """Per-flow steering (RFC 9256 section 8.6): a next hop that is an array of
+    policies to one endpoint. The route is found first; the packet's DSCP then
+    picks the policy. A DSCP without a row is dropped as ``POLICY_DOWN``."""
+
+    endpoint: int
+    colors: tuple[tuple[int, int], ...]
+    """``(DSCP, color)`` rows."""
+
+    def policy(self, dscp: int) -> PolicyRef | None:
+        color = dict(self.colors).get(dscp)
+        return None if color is None else PolicyRef(color, self.endpoint)
+
+
 # ---------------------------------------------------------------------------
 # Drop and rejection reasons (strings, as in forwarding.py)
 # ---------------------------------------------------------------------------
@@ -412,6 +438,8 @@ def behavior_name(behavior: int) -> str:
         return 'End.DX6'
     if behavior == END_B6_ENCAPS:
         return 'End.B6.Encaps'
+    if behavior == END_B6_ENCAPS_RED:
+        return 'End.B6.Encaps.Red'
     return str(behavior)
 
 
@@ -422,8 +450,8 @@ def check_behavior(behavior: int, flavors: int) -> str | None:
         return UNSUPPORTED_BEHAVIOR
     if flavors & ~SUPPORTED_FLAVORS:
         return UNSUPPORTED_FLAVOR
-    if behavior == END_DT46 and flavors & (PSP | USD):
-        return UNSUPPORTED_FLAVOR  # a terminal behaviour has no SRH-popping flavor
+    if behavior in (END_DT46, END_B6_ENCAPS_RED) and flavors & (PSP | USD):
+        return UNSUPPORTED_FLAVOR  # neither behaviour pops the received SRH
     return None
 
 
@@ -436,6 +464,7 @@ __all__ = [
     'END_DX4',
     'END_DX6',
     'END_B6_ENCAPS',
+    'END_B6_ENCAPS_RED',
     'SUPPORTED_BEHAVIORS',
     'PSP',
     'USP',
@@ -480,6 +509,7 @@ __all__ = [
     'Srv6Policies',
     'Srv6Encap',
     'PolicyRef',
+    'PolicyByClass',
     'behavior_name',
     'check_behavior',
 ]
@@ -695,9 +725,15 @@ def add_local_sid(
     owner: ClientId = STATIC,
     locator: str | None = None,
     request_id: str | None = None,
+    policy: tuple[int, int] | None = None,
+    persistent: bool = False,
     **options: Any,
 ) -> tuple[NetworkState, LocalSid]:
     require_behavior(behavior, flavors, **options)
+    if (policy is None) == (behavior == END_B6_ENCAPS_RED):
+        raise ValueError('End.B6.Encaps.Red, and no other behavior, names a policy')
+    if persistent and behavior != END_X:
+        raise ValueError('only End.X can be persistent')
     dev = state.devices[device]
     db = dev.srv6_sids or Srv6Sids()
     value = ipv6(sid) if sid is not None else None
@@ -727,6 +763,7 @@ def add_local_sid(
                 and old.nexthop == (ipv6(nexthop) if nexthop is not None else None)
                 and old.owner == owner
                 and old.request_id == request_id
+                and old.persistent == persistent
                 and contains(loc.block if is_csid(structure) else loc.prefix, old.sid)
             ):
                 return state, old
@@ -742,6 +779,8 @@ def add_local_sid(
                 if behavior == END_X
                 else 'terminal'
                 if behavior == END_DT46
+                else 'bsid'
+                if behavior == END_B6_ENCAPS_RED
                 else 'client'
             )
             index = (
@@ -760,7 +799,9 @@ def add_local_sid(
         interface,
         ipv6(nexthop) if nexthop is not None else None,
         request_id,
-        behavior != END_X,
+        behavior != END_X or persistent,
+        policy,
+        persistent,
     )
     old = db.sids.get(value)
     if old is not None:
@@ -890,6 +931,7 @@ def put_policy(
     *,
     replace_existing: bool = False,
     locator: str | None = None,
+    check: bool = True,
 ) -> NetworkState:
     check_policy(policy)
     if policy.owner != client:
@@ -905,6 +947,10 @@ def put_policy(
         return state
     if old is not None and not replace_existing:
         raise ValueError('policy exists; use replace')
+    states = table.states
+    if old is not None and policy.key in states:
+        # The lists found valid are positions in the old policy's paths.
+        states = states.set(policy.key, replace(states[policy.key], valid_lists=()))
     # Candidate identities cannot be claimed by two clients on one headend.
     wanted = {
         (p.protocol_origin, p.originator, p.discriminator)
@@ -941,12 +987,37 @@ def put_policy(
         ):
             raise ValueError('BSID collision')
         bsids = bsids.set(policy.bsid, policy.key)
-    new = replace(table, policies=table.policies.set(policy.key, policy), bsids=bsids)
+    new = replace(
+        table,
+        policies=table.policies.set(policy.key, policy),
+        states=states,
+        bsids=bsids,
+    )
     candidate = replace(
         state, devices=state.devices.set(device, replace(dev, srv6_policies=new))
     )
-    require_valid(candidate)
+    if check:
+        require_valid(candidate)
     return candidate
+
+
+def sync_policies(
+    state: NetworkState, device: str, client: ClientId, policies: Iterable[SrPolicy]
+) -> NetworkState:
+    """Make *policies* all that *client* owns on the device, as one change."""
+    wanted = {policy.key: policy for policy in policies}
+    table = state.devices[device].srv6_policies or Srv6Policies()
+    for key, policy in table.policies.sorted_items():
+        if policy.owner == client and key not in wanted:
+            state = delete_policy(state, device, client, key)
+    before = state
+    for _, policy in sorted(wanted.items()):
+        state = put_policy(
+            state, device, client, policy, replace_existing=True, check=False
+        )
+    if state is not before:
+        require_valid(state)
+    return state
 
 
 def delete_policy(
@@ -1300,10 +1371,29 @@ def consumers_affected(old: NetworkState, new: NetworkState) -> set[str]:
         return view_consumers
     consumers = consumer_index(old, new)
     if global_change:
-        return set(consumers) | view_consumers
+        return view_consumers | {
+            name
+            for name in consumers
+            if validates_policies(new.devices[name])
+            or name in delta.changed
+            and _own_inputs(old.devices[name]) != _own_inputs(new.devices[name])
+        }
     return view_consumers | {
-        name for name in consumers if _uses_devices(new.devices[name], scoped_devices)
+        name
+        for name in consumers
+        if validates_policies(new.devices[name])
+        and _uses_devices(new.devices[name], scoped_devices)
     }
+
+
+def validates_policies(dev: DeviceState) -> bool:
+    """Whether ports and other devices can change this device's policy states."""
+    table = dev.srv6_policies
+    return table is not None and any(p.validate for p in table.policies.values())
+
+
+def _own_inputs(dev: DeviceState) -> tuple[Any, ...]:
+    return dev.srv6_sids, policy_inputs(dev.srv6_policies)
 
 
 def _uses_devices(dev: DeviceState, changed: set[str]) -> bool:
@@ -1381,7 +1471,9 @@ def policy_programs(table: Srv6Policies | None) -> PMap[tuple[int, int], PolicyP
                     -policy.candidate_paths[item[0]].segment_lists[item[1]].weight,
                     policy.candidate_paths[item[0]].segment_lists[item[1]].name or '',
                     item[1],
-                ),
+                )
+                if policy.validate
+                else item[1],
             )
         )
         programs.append(
@@ -1649,6 +1741,8 @@ class _PolicyValidator:
             # packet at each behavior, as in the FLUID interpreter.
             result = fw.local_sid(replace(packet, hop_limit=255), sid)
             self.query(owner, 'behavior', packet.dst, result.reason or result.action)
+            if result.action == fw.POLICY_ENCAP:
+                return UNSUPPORTED_BEHAVIOR  # what follows is another policy's path
             if result.action == fw.DROP:
                 return result.reason or PATH_UNREACHABLE
             if result.packet is None:
@@ -1892,6 +1986,9 @@ def derive_policy_states(state: NetworkState, device: str) -> Srv6Policies | Non
                     continue
                 try:
                     wire = compress(encoded)
+                    if not policy.validate:
+                        valid.append((pi, li, wire))
+                        continue
                     reachable, deps = resolve_first_entry(
                         DeviceContext(state, device), settings, Srv6Encap(wire)
                     )

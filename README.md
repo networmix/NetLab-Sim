@@ -135,8 +135,8 @@ Use `-r -` to write the answer to stdout. [Standalone command options](https://g
   [Maintenance and gates](https://github.com/networmix/NetLab-Sim/blob/v0.2.6/docs/reference.md#maintenance-and-gates) ·
   [Run and build models from the command line](https://github.com/networmix/NetLab/blob/v0.8.0/README.md#run-and-build-models-from-the-command-line)
 
-The public interface is `netlab_sim.frontend` (`run`, `Outputs` and
-`GateRequest`) and `netlab-sim run`. The `model` extra requires
+The public interface is `netlab_sim.frontend` (`run`, `Outputs`, `GateRequest`
+and `ControllerRequest`) and `netlab-sim run`. The `model` extra requires
 `netlab-model>=0.3.3,<0.4`. Sim runs time questions without NetGraph.
 Time questions install every eligible equal-cost next hop, including
 parallel links, unless a BGP domain sets `multipath: false`. Demands that NetLab-Model discards, such as a demand

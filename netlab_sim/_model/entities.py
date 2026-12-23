@@ -509,6 +509,17 @@ class PolicyClient(_DeviceClient):
             'delete_policy',
         )
 
+    def sync(self, policies: Iterable[srv6.SrPolicy]) -> None:
+        """Make *policies* all that this client owns here, in one change."""
+        rows = tuple(policies)
+        self._sr_update(
+            lambda state: (
+                srv6.sync_policies(state, self.device.name, self.client, rows),
+                None,
+            ),
+            'sync_policies',
+        )
+
     def set_steering(self, rules: Iterable[srv6.SteeringRule]) -> None:
         rows = tuple(rules)
         self._sr_update(

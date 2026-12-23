@@ -720,7 +720,11 @@ def _derive_srv6_local(dev: DeviceState, scope: set[str] | None) -> DeviceState:
     sids = db.sids
     rows = []
     for value, sid in db.sids.sorted_items():
-        if sid.behavior == srv6.END_X and (scope is None or sid.interface in scope):
+        if (
+            sid.behavior == srv6.END_X
+            and not sid.persistent
+            and (scope is None or sid.interface in scope)
+        ):
             node = (
                 dev.interfaces.get(sid.interface) if sid.interface is not None else None
             )
@@ -1003,7 +1007,7 @@ def _resolver_interfaces_changed(old: DeviceState, new: DeviceState) -> bool:
         return False
     # Published Open/R host routes use the port even when it is down.
     # Only adding or removing that port changes their resolution.
-    return new.srv6_policies is not None or any(
+    return srv6.validates_policies(new) or any(
         nh.interface in affected
         and (
             route.source != OPEN_R

@@ -440,11 +440,21 @@ class _PacketState(NamedTuple):
 _Vertex = tuple[str, _PacketState]
 
 
+_Entry = tuple[_Vertex, int]
+"""One of a claim's ways onto an edge: a router's leg for one packet state."""
+
+_Limits = dict[int, dict[_Entry | None, int]]
+"""The units that may pass on binding edges, by entry. None stands for the
+entries without a limit of their own, which take what is left in walk order."""
+
+
 class _Transmission(NamedTuple):
     edge_id: int
     frame_size: int
     offered: Fraction
     carried: Fraction
+    entry: _Entry | None = None
+    """None if the leg cannot be used at all."""
 
 
 @record
@@ -1050,14 +1060,15 @@ def walk_class(
     step: _Step | None = None,
     dscp: int = 0,
     units: int | None = None,
-    allowances: dict[int, int] | None = None,
+    allowances: _Limits | None = None,
     expanded: dict[_Vertex, _Decision] | None = None,
     demand_id: str = '',
     endpoints: FlowEndpoints | None = None,
 ) -> ClassResult:
     """Walk one class, propagating original payload fractions (packet rate).
 
-    ``allowances`` gives a claim's passing quanta on binding directions.
+    ``allowances`` gives the passing quanta of a claim's entries on binding
+    directions. Two tunnels over one edge are two entries.
     Components run in topological order, with stable vertex and leg order.
 
     ``step`` is the SR expansion seam. It must be a pure finite derivation of
@@ -1151,7 +1162,7 @@ def walk_class(
 
     delivered = zero
     drops: dict[tuple[str, str], Fraction] = defaultdict(Fraction)
-    remaining = dict(allowances or {})
+    remaining = {edge: dict(entries) for edge, entries in (allowances or {}).items()}
     # History cannot matter after leaving a component. The acyclic path
     # merges all arrivals before splitting and need not track a path.
     for ci in reversed(range(len(comps))):
@@ -1203,9 +1214,10 @@ def walk_class(
                     drops[(terminal.reason, v[0])] += share
             if action == fw.DROP:
                 continue
-            for e, share in zip(egress, leg_shares, strict=True):
+            for leg, (e, share) in enumerate(zip(egress, leg_shares, strict=True)):
                 if not share:
                     continue
+                entry = v, leg
                 edges[e.edge_id] += share
                 successor = (e.peer, e.packet_state)
                 where = _edge_loc(e.edge_id)
@@ -1219,9 +1231,11 @@ def walk_class(
                     )
                     continue
                 carried_share = share
-                if units is not None and e.edge_id in remaining:
-                    passing = min(int(share * units), remaining[e.edge_id])
-                    remaining[e.edge_id] -= passing
+                left = remaining.get(e.edge_id, {})
+                row = entry if entry in left else None
+                if units is not None and row in left:
+                    passing = min(int(share * units), left[row])
+                    left[row] -= passing
                     carried_share = Fraction(passing, units)
                     excess = share - carried_share
                     if excess:
@@ -1229,7 +1243,7 @@ def walk_class(
                         observe(e.packet_state.policies, fw.CONGESTION, where, excess)
                 carried[e.edge_id] += carried_share
                 transmissions.append(
-                    _Transmission(e.edge_id, e.frame_size, share, carried_share)
+                    _Transmission(e.edge_id, e.frame_size, share, carried_share, entry)
                 )
                 if trail and units is not None and carried_share < share:
                     paths.add(trail)
@@ -1515,6 +1529,7 @@ class _FlowUnits(NamedTuple):
     drops: dict[tuple[str, str], int]
     wire: tuple[dict[int, float], dict[int, float]]
     policies: tuple
+    walk: ClassResult | SourceResult | None
 
 
 def _excused_addresses(state: NetworkState) -> set[tuple[int, int]]:
@@ -1528,6 +1543,45 @@ def _excused_addresses(state: NetworkState) -> set[tuple[int, int]]:
             addresses.update((AddressFamily.IPV4, addr) for addr, _ in port.config.ipv4)
             addresses.update((AddressFamily.IPV6, addr) for addr, _ in port.config.ipv6)
     return down - live
+
+
+def _in_series(entries: list[_Entry], decisions: dict[_Vertex, _Decision]) -> bool:
+    """Whether traffic of one entry comes to another one later on its way."""
+    others = {vertex for vertex, _ in entries}
+    work = list(entries)
+    seen: set[_Vertex] = set()
+    while work:
+        vertex, leg = work.pop()
+        edge = decisions[vertex][2][leg]
+        successor = edge.peer, edge.packet_state
+        if edge.blocked is not None or successor in seen or successor not in decisions:
+            continue
+        if successor in others:
+            return True
+        seen.add(successor)
+        work += ((successor, i) for i in range(len(decisions[successor][2])))
+    return False
+
+
+def _route(
+    entry: _Entry, decisions: dict[_Vertex, _Decision]
+) -> tuple[tuple[str, int], ...]:
+    """The routers and edges that an entry goes over, until its traffic splits."""
+    vertex, leg = entry
+    hops: list[tuple[str, int]] = []
+    seen: set[_Vertex] = set()
+    while True:
+        seen.add(vertex)
+        edge = decisions[vertex][2][leg]
+        hops.append((edge.peer, edge.edge_id))
+        vertex, leg = (edge.peer, edge.packet_state), 0
+        if (
+            edge.blocked is not None
+            or vertex in seen
+            or vertex not in decisions
+            or len(decisions[vertex][2]) != 1
+        ):
+            return tuple(hops)
 
 
 def _integral(walk: ClassResult | SourceResult, units: int) -> bool:
@@ -1623,7 +1677,7 @@ def derive_placement(
         d: Demand,
         sources: dict[str, Fraction],
         units: int | None = None,
-        limits: dict[int, int] | None = None,
+        limits: _Limits | None = None,
     ) -> ClassResult:
         return walk_class(
             state,
@@ -1686,7 +1740,28 @@ def derive_placement(
             cached if cached is not None and unit_walk == cached else unit_walk
         )
 
-    def rates(d: Demand, limits: dict[int, int]) -> _FlowUnits:
+    def split_entries(d: Demand, edge: int, passing: int) -> dict[_Entry | None, int]:
+        """Divide a demand's passing units on an edge among its entries there."""
+        support = trial[d.id].walk
+        sent: dict[_Entry, int] = {}
+        for t in support.transmissions if support is not None else ():
+            if t.edge_id == edge and t.entry is not None:
+                sent[t.entry] = sent.get(t.entry, 0) + int(t.offered * sizes[d.id])
+        entries = sorted(sent)
+        if len(entries) < 2:
+            return {None: passing}
+        decisions = geometry.setdefault(class_key(d), {})
+        if any(vertex not in decisions for vertex, _ in entries):
+            walk(d, {d.source: Fraction(1)}, sizes[d.id])  # The support was cached.
+        if _in_series(entries, decisions):
+            return {None: passing}
+        # By the names of the routers ahead, as next hops are. A packet state
+        # holds SIDs, whose values follow the order of a router's ports.
+        entries.sort(key=lambda entry: _route(entry, decisions))
+        shares = _highest_averages(passing, [sent[entry] for entry in entries])
+        return dict(zip(entries, shares, strict=True))
+
+    def rates(d: Demand, limits: _Limits) -> _FlowUnits:
         count = sizes[d.id]
         rate = float(count * quantum)
         if d.mode == HASH:
@@ -1694,8 +1769,8 @@ def derive_placement(
             outcomes = {} if state.srv6_consumers or d.steer is not None else None
             caps = [float('inf')] * n if limits else None
             if caps is not None:
-                for e, value in limits.items():
-                    caps[e] = value
+                for e, entries in limits.items():
+                    caps[e] = sum(entries.values())
             hash_views = views
             if scoped:
                 from netlab_sim._model.network import _View
@@ -1721,6 +1796,7 @@ def derive_placement(
                 {key: int(v) for key, v in dr.items()},
                 wire,
                 tuple((*k, v * factor) for k, v in sorted((outcomes or {}).items())),
+                None,
             )
         key = class_key(d)
         result: ClassResult | SourceResult = supports[key].get(d.source) or classes[key]
@@ -1740,13 +1816,15 @@ def derive_placement(
             {(r, w): int(fr * count) for r, w, fr in result.drops},
             _wire_rates(result, payload, rate),
             _scaled_outcomes(result, rate),
+            result,
         )
 
     for priority, group in groupby(active, key=lambda d: d.priority):
         members = list(group)
         row_of = {d.id: d.claim if d.claim is not None else d.id for d in members}
         source_of = {d.id: d.source for d in members}
-        reductions: dict[str, dict[int, int]] = {}
+        by_id = {d.id: d for d in members}
+        reductions: dict[str, _Limits] = {}
         trial = {d.id: rates(d, {}) for d in members}
         seen: set[tuple] = set()
         contenders: set[str] = set()
@@ -1768,7 +1846,7 @@ def derive_placement(
                         arrivals.setdefault(e, {}).setdefault(row_of[d.id], []).append(
                             (d.id, count)
                         )
-            next_limits: dict[str, dict[int, int]] = {}
+            next_limits: dict[str, _Limits] = {}
             for e, rows in arrivals.items():
                 claims = sorted(rows.items())
                 asks = [sum(count for _, count in sources) for _, sources in claims]
@@ -1800,12 +1878,14 @@ def derive_placement(
                                 strict=True,
                             ):
                                 if passing < count:
-                                    next_limits.setdefault(name, {})[e] = passing
+                                    next_limits.setdefault(name, {})[e] = split_entries(
+                                        by_id[name], e, passing
+                                    )
             if reductions == next_limits:
                 settled = True
                 break
             signature = tuple(
-                (name, tuple(sorted(limits.items())))
+                (name, tuple((e, tuple(limits[e].items())) for e in sorted(limits)))
                 for name, limits in sorted(next_limits.items())
             )
             if signature in seen:
