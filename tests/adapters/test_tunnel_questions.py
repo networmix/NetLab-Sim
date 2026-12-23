@@ -775,11 +775,32 @@ def test_controller_uses_published_maximum_during_flooding():
     assert volumes(run)['gold'] == 20 * 31070
 
 
-@pytest.mark.parametrize('phase, cycle', [(21, 2), (22, 1)])
-def test_controller_reads_at_e1_after_the_publication_crosses_one_link(phase, cycle):
+def test_an_isolated_router_cannot_hide_a_cut_in_the_rest_of_the_domain():
+    doc = document(horizon=120000)
+    doc['domains']['wan']['forwarding']['igp'] = 'open_r'
+    doc['network']['links']['P1-E2'] = {
+        'ends': ['P1', 'E2'],
+        'metric': 16,
+        'delay': 1,
+        'capacity': 200,
+    }
+    cuts = {'P1-E1': 0, 'P2-E1': 0, 'P1-E2': 5000}
+    doc['failures'] = {name: {'links': name, 'effect': 'down'} for name in cuts}
+    doc['questions']['loss']['outages'] = [
+        {'failures': name, 'start': start} for name, start in cuts.items()
+    ]
+    paths = PATHS | {('gold', 'R', 'E2'): ('R P2 E2', 'R P1 E2')}
+    run, controller = ask(doc, paths)
+    link = controller.link['P1', 'E2']
+    assert link not in {e.link for e in controller.asked[-1].topology}
+    assert volumes(run)['gold'] == 40 * 1082 + 20 * (31050 - 5000)
+
+
+@pytest.mark.parametrize('phase, cycle', [(20, 2), (21, 1), (22, 1)])
+def test_controller_sees_the_publishing_router_before_the_first_flood_hop(phase, cycle):
     doc = open_r_cut('R-P1', controller_phase=phase)
     run, controller = ask(doc)
-    # P1 publishes at 21. Only a read at or after 22 sees the loss at E1.
+    # P1 publishes at 21. E1 receives the publication at 22.
     changed = controller.asked[-1]
     assert changed.cycle == cycle
     assert controller.link['R', 'P1'] not in {e.link for e in changed.topology}
@@ -808,3 +829,17 @@ def test_controller_reads_soft_costs_only_after_publication():
         (r.cycle, [e.metric for e in r.topology if e.link == link])
         for r in controller.asked
     ] == [(0, [1, 1]), (2, [101, 101]), (4, [1, 1])]
+
+
+def test_rebooted_egress_waits_for_both_ibgp_paths_before_reopening():
+    doc = document(horizon=100000)
+    doc['domains']['wan']['forwarding']['igp'] = 'open_r'
+    doc['network']['links']['P1-E1']['capacity'] = 200
+    doc['failures'] = {'off': {'nodes': 'E1', 'effect': 'down'}}
+    doc['questions']['loss']['outages'] = [{'failures': 'off', 'start': 0, 'end': 5000}]
+    run, controller = ask(doc)
+    # E1 has no neighbours at 30 s. The rest of the domain still has E2.
+    assert controller.link['P2', 'E2'] in {e.link for e in controller.asked[1].topology}
+    # E1 can reach R at 61583. R can reach E1 at 61585. Two hops, one
+    # decision and one FIB update later R sends to E1, without tunnels.
+    assert volumes(run)['gold'] == 40 * (1082 + 91050 - 61647)

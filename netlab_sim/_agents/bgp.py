@@ -64,6 +64,8 @@ class BgpConfig:
     decision_delay: SimTime = 0
     """From noticing a change to a new table and the UPDATEs that report it."""
     tunnels: TunnelSteering | None = None
+    active_ports: frozenset[str] | None = None
+    """External ports to open locally. By default the lower address opens."""
 
     def __post_init__(self) -> None:
         for name in ('asn', 'drain_asn'):
@@ -237,7 +239,7 @@ class BgpAgent:
     def _opening(
         self, ctx: c.AgentContext, live: list[c.ConnectionView]
     ) -> tuple[c.SessionOp, ...]:
-        """Open what is missing. The end with the lower address does it."""
+        """Open missing sessions on the active side."""
         cfg: BgpConfig = self.config.params
         busy = {
             view.local.scope or view.remote.address
@@ -253,13 +255,25 @@ class BgpAgent:
         opening: list[c.SessionOp] = []
         for peer in cfg.peers:
             local, remote = self._local(ctx, peer), remotes.get(peer)
-            if (
-                peer not in busy
-                and remote is not None
-                and local.address < remote.address
-            ):
-                # No timeout: a session waits until there is a path to its peer.
-                opening.append(c.SessionOp(c.OPEN_OP, local, remote, timeout=None))
+            if peer in busy or remote is None:
+                continue
+            active = (
+                peer in cfg.active_ports
+                if isinstance(peer, str) and cfg.active_ports is not None
+                else local.address < remote.address
+            )
+            if active:
+                # The arbitrary choice of active opener must not let iBGP
+                # start before the other loopback has a return path.
+                opening.append(
+                    c.SessionOp(
+                        c.OPEN_OP,
+                        local,
+                        remote,
+                        timeout=None,
+                        require_return_path=isinstance(peer, int),
+                    )
+                )
         return tuple(opening)
 
     # -- decision ---------------------------------------------------------------

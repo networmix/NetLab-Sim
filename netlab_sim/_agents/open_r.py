@@ -116,7 +116,7 @@ class Peer:
     up: bool
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(frozen=True, slots=True, order=True)
 class Edge:
     port: str
     peer: int
@@ -130,6 +130,26 @@ class Publication:
     version: tuple[int, int]
     edges: tuple[Edge, ...]
     second_loopback: int | None = None
+
+    def newer_than(self, other: Publication) -> bool:
+        """KvStoreUtil.cpp:400-458. One origin per key, no TTL updates.
+
+        The generation and sequence form the version. Compare the structured
+        payload in field order for a tie, since this profile has no wire codec.
+        """
+        if self is other:
+            return False
+        return (
+            self.version,
+            self.origin,
+            self.edges,
+            -1 if self.second_loopback is None else self.second_loopback,
+        ) > (
+            other.version,
+            other.origin,
+            other.edges,
+            -1 if other.second_loopback is None else other.second_loopback,
+        )
 
 
 @dataclass(frozen=True, slots=True)
@@ -605,7 +625,7 @@ def _flood(
             if pub.origin == source:
                 continue
             existing = db.get(pub.origin)
-            if existing is None or pub.version > existing.version:
+            if existing is None or pub.newer_than(existing):
                 db = db.set(pub.origin, pub)
                 changes[pub.origin] = chosen.get(port)
     full = ()

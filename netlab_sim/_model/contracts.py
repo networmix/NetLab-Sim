@@ -664,6 +664,8 @@ class SessionOp:
     remote: Endpoint | None = None
     connection: int | None = None
     timeout: SimTime | None = 30
+    require_return_path: bool = False
+    """Wait for both paths and use the longer delay when opening."""
 
     def __post_init__(self) -> None:
         if self.kind not in _SESSION_OPS:
@@ -836,6 +838,16 @@ class ConnectionState:
     """Close requested; accepted messages drain before DOWN/CLOSED."""
     left: tuple[int, ...] = ()
     """The ends that have left: 0 for ``a``, 1 for ``b``."""
+    require_return_path: bool = False
+
+    def opening_delay(self) -> SimTime | None:
+        if not self.a_to_b_reachable:
+            return None
+        if not self.require_return_path:
+            return self.a_to_b_delay
+        if self.b_to_a_reachable:
+            return max(self.a_to_b_delay, self.b_to_a_delay)
+        return None
 
 
 @record

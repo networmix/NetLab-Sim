@@ -532,6 +532,10 @@ class ModelNetwork:
                 asn=bgp.asn[node],
                 loopback=self.ips[node],
                 ports=tuple(port for _, port in sorted(ports[node])),
+                # Generated link-local addresses change when a node is renamed.
+                active_ports=frozenset(
+                    port for far, port in ports[node] if bgp.asn[node] < bgp.asn[far]
+                ),
                 mesh=tuple(self.ips[far] for far in sorted(mesh[node])),
                 multipath=self.multipath,
                 drain_asn=bgp.drain_asn,

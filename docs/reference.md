@@ -107,7 +107,15 @@ at both ends with `Interface.configure`.
 There is no routing policy: every path is accepted and passed on, so any AS
 carries transit traffic. There are no hold, connect-retry or advertisement
 timers. MED, ORIGIN, communities, route reflection and IPv6 prefixes are not
-modelled. A session opens in one path delay.
+modelled. Opening an internal session waits for paths between the loopbacks
+in both directions, then takes the longer of those two path delays. The
+lower address initiates, so using just its forward path would make a restart
+depend on the address assignment. An external session opens in one forward
+path delay. By default the lower address initiates it too. With `active_ports`,
+only the listed external ports initiate. Configure one active end per link.
+In model questions the lower AS number initiates, so renaming a router
+cannot swap the opener when the model assigns link-local addresses.
+Once open, each direction carries updates with its own delay.
 
 ### SR policy groups
 
@@ -360,14 +368,24 @@ included. A group without traffic has an offer of 0 and still gets tunnels. The
 callback is not called again until the topology or an offer changes. It returns
 strict paths over the given links, at most one tunnel per path.
 
-With Open/R the controller reads the first enabled router in name order
-in each original connected component of internal links. It takes only pairs
-of matching advertisements from that router's database. Both directions
-cost the larger of the two published metrics, including soft drain increments.
-A read can precede publication, delivery or resynchronization after a partition.
-The controller keeps that view, including stale links, until its next read.
-It never combines reports from opposite sides of a partition. The controller
-can learn of a change before SPF runs. Losing a tunnel at its head leaves
+With Open/R the controller can reach every enabled router in the domain,
+even across a data-plane partition. At each read it combines their databases.
+For each origin it takes the newest whole publication, including one with no
+edges. Only matching advertisements at both ends make a link. Both directions
+cost the larger metric, including soft drain increments. A read can precede
+publication or precede SPF. The snapshot lasts until the next read.
+
+If every router is off the snapshot is empty. A disabled router contributes
+no database. Its last publication may survive in enabled routers until
+superseded or the last copy disappears. This profile has no TTL expiry.
+A neighbour's withdrawal alone removes their link. An empty database on
+restart contributes nothing. A stale copy cannot displace a newer one.
+The version compares restart generation first and then sequence, so the first
+local publication after a restart beats the old generation. As in KvStore,
+ties compare origin then value. Here each key has one writer, values compare
+by the ordered edges then the second loopback, and there are no TTL updates.
+
+Losing a tunnel at its head leaves
 the route to the second loopback in place. Like the first, that route waits
 `route_delete_delay` for removal when SPF finds no replacement.
 

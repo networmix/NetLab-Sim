@@ -237,3 +237,15 @@ def test_all_single_failures(size):
             assert normalized_fibs(sim.network, name) == normalized_fibs(
                 oracle.network, name
             ), (cut, name)
+
+
+def test_publication_order_prefers_a_new_withdrawal_to_an_old_link():
+    edge = Edge('a', ip(1), 'b', 1)
+    old = Publication(ip(0), (1, 7), (edge,))
+    new = Publication(ip(0), (2, 1), ())
+    tied = Publication(ip(0), (1, 7), ())
+    assert new.newer_than(old)
+    assert not old.newer_than(new)
+    assert old.newer_than(tied)
+    assert not tied.newer_than(old)
+    assert not old.newer_than(old)

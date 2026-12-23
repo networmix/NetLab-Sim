@@ -270,8 +270,24 @@ CASES = {
     ),
     # Leaves noticed the failure and moved to spine 2. Spine 1 comes back with an
     # empty table just before spine 2 fails.
+    # The spine opens at 25. At 30 the leaves send their tables, which
+    # reach its pending decision at 36. Installation takes another 50.
     'router back without its table': (
         FABRIC,
+        {'S1': (0, 25), 'S2': 26},
+        (),
+        {},
+        5640,
+        [
+            (0, 20, 'down'),
+            (25, 26, 'no_route'),
+            (26, 46, 'down'),
+            (26, 86, 'no_route'),
+        ],
+    ),
+    # When the leaves open at 30, the spine gets the routes at 52.
+    'router back with active leaves': (
+        FABRIC.but({'S1': 65100, 'S2': 65100}),
         {'S1': (0, 25), 'S2': 26},
         (),
         {},
@@ -452,3 +468,17 @@ def test_internal_port_opens_one_fib_window_with_its_spf_table():
     doc['domains']['net']['spf_delay'] = 30
     # The internal port waits for SPF at 50. No separate window at 20.
     assert losses(solve(doc)) == (80 * 100, [(0, 100, 'down')])
+
+
+@pytest.mark.parametrize('destination', ['X', 'A'])
+def test_external_restart_is_independent_of_generated_addresses(destination):
+    net = Net(
+        {'R': 65000, 'E1': 65000, 'E2': 65000, destination: 65100},
+        {'R-E1': 10, 'R-E2': 10, f'E1-{destination}': None, f'E2-{destination}': None},
+        ('R', destination),
+    )
+    doc = document(net, outages={destination: (0, 500)})
+    doc['domains']['net']['forwarding']['igp'] = 'open_r'
+    # External open, then external and internal updates. Each takes
+    # one link and a decision, after the initial decision at the exit.
+    assert losses(solve(doc)) == (80 * 93, [(500, 593, 'no_route')])

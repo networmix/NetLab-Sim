@@ -998,14 +998,15 @@ class TransportRuntime:
                 generation,
                 b_local=op.remote,
                 timeout=op.timeout,
+                require_return_path=op.require_return_path,
                 a_interface=node.name,
                 a_interface_generation=node.generation,
             )
             conn = self._derive(state, conn)
-            if conn.a_to_b_reachable:
+            if (delay := conn.opening_delay()) is not None:
                 future(
                     self.sim.env.now,
-                    conn.a_to_b_delay,
+                    delay,
                     state.devices[device].agents[agent].config.processing_delay,
                 )
             self._publish(
@@ -1222,13 +1223,11 @@ class TransportRuntime:
                     runtime.timer = self._deadline(
                         conn, lambda cid=cid: self._expire(cid)
                     )
-                if conn.a_to_b_reachable:
+                if (delay := conn.opening_delay()) is not None:
                     if runtime.handshake is None:
                         owner = _agent(delta.new, conn.a_device, conn.a_agent)
                         assert owner is not None
-                        target = future(
-                            time, conn.a_to_b_delay, owner.config.processing_delay
-                        )
+                        target = future(time, delay, owner.config.processing_delay)
                         listener = delta.new.transport.listeners.get(
                             _key(conn.b_device, conn.b_local)
                         )
@@ -1272,7 +1271,7 @@ class TransportRuntime:
         runtime = self._sessions[cid]
         runtime.handshake = None
         derived = self._derive(self.sim.network.state, conn)
-        if derived.state == c.DOWN or not derived.a_to_b_reachable:
+        if derived.state == c.DOWN or derived.opening_delay() is None:
             self._put(derived, 'probe')
             return
         assert derived.b_device is not None and derived.b_local is not None

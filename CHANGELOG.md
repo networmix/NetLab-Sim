@@ -9,8 +9,10 @@
   original recovery deadline at the peer. Reverting a metric keeps the
   scheduled publication. See [settings](docs/reference.md#openr-in-a-model).
 - With centralized meshes, Open/R advertises both loopbacks and delays
-  removing both routes. The controller reads one router's published
-  topology per initial IGP component, including soft metric increments.
+  removing both routes. The controller reads the newest publications across
+  all enabled routers, including soft metric increments. Each peer chooses
+  its own parallel link. Internal BGP sessions wait for both paths to open.
+  The lower AS number opens external sessions in model questions.
   Model checks selected routing modes before asking for timers.
 - `AgentOutput.table_pending` keeps a port change waiting for a calculation
   that spans several agent runs.
