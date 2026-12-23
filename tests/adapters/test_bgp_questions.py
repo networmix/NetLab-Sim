@@ -418,3 +418,37 @@ def test_reference_example(tmp_path, monkeypatch, capsys):
         'cut': (3640, [(0, 80, 'down'), (80, 91, 'no_route')]),
         'drained': (0, []),
     }
+
+
+@pytest.mark.parametrize('detect', [5, 10, 11, 15, 20, 21, 50])
+@pytest.mark.parametrize('local_news', [False, True])
+def test_direct_peer_loss_enters_an_open_fib_window_during_spf(detect, local_news):
+    # N loses the IGP route to Y at 50. Its FIB window closes at 100.
+    # N sees P fail at 80. The SPF started by B (or Z) must not hide that.
+    routers = {'N': 1, 'Y': 1, 'P': 2, 'Q': 2, 'B': 2}
+    links = {'N-Y': 1, 'P-B': 1, 'Q-B': 1, 'N-P': None, 'N-Q': None}
+    outages = {'Y': 0, 'P': 60}
+    if local_news:
+        routers.update(M=1, Z=1)
+        links.update({'N-Z': 1, 'M-Z': 1})
+        outages['M-Z'] = 60
+    net = Net(routers, links, ('N', 'B'))
+    doc = document(
+        net, outages, decision_delay=200, nodes={'B': {'detection_time': detect}}
+    )
+    doc['domains']['net']['spf_delay'] = 30
+    for node in doc['network']['nodes'].values():
+        node['local_repair'] = False
+    assert losses(solve(doc)) == (40 * 40, [(60, 100, 'down')])
+
+
+def test_internal_port_opens_one_fib_window_with_its_spf_table():
+    net = Net(
+        {'N': 1, 'P': 1, 'Q': 1, 'B': 2},
+        {'N-P': 1, 'N-Q': 2, 'P-B': None, 'Q-B': None},
+        ('N', 'B'),
+    )
+    doc = document(net, {'N-P': 0}, nodes={'N': {'local_repair': False}})
+    doc['domains']['net']['spf_delay'] = 30
+    # The internal port waits for SPF at 50. No separate window at 20.
+    assert losses(solve(doc)) == (80 * 100, [(0, 100, 'down')])

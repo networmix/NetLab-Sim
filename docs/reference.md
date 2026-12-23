@@ -71,7 +71,12 @@ direct IGP routes to each advertised loopback. With tunnels, set
 advertises both addresses together. A preferred static route, another client's route
 or an SR policy uses ordinary next-hop resolution. A default route alone
 cannot qualify a BGP next hop. A directly connected external peer follows
-the local port as soon as the router detects the failure.
+the local port as soon as the router detects the failure. With
+`shortest_paths`, an internal port and its new IGP table become ready
+together. An external Ethernet port (`igp=False`) does not wait for that
+calculation. A FIB update already due at 100 ms accounts for a direct
+peer lost at 80 ms, even if SPF runs at 110 ms. The BGP decision timer
+and the time to install a table still apply.
 
 A router prefers higher LOCAL_PREF, then a shorter AS path, then an external
 path, then the nearest next hop. A path that contains the router's own AS is

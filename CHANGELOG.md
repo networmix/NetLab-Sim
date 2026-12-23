@@ -43,6 +43,9 @@
 
 ### Fixed
 
+- An open FIB window now sees a detected loss of a direct eBGP peer
+  during a pending `shortest_paths` calculation, including one triggered
+  in another AS. Internal ports still wait for their own IGP table.
 - When a router stops, each neighbour detects the failure independently.
   An earlier report on another link could hide the failure from the IGP.
 - A port going down or coming back could start the installation timer

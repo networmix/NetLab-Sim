@@ -924,8 +924,17 @@ def build_kinds(
                 continue
             timer = pending.get(name)
             if timer is not None and (timer[0] > now or spf_delay(state, name)):
-                deferred_l3.add(name)
-                continue
+                # A direct external peer is independent of the pending SPF.
+                # Refresh this port alone so an open FIB window sees its loss
+                # without also exposing internal ports ahead of their table.
+                port = (
+                    None
+                    if isinstance(e, str)
+                    else state.devices[name].interfaces.get(e[1])
+                )
+                if not isinstance(port, EthernetNode) or port.config.igp:
+                    deferred_l3.add(name)
+                    continue
             ready.append(e if isinstance(e, str) else (name, frozenset((e[1],))))
         return derive.derive_l3(state, now, ready)
 
@@ -934,7 +943,7 @@ def build_kinds(
     ) -> NetworkState:
         targets = {name for name in entities if routes_active(state, name)}
         # Connected rows and interface eligibility are part of the same
-        # ready table. A pending FIB must not see an interface change early.
+        # ready table. A pending FIB must not see an internal port change early.
         delayed = targets & deferred_l3
         if delayed:
             state = derive.derive_l3(state, now, delayed)

@@ -120,7 +120,9 @@ Use `-r -` to write the answer to stdout. [Standalone command options](https://g
   `routing: open_r` alone or `routing: bgp, igp: open_r` to resolve BGP next
   hops over the routes each router has learned. Set a positive link delay.
   With either IGP, BGP follows the published route to a remote next hop.
-  Local repair can redirect traffic before that route changes.
+  A directly connected external peer follows its own port even while an
+  IGP calculation is pending. Local repair can redirect traffic before
+  a remote route changes.
   Each neighbour detects an outage on its own timer. A restarting router
   sees a port that failed during the outage as down from the start.
   A port change alone starts no Open/R installation timer. With tunnels,
