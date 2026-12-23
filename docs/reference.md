@@ -248,8 +248,9 @@ callback is not called again until the topology or an offer changes. It returns
 strict paths over the given links, at most one tunnel per path.
 
 **When tunnels change.** The first read comes `controller_phase` after zero and
-the next ones every `controller_period`. The default phase is a whole period:
-the failure at zero has just missed a read, the worst case of the wait. Routers
+the next ones every `controller_period`. The phase is a whole period for
+`worst`, the default, half a period for `mean`, or the time written. The run
+records it with the word as `controller.mode`. Routers
 get their groups `controller_delay` after the read and forward by them when
 their own `fib_update_time` has passed. A router replaces all its groups at
 once. Before zero the controller reads until its tunnels no longer change. If

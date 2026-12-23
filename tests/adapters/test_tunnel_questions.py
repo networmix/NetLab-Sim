@@ -242,7 +242,9 @@ def test_what_each_class_loses(failure, x1, gold, bulk):
     run, _ = ask(cut(failure))
     assert volumes(run) == {'x1': x1, 'gold': gold, 'bulk': bulk}
     assert run.run['status'] == 'converged'
-    assert run.run['controller'] == {'period': 30000, 'delay': 1000, 'phase': 30000}
+    assert run.run['controller'] == {
+        'period': 30000, 'delay': 1000, 'phase': 30000, 'mode': 'worst',
+    }
 
 
 @pytest.mark.parametrize(
