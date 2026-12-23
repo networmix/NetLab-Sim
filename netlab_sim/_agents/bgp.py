@@ -12,6 +12,7 @@ from netlab_sim._core import SimTime
 from netlab_sim._model import contracts as c
 from netlab_sim._model.interfaces import IfKind, OperState
 from netlab_sim._model.routing import Nexthop, Route
+from netlab_sim._model.srv6 import PolicyByClass
 from netlab_sim._model.state import PMap, empty_pmap
 
 _CLIENT = c.ClientId('bgp', 0)
@@ -22,6 +23,26 @@ _EXTERNAL_DISTANCE, _INTERNAL_DISTANCE = 20, 200
 Prefix = tuple[int, int]
 Peer = str | int
 """The local port of an external peer or the loopback of an internal one."""
+
+
+@dataclass(frozen=True, slots=True)
+class TunnelSteering:
+    """Prefixes that the routers of an AS reach through tunnels.
+
+    Their next hop is a second loopback of the router where traffic leaves the
+    AS. It is followed through the IGP like the first, so BGP does not notice
+    a broken tunnel.
+    """
+
+    loopback: int
+    """This router's second loopback."""
+    prefixes: frozenset[Prefix]
+    ends: PMap[int, int]
+    """The tunnel end, an IPv6 address, behind every second loopback of the AS."""
+    colors: tuple[tuple[int, int], ...]
+    """``(DSCP, color)``: the class of traffic picks the tunnels, not the route."""
+    local: Prefix | None = None
+    """The prefix among them that this router itself receives."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -42,6 +63,7 @@ class BgpConfig:
     """
     decision_delay: SimTime = 0
     """From noticing a change to a new table and the UPDATEs that report it."""
+    tunnels: TunnelSteering | None = None
 
     def __post_init__(self) -> None:
         for name in ('asn', 'drain_asn'):
@@ -142,7 +164,10 @@ class BgpAgent:
     def on_init(self, ctx: c.AgentContext) -> c.AgentOutput:
         cfg: BgpConfig = self.config.params
         output = self._run(ctx, BgpState(), ())
-        track = tuple(c.NhtOp(c.REGISTER_NHT, _track(hop)) for hop in cfg.mesh)
+        hops = list(cfg.mesh)
+        if cfg.tunnels is not None:
+            hops += (hop for hop in cfg.tunnels.ends if hop != cfg.tunnels.loopback)
+        track = tuple(c.NhtOp(c.REGISTER_NHT, _track(hop)) for hop in hops)
         local = [self._local(ctx, port) for port in cfg.ports]
         if cfg.mesh:
             local.append(self._local(ctx, cfg.loopback))
@@ -248,13 +273,14 @@ class BgpAgent:
         internal, nearer next hop.
         """
         cfg: BgpConfig = self.config.params
+        own = self._own()
         found: dict[Prefix, list[tuple[tuple[Any, ...], Peer, Path]]] = {}
         for peer in cfg.peers:
             session = sessions.get(peer)
             if session is None:
                 continue
             for prefix, path in session.learned.items():
-                if prefix == (cfg.loopback, 32) or cfg.asn in path.as_path:
+                if prefix in own or cfg.asn in path.as_path:
                     continue
                 cost = 0 if path.next_hop is None else _igp_cost(ctx, path.next_hop)
                 if cost is not None:
@@ -272,7 +298,7 @@ class BgpAgent:
             best[prefix] = first[2]
             equal = [p for p in paths if p[0] == first[0]] if cfg.multipath else [first]
             hops = tuple(
-                Nexthop.recursive(path.next_hop, 4)
+                self._internal(path.next_hop)
                 if path.next_hop is not None
                 else Nexthop.via(str(peer), sessions[peer].address, 6)
                 for _, peer, path in equal
@@ -281,6 +307,20 @@ class BgpAgent:
             distance = _EXTERNAL_DISTANCE if external else _INTERNAL_DISTANCE
             rows.append(Route(prefix, 4, _CLIENT, distance, hops))
         return best, tuple(rows)
+
+    def _own(self) -> dict[Prefix, Path]:
+        """What this router originates."""
+        cfg: BgpConfig = self.config.params
+        own = {(cfg.loopback, 32): Path()}
+        if cfg.tunnels is not None and cfg.tunnels.local is not None:
+            own[cfg.tunnels.local] = Path()
+        return own
+
+    def _internal(self, address: int) -> Nexthop:
+        tunnels = self.config.params.tunnels
+        if tunnels is None or address not in tunnels.ends:
+            return Nexthop.recursive(address, 4)
+        return Nexthop(policy=PolicyByClass(tunnels.ends[address], tunnels.colors))
 
     def _order(self, path: Path) -> tuple[Any, ...]:
         """Which of the equal paths is advertised: a drained router's comes last."""
@@ -298,10 +338,20 @@ class BgpAgent:
         """Send every peer what changed for it since the last UPDATE."""
         cfg: BgpConfig = self.config.params
         extra = ctx.config.as_path_prepend
-        paths = {(cfg.loopback, 32): Path(), **best}
+        paths = {**self._own(), **best}
+        tunnels = cfg.tunnels
         # What came from one internal peer does not go to another (RFC 4271 9.2).
         internal = PMap(
-            (prefix, Path(self._drained(path, extra), path.local_pref, cfg.loopback))
+            (
+                prefix,
+                Path(
+                    self._drained(path, extra),
+                    path.local_pref,
+                    cfg.loopback
+                    if tunnels is None or prefix not in tunnels.prefixes
+                    else tunnels.loopback,
+                ),
+            )
             for prefix, path in paths.items()
             if path.next_hop is None
         )

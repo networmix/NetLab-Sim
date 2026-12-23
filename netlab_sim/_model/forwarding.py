@@ -616,7 +616,7 @@ def forward_ip(
                     _bind_adjacency(view, result.adjacency),
                     sr=True,
                     select=select,
-                    persistent=entry.sid.persistent,
+                    name_link=entry.sid.persistent,
                 )
             if result.action == DECAP_LOOKUP:
                 stage, compiled, do_steer = AFTER_DECAP, None, True
@@ -690,6 +690,7 @@ def forward_ip(
             connected=entry if entry.connected else None,
             sr=sr,
             select=select,
+            name_link=fluid,
         )
     return StepResult(DROP, LOOP)
 
@@ -702,12 +703,13 @@ def _transmit(
     connected: FibEntry | None = None,
     sr: bool = False,
     select: Selection | None = None,
-    persistent: bool = False,
+    name_link: bool = False,
 ) -> StepResult:
     """Shared egress checks; a CROSS_CONNECT enters here without a DA lookup.
 
-    A persistent SID keeps sending to a port that is down, so the loss names
-    the link and not just the device.
+    With ``name_link`` a loss on a port that is down names the link and not just
+    the device: traffic volumes are counted per link, and a persistent SID keeps
+    sending to that port.
     """
     from netlab_sim._model.interfaces import OperState, PortChannelNode
 
@@ -717,7 +719,7 @@ def _transmit(
     egress = view.interface(adj.interface)
     if egress is None or not _l3_usable(egress, af):
         down = StepResult(DROP, EGRESS_DOWN, egress=adj.interface)
-        if persistent and (tx := view.link_for(adj.interface)) is not None:
+        if name_link and (tx := view.link_for(adj.interface)) is not None:
             link, peer = tx
             edge = link.edge_id((view.name, adj.interface))
             return dataclasses.replace(

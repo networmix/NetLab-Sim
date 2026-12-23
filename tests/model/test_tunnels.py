@@ -207,6 +207,22 @@ def test_the_head_does_not_notice_a_failure_further_on():
     assert lost(net) == {(fw.EGRESS_DOWN, 'P>E'): 20}
 
 
+def test_decapsulated_traffic_is_lost_on_the_link_like_any_other():
+    names, links = SQUARE
+    net, dev = backbone((*names, 'X'), (*links, ('E', 'X', 1)), fib_update_time=0.050)
+    dev['X'].add_loopback('svc', ipv4=('10.9.0.1/32',))
+    dev['R'].policy_client().add(group(net, GOLD, 'E', along('R', 'P', 'E')))
+    ref = sr.PolicyRef(GOLD, tail(net, 'E'))
+    dev['R'].add_route('10.9.0.1/32', [Nexthop(policy=ref)])
+    dev['E'].add_route('10.9.0.1/32', [Nexthop(interface='X')])
+    net.add_demand('in the tunnel', 'R', '10.9.0.1', 40)
+    net.add_demand('plain', 'E', '10.9.0.1', 10)
+    sim = Simulation(Environment(), net)
+    cut(net, 'E', 'X')
+    sim.run_until(0.021)  # The port is known to be down, the table is still old.
+    assert lost(net) == {(fw.EGRESS_DOWN, 'E>X'): 50}
+
+
 def test_a_remote_change_starts_no_installation_at_the_head():
     """A later change must get its own full installation time."""
     net, dev = two_tunnels(local_repair=True, fib_update_time=0.050)

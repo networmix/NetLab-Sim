@@ -1225,7 +1225,7 @@ def test_capacity_left_below_one_unit_by_a_circuit_cut_is_refused():
 def test_the_frontend_exports_run_outputs_and_gate_request():
     from netlab_sim import frontend
 
-    assert frontend.__all__ == ['GateRequest', 'Outputs', 'run']
+    assert frontend.__all__ == ['ControllerRequest', 'GateRequest', 'Outputs', 'run']
 
 
 @pytest.mark.parametrize(

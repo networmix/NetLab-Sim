@@ -12,13 +12,14 @@ from typing import Literal, cast
 import netlab_model as nm  # pyright: ignore[reportMissingImports]
 
 from netlab_sim._adapter import (
+    CallbackError,
     Event,
     Gate,
-    GateCallbackError,
     GateRequest,
     GateStopped,
     ModelNetwork,
     capture_record,
+    require_controller,
     require_gate,
 )
 from netlab_sim._core import Environment, SimTime
@@ -38,8 +39,9 @@ from netlab_sim._model.flows import (
 from netlab_sim._runtime import Simulation
 from netlab_sim._runtime.simulation import BudgetExceeded
 from netlab_sim._runtime.timeline import FibEvent
+from netlab_sim._tunnels import Controller, ControllerRequest, TunnelControl
 
-__all__ = ['GateRequest', 'Outputs', 'run']
+__all__ = ['ControllerRequest', 'GateRequest', 'Outputs', 'run']
 
 
 @dataclass(frozen=True, slots=True)
@@ -82,7 +84,7 @@ _Status = Literal[
 _Direction = tuple[str, str, str]
 
 _WARM_UP = 3600
-"""Seconds before time zero in which BGP opens its sessions and settles."""
+"""Seconds before time zero in which BGP and the controller of tunnels settle."""
 
 
 def _unsettled(sim: Simulation) -> bool:
@@ -93,12 +95,17 @@ def _unsettled(sim: Simulation) -> bool:
     )
 
 
-def _warm_up(sim: Simulation) -> bool:
-    """Run up to time zero, outside the event budget. Report whether BGP settled."""
+def _warm_up(sim: Simulation, tunnels: TunnelControl | None) -> str | None:
+    """Run up to time zero, outside the event budget. Return what did not settle."""
     budget, sim.event_budget = sim.event_budget, None
+    steady = tunnels is None or tunnels.prepare(-_WARM_UP)
     sim.run_until(0)
     sim.event_budget, sim.events_dispatched = budget, 0
-    return not _unsettled(sim)
+    if _unsettled(sim):
+        return f'BGP did not settle in the {_WARM_UP} s before time zero'
+    if not steady or (tunnels is not None and tunnels.pending):
+        return 'the controller kept changing the tunnels before time zero'
+    return None
 
 
 def run(
@@ -106,12 +113,15 @@ def run(
     *,
     outputs: Outputs | None = None,
     gate: Gate | None = None,
+    controller: Controller | None = None,
     event_budget: int | None = None,
     baseline_iterations: int = derive.DEFAULT_CONVERGENCE_ITERATIONS,
 ) -> nm.Result[nm.TimeStudy]:
     """Run a bound loss_over_time request and return a result for netlab_model.attach.
 
     A gated plan needs a callback returning a NetLab-Model GateResult.
+    A question whose demands use meshes needs a controller: a callback that gets
+    a ControllerRequest and returns the NetLab-Model Tunnels to install.
     baseline_iterations limits preparation passes. event_budget limits
     dispatched events per run after preparation. Check each run's covered
     interval before using its measurements for the full horizon.
@@ -125,6 +135,7 @@ def run(
     if type(baseline_iterations) is not int or baseline_iterations < 1:
         raise ValueError('baseline_iterations must be a positive integer')
     require_gate(request, gate)
+    controller = require_controller(request, controller)
     adapter = ModelNetwork(request)
     scopes = request.network.bind_loads(outputs.loads)
     time = request.time
@@ -193,6 +204,7 @@ def run(
                     outputs,
                     study.state,
                     gate,
+                    controller,
                     event_budget,
                     baseline_iterations,
                     collector,
@@ -205,7 +217,7 @@ def run(
                 carried_rows.append(carried)
             studies.append(nm.TimeStudy(tuple(runs), records=records))
             terminal_loads.append(tuple(carried_rows))
-    except GateCallbackError as error:
+    except CallbackError as error:
         callback_error = error.original
     except ControlledAdmissionBinds as error:
         adapter.binding_refusal(error)
@@ -293,8 +305,12 @@ def _event_rows(events: tuple[Event, ...]) -> tuple[dict[str, nm.RecordValue], .
             'position': event.position,
             'element': cast(nm.RecordValue, event.element),
             'kind': event.kind,
-            'cause': event.cause,
         }
+        if event.installed is None:
+            row['cause'] = cast(nm.RecordValue, event.cause)
+        else:
+            read = cast(Fraction, event.installed['read'])
+            row.update(event.installed, read=_number(read))
         if event.batch is not None:
             row['batch'] = event.batch
         elif event.change is not None:
@@ -317,6 +333,7 @@ def _run_one(
     outputs: Outputs,
     state: int,
     gate: Gate | None,
+    controller: Controller | None,
     event_budget: int | None,
     baseline_iterations: int,
     collector: LoadCollector | None,
@@ -345,6 +362,8 @@ def _run_one(
             'precision': model.request.network.units.precision,
             'quiet_time': model.time.quiet_time,
         }
+        if model.request.controller is not None:
+            coverage['controller'] = model.request.controller.record()
         if stop_reason is not None:
             coverage['reason'] = stop_reason
         tables = None
@@ -374,7 +393,11 @@ def _run_one(
 
     try:
         sim = Simulation(
-            Environment(initial_time=0 if model.bgp is None else -_WARM_UP),
+            Environment(
+                initial_time=0
+                if model.bgp is None and controller is None
+                else -_WARM_UP
+            ),
             model.network.fork(),
             settle_delay=0,
             event_budget=event_budget,
@@ -387,11 +410,15 @@ def _run_one(
     except derive.ConvergenceLimit as error:
         stop_reason = str(error)
         return result('incomplete_baseline', Fraction(0)), ()
-    if model.bgp is not None and not _warm_up(sim):
-        stop_reason = f'BGP did not settle in the {_WARM_UP} s before time zero'
-        return result('incomplete_baseline', Fraction(0)), ()
+    tunnels = None if controller is None else TunnelControl(model, sim, controller)
+    if model.bgp is not None or tunnels is not None:
+        stop_reason = _warm_up(sim, tunnels)
+        if stop_reason is not None:
+            return result('incomplete_baseline', Fraction(0)), ()
     model.require_routing_timers(sim)
-    scheduler = model.schedule(sim, timed, state, gate)
+    scheduler = model.schedule(sim, timed, state, gate, tunnels)
+    if tunnels is not None:
+        tunnels.start()
     leaves = tuple((flow.demand, flow.expansion) for flow in model.flows)
     loss = [Fraction(0) for _ in leaves]
     downtime = dict.fromkeys(model.demands, Fraction(0))
@@ -504,6 +531,10 @@ def _run_one(
             while sim.env.peek() == instant:
                 sim._step()
                 changed = True
+                if tunnels is not None and sim.env.peek() != instant:
+                    for cycle in tunnels.step():
+                        scheduler.installed(model.offset(instant), cycle)
+                        last_fib = instant
         except BudgetExceeded:
             stopped = 'budget_exceeded'
         except GateStopped as error:
@@ -515,7 +546,7 @@ def _run_one(
         if changed:
             current_report = sim.state.placement
             assert report is not None and current_report is not None
-            model.check_repair(sim.state, current_report)
+            model.check_repair(sim.state, current_report, tunnels)
             placement_changed = previous.placement is not current_report
             if placement_changed or scheduler.changed_at == instant:
                 measure(start, instant)
@@ -540,7 +571,7 @@ def _run_one(
             next_capture = next(remaining, None)
     measure(start, end)
     covered = model.offset(end)
-    pending = _unsettled(sim)
+    pending = _unsettled(sim) or (tunnels is not None and tunnels.pending)
     convergence: dict[str, nm.RecordValue] = {}
     # The quiet interval starts at the later of the last recorded event and the
     # last forwarding change within coverage, or at zero. An event that leaves

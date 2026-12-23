@@ -96,6 +96,7 @@ The routing protocols depend on the simulator's stabilization work.
 | S-3 | Write attached time results in NetLab-Model's shared `netlab-answers/2` schema | S-2 | [Standalone command](reference.md#standalone-command) | implemented | [CLI round trips and publication tests](../tests/adapters/test_model_cli.py) |
 | S-4 | Make NetLab-Model the only document input for time studies and keep native Python studies independent | S-1, S-3 | not needed | implemented | [Model-path report](history/s-4-model-entry.md) |
 | S-5 | Answer model time questions in a domain with `routing: bgp`: run the BGP agent on the sessions NetLab-Model derives, settle before time zero, drain by a longer AS path and restart BGP on a router whose failure was noticed | S-1, NetLab-Model:M-20 | [BGP in a model](reference.md#bgp-in-a-model) | implemented | [BGP question tests](../tests/adapters/test_bgp_questions.py). Uses the implemented part of BG1–BG4. Raise Sim's minimum NetLab-Model version in the Sim release after the compatible Model release. |
+| S-6 | Answer model time questions whose demands use centralized meshes: strict SR tunnels to second loopbacks, BGP next hops that name them, and a caller-provided controller that reads the IGP and the offers on its own clock | S-5, SRv6, NetLab-Model:M-21 | [Tunnels and their controller](reference.md#tunnels-and-their-controller) | implemented | [Tunnel question tests](../tests/adapters/test_tunnel_questions.py) |
 | ST15 | Collect the load and capacity of selected link directions over the covered intervals of a time run, and intervals with a forwarding loop. Include loss by direction or router, cause and priority. On a time model derived from the national backbone design (6,766 directions) with an explicit `units.resolution`, measure peak memory, run time and growth over repeated runs, and choose the collection limit from them. | ST12, S-2, NetLab-Model:M-18 | ready ([Time load series](https://github.com/networmix/NetLab-Model/blob/main/docs/design/time-load-series.md)) | implemented | [Direction load series](reference.md#direction-load-series), [load tests](../tests/adapters/test_time_load_series.py), [loss tests](../tests/adapters/test_time_loss_series.py). Raise Sim's minimum NetLab-Model version in the Sim release after the compatible Model release. |
 | RV | Review IP forwarding, SRv6, agents and runtime state. Record the impact, reproducer and owner of each defect. | – | ready ([Review scope](design/stabilization.md#rv-review-of-the-implemented-product)) | implemented | [Forwarding and time boundaries](history/stabilization.md) records the verified rules. Five blocking defects were assigned to FX. The cost of repeated RIB size queries remains a scale question for F1a. |
 | FX | Fixes of confirmed defects in the implemented product, with regressions and independent confirmation | RV | ready ([Fix criteria](design/stabilization.md#fx-confirmed-defect-fixes)) | implemented | [Resolver and NHT](../tests/test_fingerprints.py), [steering](../tests/model/test_policies.py), [aggregate datagrams](../tests/runtime/test_transport_integration.py) and [step limits](../tests/runtime/test_simulation.py) have fixes and regressions. [Time question regressions](../tests/adapters/test_model_frontend.py) cover wide ECMP groups, discarded self-pairs and replay. |
@@ -182,7 +183,14 @@ these slices as stated in [routing-policy](design/routing-policy.md#slices).
 
 Not scheduled. One entry per item: what it is, and why it is not scheduled or what would make it worth doing.
 
-- **SRv6 in model time studies**: start when a study needs locators, SIDs,
+- **Protection of tunnels in model time studies**: a head with `switchover: true`
+  that moves traffic off a tunnel broken further along, and a backup path
+  installed in advance at the point of failure (primary and backup). Start when
+  a study compares them with the wait for the controller. The first has its
+  field in NetLab-Model, the second needs one.
+- **Maintenance beside tunnels**: start when a study drains a backbone that has
+  meshes. The controller would have to place around drained links before the work.
+- **SRv6 authored in a model**: start when a study needs locators, SIDs,
   SR policies and steering authored in a model. NetLab-Model would need to
   define and bind these inputs. Sim would consume the bound configuration
   through its existing SRv6 model.

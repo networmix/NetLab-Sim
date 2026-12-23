@@ -4,6 +4,13 @@
 
 ### Added
 
+- **Tunnels and their controller in time questions**. The demands of a
+  `centralized_te` mesh take strict SR tunnels, between second loopbacks that
+  BGP gives as next hops for their prefixes. `run(request, controller=...)`
+  calls a controller at every read of its cycle and installs the paths it
+  returns. The run records the period, the delay and the phase, and events name
+  the tunnels that fail and those that each cycle replaces. See
+  [Tunnels and their controller](docs/reference.md#tunnels-and-their-controller).
 - **SR policies that a controller owns**. A policy with `validate=False` keeps
   its segment lists until the owner replaces them. `PolicyClient.sync` replaces
   all of a client's policies on a device in one change. `PolicyByClass` picks a
@@ -19,6 +26,9 @@
 
 ### Fixed
 
+- Traffic that leaves an SRv6 tunnel for a port that is down is now lost on
+  that link, as other traffic is. Before, traffic reports placed the loss on
+  the router.
 - Replacing an SR policy with one that has fewer segment lists raised
   `IndexError`.
 

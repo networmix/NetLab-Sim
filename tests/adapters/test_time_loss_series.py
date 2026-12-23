@@ -20,6 +20,7 @@ def balance_errors(model, edges, report, losses, *, attempted=False):
         'EGRESS_DOWN': 'down',
         'ELEMENT_DROP': 'drop',
         'NO_ROUTE': 'no_route',
+        'POLICY_DOWN': 'no_route',
         'HARD_DRAIN': 'hard_drain',
         'LOOP': 'loop',
     }

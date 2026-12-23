@@ -223,6 +223,74 @@ BGP and forwarding tables. If no neighbour noticed, it keeps both. A drain
 lengthens paths by `as_path_prepend` copies. Drains of a router and of its link
 add up.
 
+### Tunnels and their controller
+
+The demands of a `centralized_te` mesh take strict SR tunnels that a controller
+installs. Pass `run` the controller, a callback:
+
+```python
+def controller(request: ControllerRequest) -> Sequence[netlab_model.Tunnel]: ...
+
+result = run(request, controller=controller)
+```
+
+`netlab run` supplies one that places the tunnels with NetGraph. Sim itself
+computes no paths. A question whose demands use no mesh takes no notice of the
+argument, and a question with meshes and no controller is refused.
+
+**What the controller gets.** `ControllerRequest` has the number of the read
+(`cycle`), its `time`, the `topology` and the `offers`. The topology is what the
+IGP knows at that instant: the links inside the AS that no end has detected
+down, with the metric each end advertises and the present capacity. An offer is
+what a head sends into a mesh toward a tail at that instant, lost traffic
+included. A group without traffic has an offer of 0 and still gets tunnels. The
+callback is not called again until the topology or an offer changes. It returns
+strict paths over the given links, at most one tunnel per path.
+
+**When tunnels change.** The first read comes `controller_phase` after zero and
+the next ones every `controller_period`. The default phase is a whole period:
+the failure at zero has just missed a read, the worst case of the wait. Routers
+get their groups `controller_delay` after the read and forward by them when
+their own `fib_update_time` has passed. A router replaces all its groups at
+once. Before zero the controller reads until its tunnels no longer change. If
+they still do, the run is `incomplete_baseline`.
+
+**Which tunnels a flow takes.** Every router has a second loopback in the IGP.
+Under BGP the prefixes of meshed demands have it as their next hop, and other
+prefixes the first one. A router finds the route first. Its next hop names the
+tail, and the mesh of the demand picks the group. A mesh has groups between
+every two routers of an AS that have an external peer or are an end of its
+demands. Under `shortest_paths` it has them between the ends of each demand.
+
+**Who notices a failure.**
+
+| Failure | Tunnels |
+|---|---|
+| Of a link at the head | With `local_repair` the head takes the tunnel out of the group when its port notices. This is forwarding: neither BGP nor the controller takes part |
+| Further along | The head does not notice. The share of the tunnel is lost until the controller replaces it |
+| Of every tunnel of a group | The class is lost. It does not move to another mesh or to the IGP |
+| Of the tail | BGP follows the second loopback through the IGP, never through the tunnels. When the IGP removes the route, BGP takes another exit |
+| Of the head | A router that comes back after a neighbour noticed its failure has no groups until the controller's next cycle |
+
+For example, a head sends 40 Gb/s over two tunnels. A link in the middle of one
+fails at zero. With a period of 30000 ms, a `controller_delay` of 1000 and a
+`fib_update_time` of 50, it loses 20 × 31050 = 621000 Gb/s·ms. Had the link been
+the first, with a `detection_time` of 20, it would have lost 20 × 20 = 400.
+
+One segment list holds six links. A longer path goes on by a binding SID of the
+router after the sixth link. That router installs its part first and the head
+follows, so such a cycle takes one more `fib_update_time`.
+
+The run record has `controller: {period, delay, phase}`. A `tunnel_down` event
+names each tunnel whose link fails. A `tunnels_installed` event comes when
+every router has the groups of a cycle, with the tunnels `removed` and `added`.
+A cycle without changes has no event. A run does not converge while the
+controller has not yet read a change. A loss for want of a tunnel is `no_route`.
+
+Sim refuses meshes with `distributed_te`, `admission: controlled`, maintenance,
+more than 63 meshes and heads with `switchover: true`. A forwarding capture
+reports `unsupported_capture_action`, because a table has no tunnels.
+
 ### Run results
 
 Each `TimeRunResult.context` identifies the case and question. A named
@@ -279,7 +347,7 @@ passes by default). If it does not reach a fixed point, the run reports
 `incomplete_baseline`, with coverage `[0, 0)` and no interval readings or
 peak. An optional nonnegative integer `event_budget` limits the number of
 simulation events dispatched per run after preparation, which includes the time
-before zero under BGP. If the next
+before zero under BGP and with tunnels. If the next
 timestamp cannot be completed within that budget, Sim reports
 `budget_exceeded`. Coverage ends just before the unprocessed instant. An exhausted budget does not shorten a window if
 there are no more events inside it. The requested horizon stays unchanged
@@ -383,7 +451,8 @@ This Python API requires NetLab-Model with support for `LoadSeries.loss`.
 Sim supports at most one routing domain. If present, it must include every
 leaf router. Use shortest paths with equal shares or an explicit positive
 weight for every sending direction, or [BGP](#bgp-in-a-model) with
-`admission: none` and `igp: shortest_paths` inside an AS. Sim installs all
+`admission: none` and `igp: shortest_paths` inside an AS. Demands can also use
+[centralized meshes](#tunnels-and-their-controller). Sim installs all
 eligible equal-cost next hops, including parallel links, with no fixed group
 width. Under BGP, `multipath: false` limits a router to one BGP path. Each
 resolved demand leaf needs one source and one destination.
@@ -392,11 +461,11 @@ BGP questions need a NetLab-Model that reads `routing: bgp`. A link between two
 ASes needs capacity in both directions.
 
 Sim refuses automatic quantum planning, multiple domains,
-pinned or TE routing, multi-end `combine` demands, binding controlled admission,
+pinned routing, TE routing outside a mesh, multi-end `combine` demands, binding controlled admission,
 active zero metrics, positive asymmetric wire capacities and directional
 carrier-down faults. NetLab-Model refuses per-demand `exclude` when binding a
-time question. Model time questions do not configure SRv6 locators,
-SIDs, policies or steering. A multi-domain refusal identifies the routing
+time question. A model configures no SRv6 locators, SIDs, policies or steering
+of its own. Sim makes those that [tunnels](#tunnels-and-their-controller) need. A multi-domain refusal identifies the routing
 domains, not overlapping failure groups. When whole-unit capacity sharing
 does not settle, the refusal identifies the priority, demands and links
 involved. A delivery-only drop can affect just one direction while the

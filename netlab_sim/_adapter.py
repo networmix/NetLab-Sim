@@ -7,16 +7,17 @@ from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, replace
 from fractions import Fraction
 from heapq import heapify, heappop, heappush
-from ipaddress import IPv4Address
+from ipaddress import IPv4Address, IPv6Address
 from itertools import takewhile
 from typing import TYPE_CHECKING, NoReturn, cast
 
 import netlab_model as nm  # pyright: ignore[reportMissingImports]
 
-from netlab_sim._agents import BgpAgent, BgpConfig
+from netlab_sim._agents import BgpAgent, BgpConfig, TunnelSteering
 from netlab_sim._core import SimTime
 from netlab_sim._model import derive
 from netlab_sim._model import forwarding as fw
+from netlab_sim._model import srv6 as sr
 from netlab_sim._model.addressing import AddressFamily
 from netlab_sim._model.flows import (
     Admission,
@@ -28,6 +29,8 @@ from netlab_sim._model.flows import (
 )
 from netlab_sim._model.igp import oracle_igp
 from netlab_sim._model.network import Network, _View
+from netlab_sim._model.routing import Nexthop
+from netlab_sim._model.state import PMap
 from netlab_sim._runtime.maintenance import (
     LimitBucket,
     PlanAdmission,
@@ -41,9 +44,17 @@ if TYPE_CHECKING:
     from netlab_sim._model.flows import PlacementReport
     from netlab_sim._model.state import NetworkState
     from netlab_sim._runtime import Simulation
+    from netlab_sim._tunnels import Controller, Installed, TunnelControl
 
 
 _MAX_EXACT_COUNTS = 2**53
+
+MAX_MESHES = 63
+"""A mesh is a DSCP other than 0, and a DSCP has 6 bits."""
+
+_LOOPBACK, _TUNNEL_LOOPBACK, _TUNNELED = 0x0A000001, 0x0B000001, 0x0C000001
+"""The first loopback of node 0, its second, and its address behind tunnels."""
+_TUNNEL_END = (0x20010DB8 << 96) + 1
 
 
 def _refuse(
@@ -65,6 +76,8 @@ class Flow:
     destination: int
     units: int
     priority: int
+    mesh: int = 0
+    """The number of its mesh from 1, 0 outside a mesh."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -100,7 +113,7 @@ class GateRequest:
 Gate = Callable[[GateRequest], nm.GateResult]
 
 
-class GateCallbackError(Exception):
+class CallbackError(Exception):
     """Keep callback errors out of the run's stop and adapter-refusal paths."""
 
     def __init__(self, original: Exception) -> None:
@@ -118,10 +131,12 @@ class Event:
     position: int
     element: object
     kind: str
-    cause: nm.RecordValue
+    cause: nm.RecordValue | None
     change: dict[str, object] | None = None
     batch: int | None = None
     reason: nm.RecordValue | None = None
+    installed: dict[str, nm.RecordValue] | None = None
+    """The cycle of the controller, for ``tunnels_installed`` only."""
 
 
 def _shown(value: Fraction) -> str:
@@ -162,6 +177,24 @@ def require_gate(request: nm.Request, gate: Gate | None) -> None:
                 )
 
 
+def require_controller(
+    request: nm.Request, controller: Controller | None
+) -> Controller | None:
+    """The callback of a question that has a controller, None for the others."""
+    if request.controller is None:
+        return None
+    if controller is None:
+        model = request.model
+        row = request.controller.domain
+        name = model.domains.addresses[row]
+        _refuse(
+            f'{name}: the controller of its meshes requires a caller; use `netlab run`',
+            _place(model, 'domains', row, 'meshes'),
+            name,
+        )
+    return controller
+
+
 class ModelNetwork:
     """The native network and its stable model identity map."""
 
@@ -175,7 +208,7 @@ class ModelNetwork:
         self.node_rows = dict(
             zip(self.device_names, range(len(self.nodes)), strict=True)
         )
-        self.ips = tuple(0x0A000001 + i for i in range(len(self.nodes)))
+        self.ips = tuple(_LOOPBACK + i for i in range(len(self.nodes)))
         self.demands = model.demands.address(request.demands.rows)
         self.question_place = self.place(
             'questions', int(model.questions.rows((request.question,))[0])
@@ -203,10 +236,23 @@ class ModelNetwork:
         self.admission: Admission = 'none'
         self.bgp: nm.BgpPlan | None = None
         self.multipath = True
+        self.meshes = tuple(
+            dict.fromkeys(
+                policy.mesh
+                for policy in (
+                    request.forwarding_models[i] for i in request.demands.forwarding
+                )
+                if policy.mesh is not None
+            )
+        )
+        """The names of the meshes in use. A mesh is its position here plus 1."""
         self.domain = self._routing()
         igp_links = None if self.bgp is None else frozenset(self.bgp.igp_links)
         self.igp = igp_links is None or bool(igp_links)
         self.flows = tuple(self._flows())
+        self.tunnel_pairs = self._tunnel_pairs()
+        self._check_heads()
+        self.ports: dict[str, Wire] = {}
         native = self.network = Network(q=1, admission=self.admission)
         # A floating-point baseline timestamp would promote exact timer sums.
         native.clock = lambda: 0
@@ -265,6 +311,7 @@ class ModelNetwork:
                         if capacities[0 if end == a else 1]
                         else 1,
                         igp=not external,
+                        forwarding_v6=True if self.meshes else None,
                     )
                     for end, metric in zip((a, b), metrics, strict=True)
                 ]
@@ -294,18 +341,22 @@ class ModelNetwork:
                     self.multiple[name],
                     tuple(max(1, metric) for metric in metrics),
                 )
+                self.ports[interface] = wires[row]
             for flow in self.flows:
                 native.add_demand(
                     flow.id,
                     self.device_names[flow.source],
-                    str(IPv4Address(self.ips[flow.destination])),
+                    str(IPv4Address(self.address(flow))),
                     flow.units,
                     priority=flow.priority,
+                    dscp=flow.mesh,
                     claim=flow.id.split('/')[0],
                 )
         self.wires = wires
         if self.igp:
             native.add_source(oracle_igp)
+        if self.meshes:
+            self._add_tunnel_ends(native)
         if self.bgp is not None:
             self._add_speakers(native, self.bgp)
         if not self.flows:
@@ -322,6 +373,86 @@ class ModelNetwork:
             self.seconds(delay.from_b.value_at(position)),
         )
 
+    def address(self, flow: Flow) -> int:
+        """Where the flow goes. A meshed flow has an address of its own there."""
+        if flow.mesh:
+            return _TUNNELED + flow.destination
+        return self.ips[flow.destination]
+
+    @staticmethod
+    def endpoint(node: int) -> int:
+        """The IPv6 address that ends the tunnels to a router."""
+        return _TUNNEL_END + node
+
+    def far_end(self, link: int, node: int) -> int:
+        wire = self.wires[link]
+        return wire.b if node == wire.a else wire.a
+
+    def _tunnel_pairs(self) -> tuple[tuple[int, int, int], ...]:
+        """The mesh, head and tail of every group of tunnels.
+
+        Without BGP these are the ends of the demands. With it traffic can leave
+        an AS at any router that has an eBGP session, so they are ends too.
+        """
+        pairs: dict[tuple[int, int, int], None] = {}
+        ends: dict[int, set[int]] = {i: set() for i in range(1, len(self.meshes) + 1)}
+        for flow in self.flows:
+            if flow.mesh:
+                pairs[flow.mesh, flow.source, flow.destination] = None
+                ends[flow.mesh].update((flow.source, flow.destination))
+        if self.bgp is None:
+            return tuple(pair for pair in pairs if pair[1] != pair[2])
+        sessions = self.bgp.sessions
+        borders = {
+            int(end)
+            for a, b, link in zip(
+                sessions.a.tolist(),
+                sessions.b.tolist(),
+                sessions.link.tolist(),
+                strict=True,
+            )
+            if link >= 0
+            for end in (a, b)
+        }
+        return tuple(
+            (mesh, head, tail)
+            for mesh, members in ends.items()
+            for head in sorted(members | borders)
+            for tail in sorted(members | borders)
+            if head != tail and self.bgp.asn[head] == self.bgp.asn[tail]
+        )
+
+    def _add_tunnel_ends(self, native: Network) -> None:
+        """Give every router the addresses and SIDs that tunnels are made of."""
+        for node in self.router_rows:
+            device = native.device(self.device_names[node])
+            second = f'{IPv4Address(_TUNNEL_LOOPBACK + node)}/32'
+            end = f'{IPv6Address(self.endpoint(node))}/128'
+            device.add_loopback('tunnels', ipv4=(second,), ipv6=(end,))
+            device.add_locator('tunnels', structure=sr.F3216_GIB, node_id=node + 1)
+            device.add_local_sid(sr.END_DT46, structure=sr.F3216_TERMINAL)
+        for wire in self.wires.values():
+            for node in () if wire.external else (wire.a, wire.b):
+                native.device(self.device_names[node]).add_local_sid(
+                    sr.END_X,
+                    interface=wire.port,
+                    structure=sr.F3216_LIB,
+                    flavors=sr.NEXT_CSID,
+                    persistent=True,
+                )
+        colors = tuple((mesh, mesh) for mesh in range(1, len(self.meshes) + 1))
+        reached = {flow.destination for flow in self.flows if flow.mesh}
+        for node in sorted(reached):
+            native.device(self.device_names[node]).add_route(
+                f'{IPv4Address(_TUNNELED + node)}/32', ['receive']
+            )
+        if self.bgp is None:
+            for head, tail in {pair[1:]: None for pair in self.tunnel_pairs}:
+                steer = sr.PolicyByClass(self.endpoint(tail), colors)
+                native.device(self.device_names[head]).add_route(
+                    f'{IPv4Address(_TUNNELED + tail)}/32', [Nexthop(policy=steer)]
+                )
+
     def _add_speakers(self, native: Network, bgp: nm.BgpPlan) -> None:
         """Run BGP on every router, with its peers in the order of the nodes."""
         ports: dict[int, list[tuple[int, str]]] = defaultdict(list)
@@ -337,6 +468,13 @@ class ModelNetwork:
                     mesh[near].append(far)
                 else:
                     ports[near].append((far, self.wires[link].port))
+        reached = {flow.destination for flow in self.flows if flow.mesh}
+        prefixes = frozenset((_TUNNELED + node, 32) for node in reached)
+        colors = tuple((mesh, mesh) for mesh in range(1, len(self.meshes) + 1))
+        ends: dict[int, dict[int, int]] = defaultdict(dict)
+        for node in self.router_rows if self.meshes else ():
+            ends[bgp.asn[node]][_TUNNEL_LOOPBACK + node] = self.endpoint(node)
+        tables = {asn: PMap(sorted(rows.items())) for asn, rows in ends.items()}
         for node in self.router_rows:
             config = BgpConfig(
                 asn=bgp.asn[node],
@@ -346,6 +484,15 @@ class ModelNetwork:
                 multipath=self.multipath,
                 drain_asn=bgp.drain_asn,
                 decision_delay=self.seconds(bgp.decision_delay),
+                tunnels=TunnelSteering(
+                    _TUNNEL_LOOPBACK + node,
+                    prefixes,
+                    tables[bgp.asn[node]],
+                    colors,
+                    (_TUNNELED + node, 32) if node in reached else None,
+                )
+                if self.meshes
+                else None,
             )
             native.add_agent(self.device_names[node], BgpAgent(config))
 
@@ -375,10 +522,14 @@ class ModelNetwork:
                 tuple(self.place('domains', row) for row in routing_rows),
                 *names,
             )
-        for forwarding in self.request.forwarding_models:
+        policies = [p for p in self.request.forwarding_models if p.mesh is None]
+        if self.request.controller is not None:
+            self._check_meshes()
+            policies.append(self.request.controller.forwarding)
+        for forwarding in policies:
             assert forwarding.domain is not None
             name = model.domains.addresses[forwarding.domain]
-            if forwarding.mesh is not None or forwarding.routing not in (
+            if forwarding.routing not in (
                 'shortest_paths',
                 'bgp',
             ):
@@ -438,6 +589,54 @@ class ModelNetwork:
                 )
             return domain_row
         return None
+
+    def _check_meshes(self) -> None:
+        """Refuse what the routers and the controller here do not do."""
+        request, model = self.request, self.request.model
+        assert request.controller is not None
+        meshes = [p for p in request.forwarding_models if p.mesh is not None]
+        for policy in (*meshes, request.controller.forwarding):
+            assert policy.domain is not None
+            name = model.domains.addresses[policy.domain]
+            if policy.mesh is not None:
+                name = f'{name}/{policy.mesh}'
+                if policy.routing != 'centralized_te':
+                    _refuse(
+                        f'{name}: NetLab-Sim does not implement {policy.routing} for a mesh',
+                        policy.place(('routing',)),
+                        name,
+                    )
+            if policy.admission != 'none':
+                _refuse(
+                    f'{name}: NetLab-Sim runs meshes, and the forwarding beside them, '
+                    'with admission: none only',
+                    policy.place(('admission',)),
+                    name,
+                )
+        if len(meshes) > MAX_MESHES:
+            _refuse(
+                f'NetLab-Sim runs at most {MAX_MESHES} meshes. Found {len(meshes)}',
+                self.question_place,
+                request.question,
+            )
+        if self.time.maintenance:
+            plan = self.time.maintenance[0].name
+            _refuse(
+                f'{plan}: NetLab-Sim does not run maintenance beside meshes',
+                self.place('maintenance', int(model.maintenance.rows((plan,))[0])),
+                plan,
+            )
+
+    def _check_heads(self) -> None:
+        for head in dict.fromkeys(pair[1] for pair in self.tunnel_pairs):
+            if self.request.network.node_switchover[head]:
+                name = self.nodes[head]
+                _refuse(
+                    f'{name}: NetLab-Sim does not implement switchover: true at the '
+                    'head of a mesh',
+                    self.place('nodes', head, 'switchover'),
+                    name,
+                )
 
     def binding_refusal(self, tied: ControlledAdmissionBinds) -> NoReturn:
         wire = self.wire_ids[tied.link]
@@ -503,6 +702,13 @@ class ModelNetwork:
         pairs = self.request.pairs
         total = 0
         demand_indices = {int(row): i for i, row in enumerate(columns.rows)}
+        numbers = {name: i for i, name in enumerate(self.meshes, 1)}
+        meshes = [
+            0 if policy.mesh is None else numbers[policy.mesh]
+            for policy in (
+                self.request.forwarding_models[i] for i in columns.forwarding
+            )
+        ]
         for i, (row, units, reason) in enumerate(
             zip(columns.rows, pairs.demand_units(self.q), pairs.reasons, strict=True)
         ):
@@ -530,6 +736,7 @@ class ModelNetwork:
                 int(pairs.target[pos]),
                 int(counts[pos]),
                 int(columns.priority.value_at(i)),
+                meshes[i],
             )
 
     def _capacity(self, row: int, values: tuple[Fraction, ...]) -> int:
@@ -603,8 +810,15 @@ class ModelNetwork:
         igp.delay = spf
         fib.delay = install
 
-    def check_repair(self, state: NetworkState, report: PlacementReport) -> None:
-        if all(value is not None for value in self.request.network.node_local_repair):
+    def check_repair(
+        self,
+        state: NetworkState,
+        report: PlacementReport,
+        tunnels: TunnelControl | None = None,
+    ) -> None:
+        network = self.request.network
+        facts = (*network.node_local_repair, *network.node_switchover)
+        if all(value is not None for value in facts):
             return
         senders = {
             2 * state.links[wire.id].index + side: row
@@ -612,6 +826,10 @@ class ModelNetwork:
             for side, row in enumerate((wire.a, wire.b))
         }
         for flow in self.flows:
+            if flow.mesh:
+                if tunnels is not None:
+                    self._check_heads_repair(flow, report, tunnels, senders)
+                continue
             for reason, where, amount in report.demands[flow.id].drops:
                 if reason != fw.EGRESS_DOWN or not amount:
                     continue
@@ -637,6 +855,31 @@ class ModelNetwork:
                     _refuse(
                         f'{name}: write local_repair for this affected installed group',
                         self.place('nodes', node, 'local_repair'),
+                        name,
+                        rule='missing-fact',
+                    )
+
+    def _check_heads_repair(
+        self,
+        flow: Flow,
+        report: PlacementReport,
+        tunnels: TunnelControl,
+        senders: dict[int, int],
+    ) -> None:
+        """Require the fact that decides whether a head keeps a failed tunnel."""
+        for reason, where, amount in report.demands[flow.id].drops:
+            edge = edge_of_location(where)
+            if reason != fw.EGRESS_DOWN or not amount or edge is None:
+                continue
+            sender = senders[edge]
+            for tunnel, own, others in tunnels.over(flow.mesh, sender, edge):
+                field = 'local_repair' if own else 'switchover'
+                facts = getattr(self.request.network, f'node_{field}')
+                if facts[tunnel.head] is None and (others or not own):
+                    name = self.nodes[tunnel.head]
+                    _refuse(
+                        f'{name}: write {field} for this tunnel head',
+                        self.place('nodes', tunnel.head, field),
                         name,
                         rule='missing-fact',
                     )
@@ -692,6 +935,24 @@ class ModelNetwork:
                 ref['to'] = self.nodes[b if sender == a else a]
         return ref
 
+    def links_down(self, case: nm.EffectiveTimeCase) -> frozenset[int]:
+        """The links that fail by themselves or with a router at an end."""
+        nodes = set(case.failures.nodes)
+        return frozenset(case.failures.links).union(
+            row for row, wire in self.wires.items() if nodes & {wire.a, wire.b}
+        )
+
+    def tunnel_record(self, tunnel: nm.Tunnel) -> dict[str, nm.RecordValue]:
+        assert self.request.controller is not None
+        domain = self.request.model.domains.addresses[self.request.controller.domain]
+        return {
+            'mesh': f'{domain}/{tunnel.mesh}',
+            'head': self.nodes[tunnel.head],
+            'tail': self.nodes[tunnel.tail],
+            'links': tuple(self._link_ref(link) for link in tunnel.links),
+            'weight': tunnel.weight,
+        }
+
     def _targets(self, nodes, links, edges) -> dict[str, object]:
         return {
             'nodes': tuple(self.nodes[node] for node in nodes),
@@ -745,13 +1006,20 @@ class ModelNetwork:
         timed: nm.TimedRun,
         state: int,
         gate: Gate | None,
+        tunnels: TunnelControl | None = None,
     ) -> _Schedule:
-        return _Schedule(self, sim, timed, state, gate)
+        return _Schedule(self, sim, timed, state, gate, tunnels)
 
-    def forget(self, returning: Iterable[int], sim: Simulation) -> None:
+    def forget(
+        self,
+        returning: Iterable[int],
+        sim: Simulation,
+        tunnels: TunnelControl | None = None,
+    ) -> None:
         """Restart BGP on routers that come back after a neighbour noticed their failure.
 
-        Such a router has lost its forwarding table too. A failure that nobody
+        Such a router has lost its forwarding table and its groups of tunnels
+        too. A failure that nobody
         noticed erases neither the table nor the sessions.
         """
         for node in sorted(returning):
@@ -760,6 +1028,8 @@ class ModelNetwork:
             if device is not None and device.oper.failure_reported:
                 for agent in sorted(device.agents):
                     sim.agents.reset_agent(name, agent, purge=True)
+                if tunnels is not None:
+                    tunnels.forget(node)
 
     def apply(self, case: nm.EffectiveTimeCase, network: Network) -> None:
         failures, drains = case.failures, case.drains
@@ -899,8 +1169,10 @@ class _Schedule:
         run: nm.TimedRun,
         state: int,
         gate: Gate | None,
+        tunnels: TunnelControl | None = None,
     ) -> None:
         self.model, self.sim, self.gate = model, sim, gate
+        self.tunnels = tunnels
         self.resolver = nm.TimeCaseResolver(model.request.model)
         # The module makes every case, the empty one included, so each carries
         # the producing model's identity.
@@ -1022,7 +1294,9 @@ class _Schedule:
         # Cases that differ only in tasks or causes configure the same network.
         if diff:
             self.model.forget(
-                set(self.case.failures.nodes).difference(new.failures.nodes), self.sim
+                set(self.case.failures.nodes).difference(new.failures.nodes),
+                self.sim,
+                self.tunnels,
             )
             self.model.apply(new, self.sim.network)
             self.changed_at = self.sim.env.now
@@ -1085,6 +1359,7 @@ class _Schedule:
                     }
                 bounds = authored if authored is not None else (fault.start, fault.end)
                 causes.append((element, kind, name, *bounds, cause))
+        before = self.case
         diff = self._transition()
         causes.sort(
             key=lambda item: (
@@ -1104,6 +1379,39 @@ class _Schedule:
             instant,
             ((element, kind, cause) for element, kind, _, _, _, cause in causes),
             diff,
+        )
+        if self.tunnels is not None:
+            down = (self.model.links_down(case) for case in (before, self.case))
+            for tunnel, link in self.tunnels.broken(*down):
+                self.events.append(
+                    Event(
+                        instant,
+                        self._position(instant),
+                        {'tunnel': self.model.tunnel_record(tunnel)},
+                        'tunnel_down',
+                        self.model._link_ref(link),
+                    )
+                )
+
+    def installed(self, instant: Fraction, cycle: Installed) -> None:
+        """Record that a cycle of the controller is in the routers."""
+        assert self.model.request.controller is not None
+        domains = self.model.request.model.domains
+        name = domains.addresses[self.model.request.controller.domain]
+        self.events.append(
+            Event(
+                instant,
+                self._position(instant),
+                {'domain': name},
+                'tunnels_installed',
+                None,
+                installed={
+                    'cycle': cycle.cycle,
+                    'read': cycle.read,
+                    'removed': tuple(map(self.model.tunnel_record, cycle.removed)),
+                    'added': tuple(map(self.model.tunnel_record, cycle.added)),
+                },
+            )
         )
 
     def _check_gates(
@@ -1143,7 +1451,7 @@ class _Schedule:
                 )
             )
         except Exception as error:
-            raise GateCallbackError(error) from error
+            raise CallbackError(error) from error
         if not isinstance(checks, tuple):
             raise TypeError(f'gate {names!r} must return a GateResult tuple')
         if not checks:
@@ -1337,6 +1645,8 @@ def capture_record(
     state = capture.snapshot
     if model.domain is None or not model.flows:
         return None, 'no_forwarding'
+    if model.meshes:  # a table has next hops only, not tunnels
+        return None, 'unsupported_capture_action'
     if (
         case.drains.exclude.nodes
         or case.drains.exclude.links

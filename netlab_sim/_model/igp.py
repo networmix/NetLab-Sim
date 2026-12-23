@@ -154,6 +154,18 @@ def _destinations(
     return sorted(out.items())
 
 
+def learned_links(state: NetworkState) -> tuple[tuple[str, str, int], ...]:
+    """Every direction the IGP has learned: the router, its interface, the metric.
+
+    This is what a controller that listens to the IGP knows of the topology.
+    """
+    return tuple(
+        (name, egress[0], egress[2])
+        for name in sorted(state.devices)
+        for egress in _egresses(state, name, AddressFamily.IPV4, learned=True)
+    )
+
+
 def learned_changed(old: NetworkState, new: NetworkState, device: str) -> bool:
     """Compare the same adjacencies, metrics and prefixes that SPF reads."""
     if device not in old.devices or device not in new.devices:
@@ -410,4 +422,10 @@ def oracle_igp(
     )
 
 
-__all__ = ['oracle_igp', 'shortest_path_routes', 'PMap', 'PortChannelNode']
+__all__ = [
+    'learned_links',
+    'oracle_igp',
+    'shortest_path_routes',
+    'PMap',
+    'PortChannelNode',
+]

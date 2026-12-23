@@ -39,6 +39,8 @@ _REASON = {
     fw.HARD_DRAIN: 'hard_drain',
     fw.LOOP: 'loop',
     fw.NO_ROUTE: 'no_route',
+    # A class without a tunnel to the end that the route names.
+    fw.POLICY_DOWN: 'no_route',
 }
 
 
