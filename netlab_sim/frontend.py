@@ -524,7 +524,9 @@ def _run_one(
         taken[at] = capture_record(model, sim, scheduler.case, at, digest)
 
     start: SimTime = 0
-    model.check_weights(sim.state, start, causes)
+    # Events at 0 replace this state before any time passes. The loop judges what they leave.
+    if sim.env.peek() > start:
+        model.check_weights(sim.state, start, causes)
     interval_state = sim.state
     report = interval_state.placement
     remaining = iter(sorted(captures))

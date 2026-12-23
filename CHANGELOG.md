@@ -34,6 +34,8 @@
   sending direction. A router without entries splits equally. A router with
   entries needs one for every next hop that carries a demand, also while
   routing converges, and the refusal names the router, the link and the time.
+  A next hop replaced in the same instant, such as by a drain at time 0
+  without delays, needs none.
   A weight of 0 is refused only on such a next hop.
 - Under BGP, remote next hops follow IGP reachability and cost. A failed
   port affects local forwarding until the IGP changes its route. A port

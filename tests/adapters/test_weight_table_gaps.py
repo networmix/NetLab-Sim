@@ -88,3 +88,30 @@ def test_only_a_zero_that_traffic_meets_is_refused():
     item = refusal(weighted(entries))
     assert item.rule == 'release-1'
     assert "'A' has weight 0 for its next hop 'A-C' at 0 s" in item.message
+
+
+def drained(entries, delay):
+    """Drain C at the start, with every other delay zero."""
+    doc = weighted(entries)
+    for node in doc['network']['nodes'].values():
+        node['fib_update_time'] = delay
+    doc['domains']['net']['drain'] = {'soft': {'metric': 50}}
+    doc['maintenance'] = {
+        'work': {'select': {'nodes': ['C']}, 'drain': 'soft', 'duration': 2}
+    }
+    doc['questions']['time']['maintenance'] = {'work': {'any': 1}}
+    return doc
+
+
+@pytest.mark.parametrize('value', [None, 0])
+def test_a_next_hop_that_lasts_no_time_needs_no_weight(value):
+    # The table that settled routing starts from has A-C until the drain at 0.
+    entries = {('A', 'A-B'): 1}
+    if value is not None:
+        entries['A', 'A-C'] = value
+    sent = loads(drained(entries, 0))
+    assert sent['A-B', 'A', 'B'] == 8
+    assert not sent.get(('A-C', 'A', 'C'))
+    # With a slower FIB, A uses A-C for the first 20 ms.
+    item = refusal(drained(entries, 0.02))
+    assert "next hop 'A-C' at 0 s" in item.message
