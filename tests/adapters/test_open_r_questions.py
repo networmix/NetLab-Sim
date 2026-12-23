@@ -70,21 +70,25 @@ def test_metric_reversion_preserves_the_first_publication_deadline():
     assert losses(solve(doc)) == (0, [])
 
 
-@pytest.mark.parametrize(
-    ('links', 'repair', 'restart', 'total'),
-    [
-        ({'S-D': 1}, 1000, 510, 4925840),
-        ({'S-A': 1, 'S-D': 1}, 41000, 40000, 1766640),
-    ],
-)
-def test_restart_with_port_already_down(links, repair, restart, total):
-    # A short pause preserves S's state. In the long pause A detects S's
-    # failure and S starts fresh. D's original backoff expires at 60020.
-    net = Net(dict.fromkeys('SD' if len(links) == 1 else 'SAD', 1), links, ('S', 'D'))
-    doc = standalone(net, {'S-D': (0, repair), 'S': (500, restart)}, horizon=200000)
+def test_fast_return_uses_the_held_route_until_deletion():
+    net = Net({'S': 1, 'D': 1}, {'S-D': 1}, ('S', 'D'))
+    doc = standalone(net, {'S-D': (0, 1000), 'S': (500, 510)}, horizon=200000)
+    # The port carries the old route from repair until the withdrawal
+    # reaches the FIB. The pause does not double the original 60 s penalty.
     assert losses(solve(doc)) == (
-        total,
-        [(0, 81, 'down'), (81, 500, 'no_route'), (restart, 61583, 'no_route')],
+        4921840,
+        [(0, 500, 'down'), (510, 1000, 'down'), (1050, 61583, 'no_route')],
+    )
+
+
+def test_restart_with_port_already_down():
+    net = Net(dict.fromkeys('SAD', 1), {'S-A': 1, 'S-D': 1}, ('S', 'D'))
+    doc = standalone(net, {'S-D': (0, 41000), 'S': (500, 40000)}, horizon=200000)
+    # The route survives the port loss until S stops. A notices the stop,
+    # so S restarts without a route. D's original backoff expires at 60020.
+    assert losses(solve(doc)) == (
+        1766640,
+        [(0, 500, 'down'), (40000, 61583, 'no_route')],
     )
 
 
@@ -111,7 +115,9 @@ def test_heartbeat_expiry_and_backoff_are_domain_timers():
 def test_bgp_tracks_the_failed_exit():
     doc = document(BACKBONE, {'E1': 0}, horizon=3000)
     doc['domains']['net']['forwarding']['igp'] = 'open_r'
-    assert losses(solve(doc)) == (6400, [(0, 80, 'down')])
+    # The local port fails at 20, but E1 stays in Open/R until its delayed
+    # withdrawal. R can install a route via E2 at 1042 + 50.
+    assert losses(solve(doc)) == (87360, [(0, 1092, 'down')])
     doc['questions']['time']['horizon'] = 500
     assert solve(doc).runs[-1].run['status'] == 'deadline_exceeded'
     doc['domains']['net']['route_delete_delay'] = 0
@@ -182,3 +188,35 @@ def test_asymmetric_cost_avoids_the_direct_link_in_both_directions():
     assert losses(solve(doc)) == (0, [])
     doc['domains']['net']['forwarding']['routing'] = 'shortest_paths'
     assert losses(solve(doc))[0] == 80 * 80
+
+
+@pytest.mark.parametrize('igp,install', [('shortest_paths', 80), ('open_r', 94)])
+@pytest.mark.parametrize('repair', [False, True])
+def test_local_repair_shrinks_the_group_before_igp_replaces_it(igp, install, repair):
+    net = Net(
+        dict.fromkeys('SABE', 65000) | {'X': 65001},
+        {'S-A': 1, 'S-B': 1, 'A-E': 1, 'B-E': 1, 'E-X': None},
+        ('S', 'X'),
+    )
+    doc = document(
+        net, {'S-A': 0}, nodes={'S': {'local_repair': repair}}, decision_delay=200
+    )
+    doc['domains']['net']['forwarding']['igp'] = igp
+    # The cost to E stays the same. Without repair, half the traffic is
+    # lost until the new IGP group is installed, well before BGP could act.
+    end = 20 if repair else install
+    assert losses(solve(doc)) == (40 * end, [(0, end, 'down')])
+
+
+@pytest.mark.parametrize('igp,end', [('shortest_paths', 80), ('open_r', 93)])
+def test_bgp_uses_replacement_igp_route_before_its_next_decision(igp, end):
+    doc = document(BACKBONE, {'P1-E1': 0}, decision_delay=200)
+    doc['domains']['net']['forwarding']['igp'] = igp
+    assert losses(solve(doc)) == (80 * end, [(0, end, 'down')])
+
+
+@pytest.mark.parametrize('igp', ['shortest_paths', 'open_r'])
+def test_external_peer_follows_the_direct_port(igp):
+    doc = document(BACKBONE, {'E1-X': 0})
+    doc['domains']['net']['forwarding']['igp'] = igp
+    assert losses(solve(doc)) == (7280, [(0, 80, 'down'), (80, 91, 'loop')])

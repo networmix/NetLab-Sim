@@ -59,6 +59,7 @@ class ClientProfile:
 
 STATIC = ClientId('static', 0)
 IGP = ClientId('igp', 0)
+OPEN_R = ClientId('open_r')
 
 STATIC_PROFILE = ClientProfile(STATIC, distance=1)
 IGP_PROFILE = ClientProfile(IGP, distance=110)
@@ -563,6 +564,8 @@ class NhtKey:
     interface_generation: int | None = None
     connected_only: bool = False
     resolve_via_default: bool = False
+    igp_loopback: bool = False
+    """Track the published IGP cost of a remote IPv4 host for BGP."""
 
     def __lt__(self, other: NhtKey) -> bool:
         return self._sort_key() < other._sort_key()
@@ -576,6 +579,7 @@ class NhtKey:
             self.interface_generation or 0,
             self.connected_only,
             self.resolve_via_default,
+            self.igp_loopback,
         )
 
 
@@ -1087,6 +1091,7 @@ __all__ = [
     'NhtResult',
     'NhtTable',
     'OPEN_OP',
+    'OPEN_R',
     'OVERFLOW',
     'Path',
     'PolicyOp',

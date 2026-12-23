@@ -60,7 +60,17 @@ router with `Network.add_agent`:
 - `mesh` lists the loopbacks of the other routers of the same AS. Sessions
   between them need an IGP or other routes with a cost.
 - `decision_delay` is the time from noticing a change to a new table and the
-  UPDATEs that report it. Every link needs a positive delay.
+  UPDATEs that report it. BGP++ batches changes for 200 ms by default
+  before path selection and programming. Set the delay explicitly in a
+  model. Every link needs a positive delay.
+
+For a remote next hop, BGP tracks reachability and cost through the
+selected IPv4 /32 route from `shortest_paths` or Open/R. This applies to
+direct IGP routes to each advertised loopback. Open/R advertises only
+its configured loopback. A preferred static route, another client's route
+or an SR policy uses ordinary next-hop resolution. A default route alone
+cannot qualify a BGP next hop. A directly connected external peer follows
+the local port as soon as the router detects the failure.
 
 A router prefers higher LOCAL_PREF, then a shorter AS path, then an external
 path, then the nearest next hop. A path that contains the router's own AS is
@@ -117,6 +127,15 @@ calculation. A newer ready table replaces a pending one without moving its
 installation deadline. Set `local_repair` explicitly when a failure can
 affect an installed multipath group.
 
+With either IGP, a port failure changes forwarding immediately on
+detection. Only the IGP replaces or withdraws its route. Open/R keeps
+the route visible to BGP through `route_delete_delay`. A replacement
+IGP route updates recursive BGP forwarding in the same installation
+window, even if the next BGP decision is later. A change of equal-cost
+members alone needs no BGP decision. Neighbour rediscovery for forwarding
+over a retained route is not modelled, so traffic resumes when the port returns.
+
+Without local repair, traffic assigned to a failed member is lost.
 Hard drains exclude next hops first. With `local_repair` enabled, the
 sending router checks the remaining installed next hops each time it
 forwards traffic. If it detects one or more failures and at least one

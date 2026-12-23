@@ -131,6 +131,15 @@ def _validate_key(key: NhtKey) -> None:
         AddressFamily.IPV6,
     ) or not 0 <= key.address < 1 << (32 if key.af == AddressFamily.IPV4 else 128):
         raise ValueError('invalid NHT address family or address')
+    if key.igp_loopback and (
+        key.af != AddressFamily.IPV4
+        or key.interface is not None
+        or key.connected_only
+        or key.resolve_via_default
+    ):
+        raise ValueError(
+            'IGP loopback tracking needs an unscoped IPv4 host without a default'
+        )
     if (
         key.af == AddressFamily.IPV6
         and key.address >> 118 == 0x3FA
@@ -175,6 +184,7 @@ def resolve(
         exclude_rows=exclude_rows,
         connected_only=key.connected_only,
         interface=key.interface,
+        igp_loopback=key.igp_loopback,
     )
     entry = answer.entry
     selected = next(
@@ -200,6 +210,17 @@ def resolve(
             )
         ):
             cost, cost_source = selected.metric, selected.source
+            if key.igp_loopback and selected.igp_host:
+                # The next-hop status stream reports reachability and cost.
+                # A change of ECMP members alone needs no new BGP decision.
+                return NhtResult(
+                    True,
+                    input_epoch,
+                    selected.prefix,
+                    selected.source,
+                    cost,
+                    cost_source,
+                )
         else:
             reason = 'COST_UNAVAILABLE'
     return NhtResult(

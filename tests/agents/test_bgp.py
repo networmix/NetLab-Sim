@@ -340,13 +340,13 @@ CASES = {
         5840,
         [(10, 13, 'down'), (21, 91, 'no_route')],
     ),
-    # At 530 the IGP only confirms that E is out of reach. R decides at 545.
+    # The IGP withdrawal at 530 starts the decision. News of Z at 535 joins it.
     'next hop still out of reach': (
         SPLIT,
         {'install': 0},
         {0: 'cut X-Z', 500: 'cut R-E', 502: 'mend X-Z'},
-        43600,
-        [(0, 30, 'down'), (30, 545, 'no_route')],
+        43200,
+        [(0, 30, 'down'), (30, 540, 'no_route')],
     ),
     'drained spine': (FABRIC, {}, {0: 'drain S1', 300: 'stop S1'}, 0, []),
     'drained fabric link': (FABRIC, {}, {0: 'drain L1-S1', 300: 'cut L1-S1'}, 0, []),

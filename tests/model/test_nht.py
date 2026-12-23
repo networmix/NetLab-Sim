@@ -10,6 +10,7 @@ from netlab_sim._model.addressing import AddressFamily, prefix_to_int
 from netlab_sim._model.contracts import (
     IGP,
     LOCAL,
+    OPEN_R,
     STATIC,
     ClientId,
     ClientProfile,
@@ -198,6 +199,43 @@ def test_best_same_prefix_source_withdrawal_and_cost(diamond):
         and result.cost_source == backup
     )
     assert result.eligible
+
+
+@pytest.mark.parametrize('source', [IGP, OPEN_R])
+def test_loopback_tracking_respects_better_routes_and_exclusions(diamond, source):
+    net, dev = diamond
+    if source == OPEN_R:
+        net.register_client(dev, ClientProfile(source, 10, link_state=True))
+    host = route('192.0.2.1/32', source, metric=7)
+    dev.rib_client(source).add_routes([host])
+    k = key('192.0.2.1', igp_loopback=True)
+    better = dev.add_route('192.0.2.1/32', [('eth3', '10.1.13.1')])
+    ordinary = query(net, dev.name, replace(k, igp_loopback=False))
+    assert ordinary.eligible and ordinary.cost is None and ordinary.via_source == STATIC
+    assert query(net, dev.name, k) == ordinary
+    tracked = query(net, dev.name, k, exclude_rows=frozenset({better.key}))
+    assert tracked.cost == 7 and tracked.cost_source == source
+    assert not query(
+        net, dev.name, k, exclude_rows=frozenset({host.key, better.key})
+    ).eligible
+
+
+def test_loopback_tracking_does_not_promote_defaults_or_other_clients(diamond):
+    net, dev = diamond
+    other = ClientId('another-igp')
+    net.register_client(dev, ClientProfile(other, 120, link_state=True))
+    prefix = '192.0.2.1/32'
+    k = key('192.0.2.1', igp_loopback=True)
+    dev.rib_client(IGP).add_routes([route('0.0.0.0/0')])
+    assert not query(net, dev.name, k).eligible
+    with pytest.raises(ValueError, match='without a default'):
+        query(net, dev.name, replace(k, resolve_via_default=True))
+    dev.rib_client(other).add_routes([route(prefix, other, metric=17, distance=120)])
+    assert query(net, dev.name, k).cost == 17
+    dev.interface('Po1').configure(admin=AdminState.DOWN)
+    net.converge()
+    assert not query(net, dev.name, k).eligible
+    assert dev.fib(4).lookup(k.address) is None
 
 
 def test_metric_provenance_never_sums_different_sources(diamond):

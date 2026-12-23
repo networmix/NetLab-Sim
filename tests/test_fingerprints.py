@@ -182,6 +182,8 @@ def _snapshot(dev):
     if dev.node.nht:
         for key, result in dev.node.nht.registrations.sorted_items():
             client = dev.nht_client(key.owner)
+            # Keep igp_loopback even when false so registrations for the
+            # same address in the two tracking modes have distinct names.
             label = json.dumps(asdict(key), sort_keys=True)
             records[
                 f'NHT {_prefix(key.af, key.address, 32 if key.af == 4 else 128)} {label}'

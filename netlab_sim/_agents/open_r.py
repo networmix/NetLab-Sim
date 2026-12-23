@@ -17,7 +17,7 @@ from netlab_sim._model.interfaces import OperState
 from netlab_sim._model.routing import Nexthop, Route
 from netlab_sim._model.state import PMap, empty_pmap
 
-_CLIENT = c.ClientId('open_r')
+_CLIENT = c.OPEN_R
 _SPARK = 6666
 _KV = 2018
 

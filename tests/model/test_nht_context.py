@@ -121,6 +121,10 @@ def test_detached_query_keeps_local_compiled_policy_programs():
         DeviceContext(net.state, dev.name), ResolutionPolicy(), key, input_epoch=epoch
     )
     assert expected.eligible and expected.legs
+    # SR policy resolution still consults its compiled path. A static route
+    # to a BGP next hop supplies no IGP cost.
+    assert expected.cost is None
+    assert dev.nht_client().resolve(replace(key, igp_loopback=True)) == expected
     assert (
         nht.resolve(
             nht.local_context(dev.node), ResolutionPolicy(), key, input_epoch=epoch

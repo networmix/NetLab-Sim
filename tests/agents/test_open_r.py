@@ -116,6 +116,30 @@ def test_spark_hold_while_carrier_stays_up():
         assert not state(sim, i).database[ip(i)].edges
 
 
+@pytest.mark.parametrize('oracle', [False, True])
+def test_each_loopback_tracks_its_own_advertisement(oracle):
+    sim, links = lab(2, [(0, 1, 7)], oracle=oracle)
+    sim.run_until(0)
+    sim.network.device('r1').add_loopback('extra', ipv4=('10.0.0.3/32',))
+    dev = sim.network.device('r0')
+    client = dev.nht_client()
+    primary, extra = (c.NhtKey(c.STATIC, 4, ip(i), igp_loopback=True) for i in (1, 2))
+    client.register(primary)
+    client.register(extra)
+    sim.run_until(1)
+    # The oracle originates both addresses. Open/R advertises only the
+    # configured loopback, even if the device has another local address.
+    assert client.result(primary).cost == 7
+    assert client.result(extra).eligible == oracle
+    links[0].fail()
+    sim.run_until(Fraction(3, 2))
+    # Only Open/R holds the published route for a second after SPF.
+    assert client.result(primary).eligible == (not oracle)
+    assert not client.result(extra).eligible
+    sim.run_until(3)
+    assert not client.result(primary).eligible
+
+
 def test_parallel_adjacencies_and_delayed_deletion():
     # link-monitor/tests/LinkMonitorTest.cpp:1294-1342 (ParallelAdj)
     # and fib/tests/FibTest.cpp:1436-1468,1573-1623 (successful updates

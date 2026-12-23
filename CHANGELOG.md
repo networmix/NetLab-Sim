@@ -11,6 +11,16 @@
 - `AgentOutput.table_pending` keeps a port change waiting for a calculation
   that spans several agent runs.
 
+### Changed
+
+- Under BGP, remote next hops follow IGP reachability and cost. A failed
+  port affects local forwarding until the IGP changes its route. A port
+  that returns can carry traffic over the retained route. In a two-exit
+  backbone carrying 40 Gb/s through the failed exit with Open/R, loss
+  rises from 3200 to 43800 Gb/s·ms at a BGP decision delay of 10 ms and
+  from 18800 to 52000 Gb/s·ms at 200 ms. Both IGPs update recursive
+  forwarding on route replacement without waiting for BGP.
+
 ## 0.2.6 - 2026-12-23
 
 ### Changed

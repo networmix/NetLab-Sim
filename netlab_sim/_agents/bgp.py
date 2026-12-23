@@ -101,7 +101,7 @@ class BgpState:
 
 
 def _track(address: int) -> c.NhtKey:
-    return c.NhtKey(_CLIENT, 4, address)
+    return c.NhtKey(_CLIENT, 4, address, igp_loopback=True)
 
 
 @dataclass(frozen=True, slots=True, init=False)

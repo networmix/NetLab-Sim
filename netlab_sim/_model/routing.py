@@ -23,7 +23,14 @@ from netlab_sim._model.addressing import (
     is_link_local_v6,
     mask_for,
 )
-from netlab_sim._model.contracts import CONNECTED, LOCAL, ClientId, ClientProfile
+from netlab_sim._model.contracts import (
+    CONNECTED,
+    IGP,
+    LOCAL,
+    OPEN_R,
+    ClientId,
+    ClientProfile,
+)
 from netlab_sim._model.forwarding import (
     CROSS_CONNECT,
     DECAP_LOOKUP,
@@ -155,6 +162,16 @@ class Route:
     tag: int | None = None
     attrs: tuple[tuple[str, Any], ...] = ()
     table: int = 0
+
+    @property
+    def igp_host(self) -> bool:
+        """Only direct IPv4 host routes from the two built-in IGPs."""
+        return (
+            self.af == AddressFamily.IPV4
+            and self.prefix[1] == 32
+            and self.source in (IGP, OPEN_R)
+            and all(nh.interface is not None for nh in self.nexthops)
+        )
 
     @property
     def key(self) -> RowKey:
@@ -457,6 +474,7 @@ class _Resolver:
         self.stack: set[tuple[int, int, int]] = set()
         self.frames: list[_Frame] = []
         self.row_outcomes: dict[RowKey, RowOutcome] | None = None
+        self.track_igp_host = False
 
     # -- entry points --------------------------------------------------------
 
@@ -600,8 +618,13 @@ class _Resolver:
         legs: list[_Leg] = []
         resolved_nexthops: set[Nexthop] = set()
         total_weight = sum(nh.weight for nh in nexthops)
+        # A port loss acts on live_legs. Programming follows the published
+        # IGP group until a replacement or withdrawal is ready.
+        programming = self.row_outcomes is not None
+        tracking = self.track_igp_host and len(self.stack) == 1
+        published = (programming or tracking) and all(row.igp_host for row in group)
         for nh in nexthops:
-            resolved = self._resolve_nexthop(af, nh)
+            resolved = self._resolve_nexthop(af, nh, published)
             if not resolved:
                 continue
             resolved_nexthops.add(nh)
@@ -635,7 +658,9 @@ class _Resolver:
             else None
         )
 
-    def _resolve_nexthop(self, af: int, nh: Nexthop) -> tuple[_Leg, ...]:
+    def _resolve_nexthop(
+        self, af: int, nh: Nexthop, published: bool = False
+    ) -> tuple[_Leg, ...]:
         ctx = self.ctx
         key = self._policy_key(nh)
         if key is not None:
@@ -681,8 +706,8 @@ class _Resolver:
             )
         if nh.interface is not None:
             self.frames[-1].interfaces.add(nh.interface)
-            if not ctx.interface_exists(nh.interface) or not ctx.l3_usable(
-                nh.interface, af
+            if not ctx.interface_exists(nh.interface) or (
+                not published and not ctx.l3_usable(nh.interface, af)
             ):
                 return ()
             if nh.address is None:
@@ -1139,9 +1164,11 @@ class _CandidateResolver(_Resolver):
             self.too_deep = True
         return super().resolve_prefix(af, prefix)
 
-    def _resolve_nexthop(self, af: int, nh: Nexthop) -> tuple[_Leg, ...]:
+    def _resolve_nexthop(
+        self, af: int, nh: Nexthop, published: bool = False
+    ) -> tuple[_Leg, ...]:
         start = len(self.selected)
-        legs = super()._resolve_nexthop(af, nh)
+        legs = super()._resolve_nexthop(af, nh, published)
         if not legs:
             del self.selected[start:]
         return legs
@@ -1165,6 +1192,7 @@ def resolve_candidate(
     exclude_rows: frozenset[RowKey] = frozenset(),
     connected_only: bool = False,
     interface: str | None = None,
+    igp_loopback: bool = False,
 ) -> CandidateResolution:
     """Resolve a prospective next hop through a non-copying RIB overlay.
 
@@ -1174,6 +1202,7 @@ def resolve_candidate(
     Scoped IPv6 link-local queries use the same adjacency resolver directly.
     """
     resolver = _CandidateResolver(ctx, policy, exclude_rows, connected_only)
+    resolver.track_igp_host = igp_loopback
     frame = _Frame()
     resolver.frames.append(frame)
     entry = None
