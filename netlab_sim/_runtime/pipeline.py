@@ -488,7 +488,13 @@ def carrier_affected(delta: StateDelta, state: NetworkState) -> set[Any]:
             and not delta.old.devices[name].oper.failure_reported
         ):
             # A carrier may have fallen before a peer reported this outage.
-            out.update(_ethernets_of(state, name))
+            for port, node in state.devices[name].interfaces.items():
+                if (
+                    isinstance(node, EthernetNode)
+                    and node.oper.carrier_effective
+                    and not node.oper.carrier_raw
+                ):
+                    out.add((name, port))
         for iface, cfg_changed, _ in delta.interface_changes(name):
             if cfg_changed:
                 out.add((name, iface))
