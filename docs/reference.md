@@ -591,7 +591,9 @@ resolved demand leaf needs one source and one destination.
 A router without entries in the weight table splits equally. A router with
 entries needs a positive weight for every next hop that carries a demand, at
 every instant. During convergence that can include a link that settled routing
-does not use, such as the link back to the source in a transient loop. A
+does not use, such as the link back to the source in a transient loop. The
+tables count as they stand after all events of an instant, time 0 included, so
+a next hop replaced within the instant needs no weight. A
 missing weight, or a weight of 0, refuses the question with the router, the
 link, the time and the failed elements. A static NetGraph answer accepts 0.
 
