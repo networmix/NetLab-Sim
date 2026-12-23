@@ -107,14 +107,16 @@ at both ends with `Interface.configure`.
 There is no routing policy: every path is accepted and passed on, so any AS
 carries transit traffic. There are no hold, connect-retry or advertisement
 timers. MED, ORIGIN, communities, route reflection and IPv6 prefixes are not
-modelled. Opening an internal session waits for paths between the loopbacks
-in both directions, then takes the longer of those two path delays. The
-lower address initiates, so using just its forward path would make a restart
-depend on the address assignment. An external session opens in one forward
-path delay. By default the lower address initiates it too. With `active_ports`,
-only the listed external ports initiate. Configure one active end per link.
-In model questions the lower AS number initiates, so renaming a router
-cannot swap the opener when the model assigns link-local addresses.
+modelled.
+
+Both peers listen and try to open a missing BGP session. The first successful
+handshake cancels the opposing attempt. Even if both complete at the same
+time, the peers see one session at that instant. This models the effect of
+collision resolution (RFC 4271 §6.8) without a separate OPEN exchange.
+An external attempt takes one forward path delay. An internal attempt waits
+for paths between the loopbacks in both directions, then takes the longer
+of their delays. The native `BgpConfig.active_ports` option restricts local
+external attempts to the listed ports. Model questions leave both ends active.
 Once open, each direction carries updates with its own delay.
 
 ### SR policy groups

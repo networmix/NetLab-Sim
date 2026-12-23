@@ -12,7 +12,8 @@
   removing both routes. The controller reads the newest publications across
   all enabled routers, including soft metric increments. Each peer chooses
   its own parallel link. Internal BGP sessions wait for both paths to open.
-  The lower AS number opens external sessions in model questions.
+  Both BGP peers initiate. The first handshake establishes one session
+  regardless of which peer has the lower AS number or address.
   Model checks selected routing modes before asking for timers.
 - `AgentOutput.table_pending` keeps a port change waiting for a calculation
   that spans several agent runs.

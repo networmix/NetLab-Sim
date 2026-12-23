@@ -91,6 +91,35 @@ def test_two_simultaneous_opens_remain_distinct():
     )
 
 
+@pytest.mark.parametrize('merge', [False, True])
+def test_crossed_opens_merge_only_by_mutual_request(merge):
+    sim, ga, gb = pair()
+    a, b = endpoint(sim, 'R1', 'e1'), endpoint(sim, 'R2', 'e2')
+    for device, gen, near, far, join in (
+        ('R1', ga, a, b, True),
+        ('R2', gb, b, a, merge),
+    ):
+        sim.transport.session_op(device, 'ref', gen, c.SessionOp('listen', near))
+        sim.transport.session_op(
+            device,
+            'ref',
+            gen,
+            c.SessionOp('open', near, replace(far, scope=near.scope), merge_opens=join),
+        )
+    sim.run_until(31)  # past both no-progress deadlines
+    count = 1 if merge else 2
+    assert len(sim.state.transport.connections) == count
+    assert len(events(sim)) == 2 * count
+    assert all(e.time == 0.125 and e.state == c.ESTABLISHED for _, e in events(sim))
+    assert message(sim, ga, 1, 'one') is None
+    assert message(sim, gb, 1, 'two', device='R2') is None
+    sim.run_until(32)
+    assert [(d, e.payload) for d, _, e in deliveries(sim)] == [
+        ('R2', 'one'),
+        ('R1', 'two'),
+    ]
+
+
 def test_listener_address_validation_and_unlisten():
     sim, ga, _ = pair()
     rejection = sim.transport.session_op(

@@ -120,7 +120,8 @@ Use `-r -` to write the answer to stdout. [Standalone command options](https://g
   `routing: open_r` alone or `routing: bgp, igp: open_r` to resolve BGP next
   hops over the routes each router has learned. Set a positive link delay.
   With either IGP, iBGP opens once both loopbacks have a path to each other.
-  The lower AS number opens each eBGP session in a model question.
+  Both peers try to open each iBGP or eBGP session. The first successful
+  attempt establishes one session for both peers, even on a tie.
   BGP follows the published route to a remote next hop.
   A directly connected external peer follows its own port even while an
   IGP calculation is pending. Local repair can redirect traffic before

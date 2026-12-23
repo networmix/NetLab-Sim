@@ -246,7 +246,7 @@ CASES = {
         3400,
         [(0, 25, 'down'), (80, 140, 'no_route')],
     ),
-    # Leaf 1 opens the session but noticed nothing. A Cease makes it start over.
+    # Leaf 1 noticed nothing. Its peer sends a Cease and opens again.
     'one end notices': (
         FABRIC,
         {'slow': ('L1',)},
@@ -294,8 +294,8 @@ CASES = {
         3520,
         [(0, 28, 'down'), (33, 80, 'down'), (80, 93, 'no_route')],
     ),
-    # B sends a Cease at 14. At 18 A drops the rest of that connection and opens
-    # the next, which is up at 58. B gets the table at 101.
+    # B sends a Cease and opens at 14. A sees both at 15, drops the old
+    # connection and sends at 18. B gets the table at 58 and decides at 61.
     'Cease after an UPDATE': (
         PAIR.but({'C': 65003}, {'A-C': None}, demand=('B', 'A')),
         {
@@ -305,8 +305,8 @@ CASES = {
             'install': 0,
         },
         {10: 'cut A-B, drain A', 13: 'mend A-B'},
-        7440,
-        [(10, 13, 'down'), (14, 104, 'no_route')],
+        4000,
+        [(10, 13, 'down'), (14, 61, 'no_route')],
     ),
     # The second session is up at 23. A reads its UPDATE at 33, after the second
     # cut, and opens a third one. That is up at 35 and B's table comes at 38.
@@ -491,7 +491,12 @@ def test_each_session_has_one_connection_and_carries_only_changes(monkeypatch):
     assert transport is not None
     connections = transport.connections.values()
     assert len(connections) == len(FABRIC.links)
-    assert all(conn.a_local.address < conn.b_local.address for conn in connections)
+    assert all(conn.state == c.ESTABLISHED for conn in connections)
+    for link in FABRIC.links:
+        a, b = link.split('-')
+        assert (
+            lab.state(a).sessions[b].connection == lab.state(b).sessions[a].connection
+        )
     heard, deliver = [], lab.sim.agents.deliver
 
     def listen(device, agent, entry):
@@ -632,3 +637,13 @@ def test_invalid_prepend(value):
     for target in (a, a.interface('p')):
         with pytest.raises(ValueError, match='as_path_prepend'):
             target.configure(as_path_prepend=value)
+
+
+@pytest.mark.parametrize('delays', [(1, 40), (40, 1), (1, 1)])
+def test_first_external_connection_survives(delays):
+    lab = Lab(PAIR, delays={'A-B': delays})
+    a = lab.state('A').sessions['B']
+    b = lab.state('B').sessions['A']
+    assert a.connection == b.connection
+    assert a.since == b.since == -1000 + min(delays)
+    assert len(lab.sim.state.transport.connections) == 1

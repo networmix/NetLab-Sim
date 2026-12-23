@@ -999,6 +999,7 @@ class TransportRuntime:
                 b_local=op.remote,
                 timeout=op.timeout,
                 require_return_path=op.require_return_path,
+                merge_opens=op.merge_opens,
                 a_interface=node.name,
                 a_interface_generation=node.generation,
             )
@@ -1284,15 +1285,33 @@ class TransportRuntime:
         if not self._live(listener.device, listener.agent, listener.generation):
             self._down(derived, c.REFUSED)
             return
-        self._put(
-            replace(
-                derived,
-                b_agent=listener.agent,
-                b_generation=listener.generation,
-                state=c.ESTABLISHED,
-            ),
-            'established',
+        established = replace(
+            derived,
+            b_agent=listener.agent,
+            b_generation=listener.generation,
+            state=c.ESTABLISHED,
         )
+        if not derived.merge_opens:
+            self._put(established, 'established')
+            return
+        # Commit one session in the same instant, even for equal deadlines.
+        # Removing the reverse attempt cancels its pending handshake and timer
+        # without waking either agent a second time.
+        transport = self.sim.network.state.transport
+        connections = transport.connections.set(cid, established)
+        for other in self.connections_of(
+            listener.device, listener.agent, listener.generation
+        ):
+            reverse = connections[other]
+            if (
+                reverse.merge_opens
+                and reverse.state == c.CONNECTING
+                and reverse.a_local == derived.b_local
+                and reverse.b_local == derived.a_local
+                and reverse.b_device in (None, derived.a_device)
+            ):
+                connections = connections.remove(other)
+        self._publish(replace(transport, connections=connections), 'established')
 
     def _deadline(
         self, conn: c.ConnectionState, action: Callable[[], None]
