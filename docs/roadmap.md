@@ -191,6 +191,20 @@ Not scheduled. One entry per item: what it is, and why it is not scheduled or wh
   field in NetLab-Model, the second needs one.
 - **Maintenance beside tunnels** beyond Open/R soft drains: start when a
   study needs to guarantee that tunnels leave a link before work starts.
+- **Several routing domains in model time studies**: a user wants regions or planes with their own
+  timers, IGP and controller in one question. The adapter refuses more than one domain
+  (`Domain-scoped routing is unavailable`, [`_adapter.py`](../netlab_sim/_adapter.py)), although the
+  engine already scopes transit and SPF timing ([routing domains](design/routing-domains.md)). F4 is
+  the rest of the engine work. Meshes in several domains also need NetLab-Model to accept them.
+- **Route reflectors in model time studies**: a user wants to see how reflection hides paths and delays
+  convergence in a large AS. Sim models no reflection ([BGP](reference.md#bgp)) and NetLab-Model derives
+  a full iBGP mesh. Start after BG5, with a field in NetLab-Model for reflectors and their clients.
+- **Cost of Open/R agents**: a user wants time questions with Open/R on networks of hundreds of routers.
+  One link cut in a ring with chords (100 routers, 200 links, 3 s horizon) takes 9.7 s with `open_r` and
+  1.0 s with `shortest_paths`; 48 routers take 2.6 s and 0.26 s (Apple silicon, Python 3.13, one run each).
+  At 48 routers over half of the profiled time is `validate_immutable`
+  ([`_model/state.py`](../netlab_sim/_model/state.py)), which runs on every commit, and most of the run is
+  the warm-up before the cut. Start there and with C6 before changing the protocol agent.
 - **SRv6 authored in a model**: start when a study needs locators, SIDs,
   SR policies and steering authored in a model. NetLab-Model would need to
   define and bind these inputs. Sim would consume the bound configuration
