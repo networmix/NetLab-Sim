@@ -121,7 +121,8 @@ Use `-r -` to write the answer to stdout. [Standalone command options](https://g
   hops over the routes each router has learned. Set a positive link delay.
   With either IGP, BGP follows the published route to a remote next hop.
   Local repair can redirect traffic before that route changes.
-  A router starting with a port down incurs no new penalty for that port.
+  A router starting with a port down incurs no new penalty, even if the
+  port failed while the router was off.
   [Open/R timers and example](docs/reference.md#openr-in-a-model)
 - **Track load, capacity and loss on a link.** Pass `loads=("DC1-PoP2",)` to
   `Outputs` for both directions of DC1–PoP2. Each run gives intervals for

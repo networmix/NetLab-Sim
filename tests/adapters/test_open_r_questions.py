@@ -220,3 +220,26 @@ def test_external_peer_follows_the_direct_port(igp):
     doc = document(BACKBONE, {'E1-X': 0})
     doc['domains']['net']['forwarding']['igp'] = igp
     assert losses(solve(doc)) == (7280, [(0, 80, 'down'), (80, 91, 'loop')])
+
+
+@pytest.mark.parametrize('start,cut,volume', [(61100, 61800, 7440), (60600, 61200, 0)])
+def test_loss_of_pending_neighbour_flushes_publication(start, cut, volume):
+    # LinkMonitor.cpp:623-636,840-850. S-X returns at 60522, then
+    # disappears before publication. Flush a pending S-D drain at 60821
+    # or start a fresh timer if the drain comes later.
+    net = TRIANGLE.but({'X': 1}, {'S-X': 1})
+    doc = standalone(net, {'S-X': (0, 100), 'S-D': cut}, drains=['S-D'], horizon=64000)
+    doc['questions']['time']['outages'].append(
+        {'failures': 'S-X', 'start': 60800, 'end': 64000}
+    )
+    doc['maintenance']['work-S-D'].update(
+        duration=63900 - start, windows=[{'start': start, 'end': 63900}]
+    )
+    assert losses(solve(doc))[0] == volume
+
+
+def test_port_falls_while_router_is_off():
+    net = Net(dict.fromkeys('SAD', 1), {'S-A': 1, 'S-D': 1}, ('S', 'D'))
+    doc = standalone(net, {'S-D': (30000, 41000), 'S': (500, 40000)}, horizon=200000)
+    # D noticed S at 520. S starts with a down port and adds no backoff.
+    assert losses(solve(doc)) == (1766640, [(40000, 62083, 'no_route')])

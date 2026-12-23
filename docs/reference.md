@@ -199,7 +199,7 @@ below uses model time units. The table shows defaults in milliseconds.
 | `linkflap_initial_backoff`, `linkflap_max_backoff` | 60000, 300000 | An up-to-down transition starts the penalty. Another within the maximum doubles it up to that limit. Starting with a port down adds no penalty. Use zero for both to disable. |
 | `fastinit_hello_time`, `hello_time` | 500, 20000 | First probe after a port becomes eligible, then retry at the fast interval for six intervals and at the normal interval after that |
 | `hold_time` | 30000 | Neighbour lifetime since the last heartbeat. Heartbeats use one third of the smaller hold time. |
-| `adjacency_delay` | 1000 | Batch new adjacencies and metric edits, including soft drains. Reverting a metric keeps the first deadline. Losing a neighbour publishes immediately. |
+| `adjacency_delay` | 1000 | Batch new adjacencies and metric edits, including soft drains. Reverting a metric keeps the first deadline. Losing any established neighbour publishes immediately and cancels the timer, even if that neighbour was still waiting for its first publication. |
 | `spf_delay`, `debounce_max` | required, 250 | Wait from a topology change to SPF. Each further batch of updates while waiting doubles the delay and starts it again. At the maximum (at least the initial delay) the deadline stays fixed. Zero initial delay means immediate SPF. |
 | `route_delete_delay` | 1000 | Keep an unreachable route until this delay expires. A replacement cancels deletion. |
 
@@ -222,7 +222,10 @@ lower loopback initiates the session over the first available port, in
 port order for ties. Setting the link penalty or SPF time to zero is a
 simulation option. A data-only `drop` still passes protocol traffic. A long carrier
 delay can let a heartbeat expire first. A router returning after a reported
-outage starts a fresh generation. Its neighbours retain their port penalties.
+outage starts a fresh generation. A port that went down while the router
+was off starts down, without another detection interval or a local flap
+penalty. Its neighbours retain their port penalties. A short outage that
+no peer reported preserves the router's state and detection delays.
 There is no graceful restart, separate initialization barrier, TTL refresh,
 rate limiting, programming failure, RTT measurement or wire encoding.
 

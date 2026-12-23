@@ -21,6 +21,13 @@
   from 18800 to 52000 Gb/s·ms at 200 ms. Both IGPs update recursive
   forwarding on route replacement without waiting for BGP.
 
+### Fixed
+
+- A router restarting after a reported outage sees a port that failed
+  during the outage as down from the start. Open/R adds no flap penalty.
+  Losing an established neighbour flushes pending metric and adjacency
+  changes even before that neighbour's first publication.
+
 ## 0.2.6 - 2026-12-23
 
 ### Changed

@@ -482,6 +482,13 @@ def carrier_affected(delta: StateDelta, state: NetworkState) -> set[Any]:
                 peer = derive.peer_endpoint(state, e[0], e[1])
                 if peer is not None:
                     out.add(peer)
+        if (
+            state.devices[name].oper.failure_reported
+            and name in delta.old.devices
+            and not delta.old.devices[name].oper.failure_reported
+        ):
+            # A carrier may have fallen before a peer reported this outage.
+            out.update(_ethernets_of(state, name))
         for iface, cfg_changed, _ in delta.interface_changes(name):
             if cfg_changed:
                 out.add((name, iface))
@@ -857,7 +864,12 @@ def build_kinds(
             node = dev.interfaces[iface]
             oper = node.oper
             if not dev.config.enabled:
-                return oper.carrier_effective  # a failed router cannot report
+                # A reported outage forces a fresh start. Do not retain a
+                # stale up indication for a port already down at boot. Short
+                # unnoticed pauses preserve the pending detection instead.
+                if dev.oper.failure_reported and not raw:
+                    return False
+                return oper.carrier_effective
             if raw == oper.carrier_effective:
                 return raw
             delay = (

@@ -588,3 +588,18 @@ def test_addressless_isolated_device_does_not_schedule_global_spf():
     sim.run_until(2)
     a = [e for e in changes(sim) if e.device == 'A' and e.prefix == '10.0.0.4/32']
     assert [(e.time, e.nexthops) for e in a] == [(CUT + 0.4375, ('ethC',))]
+
+
+@pytest.mark.parametrize('cut', [11, 25])
+def test_reported_router_starts_with_a_port_lost_during_its_outage(cut):
+    # The cut may precede or follow B's report at 20. A fresh start
+    # must not show a working A-D port for another detection interval.
+    sim, links = build(('AB', 'AD', 'BD'), detection=10)
+    a = sim.network.device('A')
+    sim.at(10, lambda: a.configure(enabled=False))
+    sim.at(cut, links['AD'].fail)
+    sim.at(30, lambda: a.configure(enabled=True))
+    sim.run_until(31)
+    port = a.node.interfaces['ethD'].oper
+    assert not port.carrier_effective
+    assert port.lost_since == 30

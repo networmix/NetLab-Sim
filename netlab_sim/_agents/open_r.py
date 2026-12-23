@@ -295,6 +295,7 @@ class OpenRAgent:
         ports: dict[str, Port] = {}
         connected: dict[str, Peer] = {}
         pending = False
+        lost_neighbour = False
         for name in cfg.ports:
             iface = ctx.interfaces[name]
             if (
@@ -323,6 +324,8 @@ class OpenRAgent:
                 packets,
             )
             ports[name] = port
+            if prior.peer and prior.peer.up and prior.peer != port.peer:
+                lost_neighbour = True
             if port.peer and port.peer.up:
                 connected[name] = port.peer
             elif iface.oper == OperState.UP:
@@ -335,18 +338,17 @@ class OpenRAgent:
         )
         previous = old.database.get(cfg.loopback)
         advertised = previous.edges if previous else ()
-        if edges != advertised:
-            before = {(e.port, e.peer, e.remote) for e in advertised}
-            after = {(e.port, e.peer, e.remote) for e in edges}
-            # LinkMonitor.cpp:541-542,623-636,840-850,1735,1787-1793,2139-2143.
-            # Metric edits share the first deadline even if the metric
-            # reverts (AsyncThrottle.cpp:25-27). Removal flushes it.
-            if before <= after and cfg.adjacency_delay and 'adj' not in fired:
-                if 'adj' not in ctx.timers:
-                    timers['adj'] = cfg.adjacency_delay
-                edges = advertised
-            elif 'adj' in ctx.timers:
+        # LinkMonitor.cpp:541-542,623-636,840-850,1735,1787-1793,2139-2143.
+        # Losing even an unpublished neighbour flushes the current state.
+        # Metric edits share the first deadline even if the metric reverts
+        # (AsyncThrottle.cpp:25-27).
+        if lost_neighbour:
+            if 'adj' in ctx.timers:
                 timers['adj'] = None
+        elif edges != advertised and cfg.adjacency_delay and 'adj' not in fired:
+            if 'adj' not in ctx.timers:
+                timers['adj'] = cfg.adjacency_delay
+            edges = advertised
 
         db = old.database
         if previous is None or edges != advertised:
