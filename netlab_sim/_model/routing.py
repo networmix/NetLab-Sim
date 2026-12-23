@@ -96,10 +96,12 @@ class Nexthop:
     """SRV6_LOCAL behaviour record."""
 
     def __post_init__(self) -> None:
-        if type(self.weight) is not int or self.weight < 1:
+        if type(self.weight) is not int or self.weight < 0:
             raise ValueError(
-                f'next-hop weight must be a whole number >= 1, got {self.weight!r}'
+                f'next-hop weight must be a whole number >= 0, got {self.weight!r}'
             )
+        if self.weight == 0 and self.interface is None:
+            raise ValueError('next-hop weight 0 requires an interface')
         shapes = sum(
             (
                 self.special is not None,
@@ -618,7 +620,7 @@ class _Resolver:
                     )
         legs: list[_Leg] = []
         resolved_nexthops: set[Nexthop] = set()
-        total_weight = sum(nh.weight for nh in nexthops)
+        total_weight = sum(nh.weight for nh in nexthops) or 1
         # A port loss acts on live_legs. Programming follows the published
         # IGP group until a replacement or withdrawal is ready.
         programming = self.row_outcomes is not None
@@ -919,7 +921,7 @@ def _group_from_legs(
 ) -> tuple[Adjacency, ...]:
     if max_paths is not None:
         legs = legs[:max_paths]
-    total = sum(leg.share for leg in legs)
+    total = sum(leg.share for leg in legs) or 1
     shares = [leg.share / total for leg in legs]
     denom = 1
     for s in shares:

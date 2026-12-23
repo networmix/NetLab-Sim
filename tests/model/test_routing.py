@@ -181,8 +181,7 @@ class TestNexthopAndRoute:
             Nexthop(interface='eth0', special=rt.BLACKHOLE)
         with pytest.raises(ValueError):
             Nexthop(address=1)  # missing af
-        with pytest.raises(ValueError):
-            Nexthop.via('eth0', weight=0)
+        assert Nexthop.via('eth0', weight=0).weight == 0
 
     def test_route_validation(self):
         with pytest.raises(ValueError):

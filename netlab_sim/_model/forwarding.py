@@ -682,6 +682,8 @@ def forward_ip(
         legs, weights = live_legs(view, group, af)
         if not legs:
             return StepResult(DROP, HARD_DRAIN)
+        if not any(weights):
+            return StepResult(DROP, NO_ROUTE)
         adj = legs[_select(view, 'ecmp', packet, weights, select)]
         return _transmit(
             view,

@@ -39,7 +39,8 @@
   routing converges, and the refusal names the router, the link and the time.
   A next hop replaced in the same instant, such as by a drain at time 0
   without delays, needs none.
-  A weight of 0 is refused only on such a next hop.
+  A weight of 0 gives the next hop no traffic. If all installed next hops
+  have zero weight, traffic arriving at that router is lost there.
 - Under BGP, remote next hops follow IGP reachability and cost. A failed
   port affects local forwarding until the IGP changes its route. A port
   that returns can carry traffic over the retained route. In a two-exit

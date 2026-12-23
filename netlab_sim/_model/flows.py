@@ -594,6 +594,14 @@ def _egress_edges(
             [],
             [_Terminal(fw.HARD_DRAIN, Fraction(1), packet_state.policies)],
         )
+    total = sum(weights)
+    if not total:
+        return (
+            fw.DROP,
+            entry,
+            [],
+            [_Terminal(fw.NO_ROUTE, Fraction(1), packet_state.policies)],
+        )
 
     def next_address(index: int) -> tuple[str, str, int]:
         adj = legs[index]
@@ -609,11 +617,12 @@ def _egress_edges(
                 return link.other((device, member))[0], adj.interface, index
         return adj.interface, adj.interface, index
 
-    total = sum(weights)
     rank = {
         i: rank for rank, i in enumerate(sorted(range(len(legs)), key=next_address))
     }
     for i, (adj, weight) in enumerate(zip(legs, weights, strict=True)):
+        if not weight:
+            continue
         branch = (rank[i],)
         share = Fraction(weight, total)
         egress = dev.interfaces.get(adj.interface)

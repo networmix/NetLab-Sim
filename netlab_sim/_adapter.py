@@ -740,13 +740,13 @@ class ModelNetwork:
     def _weight(self, row: int, end: int) -> int:
         """Return the weight of a sending direction, one at a router that lists none.
 
-        A direction without a usable weight also gets one, because routing
+        A direction without an entry also gets one, because routing
         decides later whether it is a next hop. `check_weights` refuses it then.
         """
         if self.weights is None or end not in self.weighted:
             return 1
-        value = self.weights.get((row, end), 0)
-        if value < 1:
+        value = self.weights.get((row, end))
+        if value is None:
             self.unweighted.add((row, end))
             return 1
         return value
@@ -754,7 +754,7 @@ class ModelNetwork:
     def check_weights(
         self, state: NetworkState, at: SimTime, causes: Iterable[tuple[str, str]]
     ) -> None:
-        """Refuse a next hop that carries a demand but has no positive weight."""
+        """Check next-hop entries at routers the demand can reach."""
         if not self.unweighted:
             return
         for flow in self.flows:
@@ -772,15 +772,18 @@ class ModelNetwork:
                 group = None if fib is None or entry is None else fib.group(entry)
                 if group is None:
                     continue
-                legs, _ = fw.live_legs(_View(state, router), group, AddressFamily.IPV4)
-                wires = [
-                    self.wire_ids[device.interfaces[hop.interface].link] for hop in legs
-                ]
-                for wire in sorted(wires, key=lambda wire: wire.row):
+                legs, weights = fw.live_legs(
+                    _View(state, router), group, AddressFamily.IPV4
+                )
+                wires = (
+                    (self.wire_ids[device.interfaces[hop.interface].link], weight)
+                    for hop, weight in zip(legs, weights, strict=True)
+                )
+                for wire, weight in sorted(wires, key=lambda pair: pair[0].row):
                     if (wire.row, node) in self.unweighted:
                         self._refuse_weight(wire.row, node, at, causes)
                     end = wire.b if wire.a == node else wire.a
-                    if end not in seen:
+                    if weight and end not in seen:
                         seen.add(end)
                         pending.append(end)
 
@@ -794,14 +797,6 @@ class ModelNetwork:
         down = ', '.join(repr(element) for _, element in causes)
         case = f' at {self.offset(at)} {self.time.unit}'
         case += f' with {down} failed' if down else ''
-        if (row, node) in self.weights:
-            _refuse(
-                f'router {router!r} has weight 0 for its next hop {shown!r}{case}. '
-                'NetLab-Sim needs a positive weight there',
-                self.weight_place,
-                router,
-                name,
-            )
         _refuse(
             f'router {router!r} has weights but none for its next hop {shown!r}{case}. '
             'Write one',

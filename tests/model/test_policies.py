@@ -810,11 +810,11 @@ def test_a_segment_list_weight_is_refused_by_index_when_the_policy_is_formed(wei
     assert table is None or not table.policies
 
 
-@pytest.mark.parametrize('weight', [True, 2.0, 0])
+@pytest.mark.parametrize('weight', [True, 2.0, -1])
 def test_a_next_hop_weight_is_refused_when_the_next_hop_is_formed(weight):
     with pytest.raises(
         ValueError,
-        match=rf'^next-hop weight must be a whole number >= 1, got {weight!r}',
+        match=rf'^next-hop weight must be a whole number >= 0, got {weight!r}',
     ):
         Nexthop.via('eth0', weight=weight)
 
