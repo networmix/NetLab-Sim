@@ -253,12 +253,17 @@ does not count as convergence.
 This deterministic single-area profile follows
 [Open/R 81dae4c](https://github.com/facebook/openr/tree/81dae4ca2/openr).
 It starts undrained with static costs. It uses reflected hellos without
-jitter, one reliable duplex session per neighbour, a full exchange on
-connection and versioned updates after that. Publication time includes
-propagation over each link. A settled model starts heartbeat clocks at
-zero. One agent run processes simultaneous deliveries as one batch. The
-lower loopback initiates the session over the first available port, in
-port order for ties. Setting the link penalty or SPF time to zero is a
+jitter. Each router opens its own reliable session to each neighbour,
+exchanges databases on connection and sends versioned updates on that
+session. It uses the first Spark adjacency to come up and keeps it until
+that adjacency goes down. It then uses a remaining adjacency, if any.
+Port order breaks ties among simultaneous arrivals or several survivors.
+The two clients can use different links when one end detects a failure
+first. An incoming session does not determine the local client's port.
+
+Publication time includes propagation over each link. A settled model starts
+heartbeat clocks at zero. One agent run processes simultaneous deliveries
+as one batch. Setting the link penalty or SPF time to zero is a
 simulation option. A data-only `drop` still passes protocol traffic. A long carrier
 delay can let a heartbeat expire first. A router returning after a reported
 outage starts a fresh generation. A port that went down while the router

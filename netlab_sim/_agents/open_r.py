@@ -353,7 +353,7 @@ class OpenRAgent:
                 connected[name] = port.peer
             elif iface.oper == OperState.UP:
                 pending = True
-        chosen = _connect(ctx, cfg, connected, sessions)
+        chosen = _connect(ctx, connected, sessions)
         pending |= len(chosen) < len({p.origin for p in connected.values()})
         edges = tuple(
             Edge(name, peer.origin, peer.port, ctx.interfaces[name].metric)
@@ -533,19 +533,19 @@ def _spark(
 
 def _connect(
     ctx: c.AgentContext,
-    cfg: OpenRConfig,
     peers: dict[str, Peer],
     ops: list[c.SessionOp],
 ) -> dict[str, int]:
-    """One scoped reliable channel per peer, keeping its first live port.
+    """Each peer keeps its own first live Spark adjacency for its client.
 
-    link-monitor/tests/LinkMonitorTest.cpp:1294-1342. The smaller loopback
-    initiates the duplex connection. A transport event never declares a link down.
+    LinkMonitor.cpp:712-835 and KvStore-inl.h:3048-3101. Only loss of the
+    selected adjacency moves the client. A remote client can use another
+    interface, even before local detection catches up.
     """
     chosen: dict[str, int] = {}
     busy: set[int] = set()
     for i, view in ctx.connections.sorted_items():
-        if view.state not in (c.CONNECTING, c.ESTABLISHED):
+        if not view.initiator or view.state not in (c.CONNECTING, c.ESTABLISHED):
             continue
         port = view.local.scope or ''
         peer = peers.get(port)
@@ -556,7 +556,7 @@ def _connect(
         if view.state == c.ESTABLISHED:
             chosen[port] = i
     for port, peer in sorted(peers.items()):
-        if cfg.loopback < peer.origin and peer.origin not in busy:
+        if peer.origin not in busy:
             ops.append(
                 c.SessionOp(
                     c.OPEN_OP,
@@ -584,9 +584,22 @@ def _flood(
     changes: dict[int, int | None] = {}
     if db is not old.database:
         changes[source] = None
-    live = set(chosen.values())
+    replies = []
     for item in old.held + ctx.inbox:
-        if not isinstance(item, c.Delivery) or item.connection not in live:
+        if (
+            not isinstance(item, (c.Delivery, c.SessionEvent))
+            or item.connection is None
+        ):
+            continue
+        view = ctx.connections.get(item.connection)
+        if view is None or view.state != c.ESTABLISHED:
+            continue
+        port = view.local.scope or ''
+        if isinstance(item, c.SessionEvent):
+            if not view.initiator and item.state == c.ESTABLISHED:
+                replies.append(item.connection)
+            continue
+        if view.initiator and chosen.get(port) != item.connection:
             continue
         for pub in item.payload:
             if pub.origin == source:
@@ -594,11 +607,14 @@ def _flood(
             existing = db.get(pub.origin)
             if existing is None or pub.version > existing.version:
                 db = db.set(pub.origin, pub)
-                changes[pub.origin] = item.connection
-    messages = []
+                changes[pub.origin] = chosen.get(port)
+    full = ()
+    if replies or any(old.sessions.get(p) != i for p, i in chosen.items()):
+        full = tuple(p for _, p in db.sorted_items())
+    messages = [c.Message(i, full) for i in replies]
     for port, i in sorted(chosen.items()):
         if old.sessions.get(port) != i:
-            batch = tuple(p for _, p in db.sorted_items())
+            batch = full
         else:
             batch = tuple(db[n] for n in sorted(changes) if changes[n] != i)
         if batch:

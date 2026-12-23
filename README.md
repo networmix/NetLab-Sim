@@ -123,7 +123,8 @@ Use `-r -` to write the answer to stdout. [Standalone command options](https://g
   A directly connected external peer follows its own port even while an
   IGP calculation is pending. Local repair can redirect traffic before
   a remote route changes.
-  Each neighbour detects an outage on its own timer. A restarting router
+  Each neighbour detects an outage on its own timer and can move its
+  Open/R session to a surviving parallel link independently. A restarting router
   sees a port that failed during the outage as down from the start.
   A port change alone starts no Open/R installation timer. With tunnels,
   Open/R advertises both loopbacks. The controller reads the published
