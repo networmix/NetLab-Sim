@@ -20,6 +20,7 @@ from netlab_sim._model.contracts import (
     CONNECTED_PROFILE,
     LOCAL,
     LOCAL_PROFILE,
+    OPEN_R,
     SRV6_LOCAL,
 )
 from netlab_sim._model.contracts import IGP as IGP_CLIENT
@@ -1000,10 +1001,16 @@ def _resolver_interfaces_changed(old: DeviceState, new: DeviceState) -> bool:
         )
     if not affected:
         return False
-    # A port that has come up on only one side of an unnumbered link
-    # cannot start a FIB deadline when no ready route uses it.
+    # Published Open/R host routes use the port even when it is down.
+    # Only adding or removing that port changes their resolution.
     return new.srv6_policies is not None or any(
         nh.interface in affected
+        and (
+            route.source != OPEN_R
+            or not route.igp_host
+            or nh.interface in change.added
+            or nh.interface in change.removed
+        )
         for rib in new.ribs.values()
         for shard in rib.shards.values()
         for route in shard.values()

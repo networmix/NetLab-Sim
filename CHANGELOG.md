@@ -23,6 +23,10 @@
 
 ### Fixed
 
+- When a router stops, each neighbour detects the failure independently.
+  An earlier report on another link could hide the failure from the IGP.
+- A port going down or coming back could start the installation timer
+  before Open/R supplied a new table or withdrew a retained route.
 - A router restarting after a reported outage sees a port that failed
   during the outage as down from the start. Open/R adds no flap penalty.
   Losing an established neighbour flushes pending metric and adjacency

@@ -74,10 +74,11 @@ def test_fast_return_uses_the_held_route_until_deletion():
     net = Net({'S': 1, 'D': 1}, {'S-D': 1}, ('S', 'D'))
     doc = standalone(net, {'S-D': (0, 1000), 'S': (500, 510)}, horizon=200000)
     # The port carries the old route from repair until the withdrawal
-    # reaches the FIB. The pause does not double the original 60 s penalty.
+    # reaches the FIB. Only the withdrawal at 1031 starts the 50 ms window.
+    # The pause does not double the original 60 s penalty.
     assert losses(solve(doc)) == (
-        4921840,
-        [(0, 500, 'down'), (510, 1000, 'down'), (1050, 61583, 'no_route')],
+        4919360,
+        [(0, 500, 'down'), (510, 1000, 'down'), (1081, 61583, 'no_route')],
     )
 
 
@@ -243,3 +244,35 @@ def test_port_falls_while_router_is_off():
     doc = standalone(net, {'S-D': (30000, 41000), 'S': (500, 40000)}, horizon=200000)
     # D noticed S at 520. S starts with a down port and adds no backoff.
     assert losses(solve(doc)) == (1766640, [(40000, 62083, 'no_route')])
+
+
+@pytest.mark.parametrize('detect', [5, 19, 20, 21])
+def test_external_report_cannot_hide_igp_detection(detect):
+    # X is outside the AS. Its report cannot withdraw E1's internal links.
+    doc = document(
+        BACKBONE, {'E1': 0}, nodes={'X': {'detection_time': detect}}, horizon=3000
+    )
+    assert losses(solve(doc)) == (6400, [(0, 80, 'down')])
+
+
+@pytest.mark.parametrize('detect', [20, 200])
+def test_third_neighbour_cannot_report_a_remote_link(detect):
+    net = Net(
+        dict.fromkeys('SNTBQ', 1),
+        {'S-N': 1, 'N-T': 1, 'S-B': 2, 'B-T': 2, 'N-Q': 1},
+        ('S', 'T'),
+    )
+    doc = standalone(net, {'N': 0})
+    doc['domains']['net']['forwarding']['routing'] = 'shortest_paths'
+    for name, node in doc['network']['nodes'].items():
+        node['detection_time'] = detect if name == 'Q' else 200
+    # S detects the fault at 200. Only then can SPF and installation begin.
+    assert losses(solve(doc)) == (20800, [(0, 260, 'down')])
+
+
+@pytest.mark.parametrize('back', [1005, 1010, 1030])
+def test_return_of_unrelated_port_cannot_start_installation(back):
+    net = TRIANGLE.but({'X': 1}, {'S-X': 1})
+    doc = standalone(net, {'S-X': (100, back), 'S-D': 1000})
+    # X stays in the published table. The first new route is ready at 1043.
+    assert losses(solve(doc)) == (7440, [(1000, 1093, 'down')])

@@ -482,19 +482,6 @@ def carrier_affected(delta: StateDelta, state: NetworkState) -> set[Any]:
                 peer = derive.peer_endpoint(state, e[0], e[1])
                 if peer is not None:
                     out.add(peer)
-        if (
-            state.devices[name].oper.failure_reported
-            and name in delta.old.devices
-            and not delta.old.devices[name].oper.failure_reported
-        ):
-            # A carrier may have fallen before a peer reported this outage.
-            for port, node in state.devices[name].interfaces.items():
-                if (
-                    isinstance(node, EthernetNode)
-                    and node.oper.carrier_effective
-                    and not node.oper.carrier_raw
-                ):
-                    out.add((name, port))
         for iface, cfg_changed, _ in delta.interface_changes(name):
             if cfg_changed:
                 out.add((name, iface))
@@ -859,6 +846,22 @@ def build_kinds(
 
     deferred_l3: set[str] = set()
 
+    # All Ethernet ports are sampled in the first carrier batch on boot.
+    # Preserve pending detection across a pause that nobody reported.
+    restarting: set[str] = set()
+
+    def carrier_inputs(delta: StateDelta, state: NetworkState) -> set[Any]:
+        devices = delta.devices()
+        restarting.difference_update(devices.removed)
+        for name in devices.changed:
+            old = delta.old.devices[name]
+            if old.oper.failure_reported and state.devices[name].config.enabled:
+                restarting.add(name)
+        return carrier_affected(delta, state)
+
+    def carrier_complete(now: core.SimTime, entities: list[Any]) -> None:
+        restarting.difference_update(device for device, _ in entities)
+
     def carrier_run(
         state: NetworkState, now: core.SimTime, entities: list[Any]
     ) -> NetworkState:
@@ -870,12 +873,10 @@ def build_kinds(
             node = dev.interfaces[iface]
             oper = node.oper
             if not dev.config.enabled:
-                # A reported outage forces a fresh start. Do not retain a
-                # stale up indication for a port already down at boot. Short
-                # unnoticed pauses preserve the pending detection instead.
-                if dev.oper.failure_reported and not raw:
-                    return False
+                # IGP reads both ends. Only the live peer can report a loss.
                 return oper.carrier_effective
+            if device in restarting and not raw:
+                return False
             if raw == oper.carrier_effective:
                 return raw
             delay = (
@@ -986,7 +987,13 @@ def build_kinds(
         return dev.config.fib_update_time if dev is not None else 0.0
 
     return [
-        Kind(derive.CARRIER, DEBOUNCE, carrier_run, carrier_affected),
+        Kind(
+            derive.CARRIER,
+            DEBOUNCE,
+            carrier_run,
+            carrier_inputs,
+            after_run=carrier_complete,
+        ),
         Kind(derive.LAG, COALESCE, lag_run, lag_affected),
         Kind(derive.L3, COALESCE, l3_run, l3_affected),
         Kind(

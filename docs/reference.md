@@ -127,9 +127,18 @@ calculation. A newer ready table replaces a pending one without moving its
 installation deadline. Set `local_repair` explicitly when a failure can
 affect an installed multipath group.
 
+When a router stops, each neighbour reports the loss after its own
+`detection_time`. A report on one link leaves the others unchanged.
+On restart after a reported outage the router samples its ports before
+starting its agents. A pause that no peer noticed preserves pending detection.
+
 With either IGP, a port failure changes forwarding immediately on
 detection. Only the IGP replaces or withdraws its route. Open/R keeps
-the route visible to BGP through `route_delete_delay`. A replacement
+the route visible to BGP through `route_delete_delay`. A change in port
+availability alone starts no installation window for this route. If the
+port returns at 1000 ms and Open/R withdraws the route at 1031 ms,
+a 50 ms installation window puts the withdrawal in effect at 1081 ms
+when no other update is pending. A replacement
 IGP route updates recursive BGP forwarding in the same installation
 window, even if the next BGP decision is later. A change of equal-cost
 members alone needs no BGP decision. Neighbour rediscovery for forwarding

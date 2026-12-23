@@ -599,6 +599,10 @@ def test_reported_router_starts_with_a_port_lost_during_its_outage(cut):
     sim.at(10, lambda: a.configure(enabled=False))
     sim.at(cut, links['AD'].fail)
     sim.at(30, lambda: a.configure(enabled=True))
+    sim.run_until(26)
+    assert a.node.oper.failure_reported
+    port = a.node.interfaces['ethD'].oper
+    assert not port.carrier_raw and port.carrier_effective
     sim.run_until(31)
     port = a.node.interfaces['ethD'].oper
     assert not port.carrier_effective
