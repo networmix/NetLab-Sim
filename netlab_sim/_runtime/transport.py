@@ -65,6 +65,7 @@ from netlab_sim._model.addressing import MacAddress
 from netlab_sim._model.network import _View
 from netlab_sim._model.packets import IPv4Packet, IPv6Packet, L4Header
 from netlab_sim._model.state import (
+    DeviceState,
     NetworkState,
     StateDelta,
     diff_pmap,
@@ -136,6 +137,8 @@ class _Path:
     deps: tuple[str, ...] = ()
     device: str | None = None
     endpoint: c.Endpoint | None = None
+    plain: bool = True
+    """No step carried the probe inside another packet or to another address."""
 
 
 def _agent(
@@ -218,10 +221,40 @@ def _path(
         and hop.link_id is not None
         and hop.outcome == fw.TRANSMIT
     )
+    plain = all(
+        hop.packet is None
+        or (type(hop.packet) is packet_type and hop.packet.dst == remote.address)
+        for hop in trace.hops
+    )
     if trace.outcome != fw.DELIVER:
-        return _Path(False, delay, tuple(sorted(deps)))
+        return _Path(False, delay, tuple(sorted(deps)), plain=plain)
     peer = trace.hops[-1].device
-    return _Path(True, delay, tuple(sorted(deps)), peer, remote)
+    return _Path(True, delay, tuple(sorted(deps)), peer, remote, plain)
+
+
+def _same_route(old: DeviceState, new: DeviceState, af: int, address: int) -> bool:
+    """Whether a plain packet to *address* takes the same step from both tables.
+
+    Any use of SRv6 at this device answers no: its lookups are not the address's.
+    """
+    before, after = old.fibs.get(af), new.fibs.get(af)
+    if before is after:
+        return True
+    if before is None or after is None:
+        return False
+    if any(fib.steering or fib.policy_programs for fib in (before, after)):
+        return False
+    a, b = before.lookup(address), after.lookup(address)
+    if a != b:
+        return False
+    if b is None:
+        return True
+    if b.program is not None or b.action == fw.SRV6_LOCAL:
+        return False
+    group = after.group(b)
+    return before.group(a) == group and (
+        group is None or all(leg.encap is None for leg in group.adjacencies)
+    )
 
 
 class TransportRuntime:
@@ -248,6 +281,11 @@ class TransportRuntime:
         self._connection_owners: dict[int, tuple[tuple[str, str, int], ...]] = {}
         self._by_owner: dict[tuple[str, str, int], set[int]] = {}
         self._by_device: dict[str, set[int]] = {}
+        self._plain: set[int] = set()
+        """Connections whose last derived paths were plain in both directions."""
+        self._settled: dict[Any, c.ConnectionState] = {}
+        """Committed connections that deriving again leaves as they are."""
+        self._touched: tuple[StateDelta, set[Any]] | None = None
         self._listener_devices: dict[str, set[Any]] = {}
         self._down_waiting: dict[int, dict[tuple[str, str, int], c.SessionEvent]] = {}
         self._closed_ready: dict[int, None] = {}
@@ -489,6 +527,7 @@ class TransportRuntime:
         before = previous.connections if previous is not None else None
         after = transport.connections if transport is not None else None
         for cid in diff_pmap(before, after, by_identity=True).keys:
+            self._settled.pop(cid, None)
             for owner in self._connection_owners.pop(cid, ()):
                 bucket = self._by_owner[owner]
                 bucket.remove(cid)
@@ -501,6 +540,7 @@ class TransportRuntime:
                     del self._by_device[device]
             conn = after.get(cid) if after is not None else None
             if conn is None:
+                self._plain.discard(cid)
                 continue
             owners = [(conn.a_device, conn.a_agent, conn.a_generation)]
             if conn.b_device is not None and conn.b_agent is not None:
@@ -629,7 +669,19 @@ class TransportRuntime:
                     listener = listeners.get(key) if listeners is not None else None
                     if listener is not None:
                         out.add(('listeners', listener.device))
+        touched, self._touched = self._touched, None
+        if touched is not None and touched[0] is delta and state is delta.new:
+            return out | touched[1]
+        return out | self._touching(delta, state)
+
+    def _touching(self, delta: StateDelta, state: NetworkState) -> set[Any]:
+        """Connections, and devices' listeners, whose inputs a commit changed."""
+        transport = state.transport
+        out: set[Any] = set()
+        if transport is None:
+            return out
         changed = set()
+        routes = set()
         devices = delta.devices()
         for name in devices.keys:
             if delta.agents(name).keys:
@@ -648,7 +700,6 @@ class TransportRuntime:
                 or any(
                     delta.device_field_changed(name, f)
                     for f in (
-                        'fibs',
                         'neighbors',
                         'nexthop_groups',
                         'load_balancers',
@@ -658,19 +709,69 @@ class TransportRuntime:
                 )
             ):
                 changed.add(name)
+            elif delta.device_field_changed(name, 'fibs'):
+                routes.add(name)
         for lid in delta.links().keys:
             for root in (delta.old, state):
                 link = root.links.get(lid)
                 if link is not None:
                     changed.update((link.a[0], link.b[0]))
         # No bootstrap/snapshot walk for an unrelated agent-state delta.
-        if not changed:
+        if not changed and not routes:
             return out
         self._index(transport)
+        for device in routes - changed:
+            out.update(self._rerouted(delta.old, state, transport, device))
         for device in changed:
             out.update(self._by_device.get(device, ()))
             if device in self._listener_devices:
                 out.add(('listeners', device))
+        return out
+
+    def _seen_by_neighbors(self, delta: StateDelta) -> set[int]:
+        """Connections through the neighbors of devices a commit configured.
+
+        A device picks its next hop by its neighbors' configuration too, such as
+        their exclusion, whether or not the packet then visits them.
+        """
+        out: set[int] = set()
+        for name in delta.devices().keys:
+            if not (delta.config_changed(name) or delta.interface_changes(name)):
+                continue
+            for root in (delta.old, delta.new):
+                dev = root.devices.get(name)
+                if dev is None:
+                    continue
+                for port in dev.interfaces:
+                    peer = derive.peer_endpoint(root, name, port)
+                    if peer is not None:
+                        out.update(self._by_device.get(peer[0], ()))
+        return out
+
+    def _rerouted(
+        self,
+        old: NetworkState,
+        new: NetworkState,
+        transport: c.TransportState,
+        device: str,
+    ) -> set[int]:
+        """Connections through *device* whose own routes its new tables change."""
+        before, after = old.devices.get(device), new.devices.get(device)
+        connections = self._by_device.get(device, set())
+        if before is None or after is None:
+            return connections
+        same: dict[tuple[int, int], bool] = {}
+        out = set()
+        for cid in connections:
+            conn = transport.connections[cid]
+            if cid in self._plain and conn.b_local is not None:
+                ends = [(ep.af, ep.address) for ep in (conn.a_local, conn.b_local)]
+                for end in ends:
+                    if end not in same:
+                        same[end] = _same_route(before, after, *end)
+                if all(same[end] for end in ends):
+                    continue
+            out.add(cid)
         return out
 
     def _valid_side(
@@ -695,6 +796,9 @@ class TransportRuntime:
         self, state: NetworkState, conn: c.ConnectionState
     ) -> c.ConnectionState:
         if conn.state == c.DOWN:
+            return conn
+        committed = state is self.sim.network.state
+        if committed and self._settled.get(conn.id) is conn:
             return conn
         if not self._valid_side(state, conn, 'a') or (
             conn.b_agent is not None and not self._valid_side(state, conn, 'b')
@@ -745,6 +849,10 @@ class TransportRuntime:
             backward = _path(state, bdevice, blocal, target, conn.id)
             if backward.device != conn.a_device:
                 backward = replace(backward, reachable=False)
+        if forward.plain and backward.plain:
+            self._plain.add(conn.id)
+        else:
+            self._plain.discard(conn.id)
         deps = set(forward.deps + backward.deps)
         deps.add(conn.a_device)
         if bdevice is not None:
@@ -757,7 +865,19 @@ class TransportRuntime:
             deps=tuple(sorted(deps)),
         )
         new = replace(conn, **changes)
-        return conn if new == conn else new
+        if new != conn:
+            return new
+        # Both paths arrived: they read only the devices they visited and
+        # those devices' neighbors.
+        if (
+            committed
+            and forward.reachable
+            and backward.reachable
+            and state.transport is not None
+            and state.transport.connections.get(conn.id) is conn
+        ):
+            self._settled[conn.id] = conn
+        return conn
 
     def _run(
         self, state: NetworkState, now: SimTime, entities: list[Any]
@@ -1046,6 +1166,10 @@ class TransportRuntime:
         ):
             return  # No agents/channels/sessions: no model scans or new work.
         self._index(delta.new.transport)
+        touched = self._touching(delta, delta.new)
+        self._touched = delta, touched
+        for entity in touched | self._seen_by_neighbors(delta):
+            self._settled.pop(entity, None)
         for device in delta.devices().keys:
             old = delta.old.devices.get(device)
             new = delta.new.devices.get(device)

@@ -9,7 +9,9 @@ from netlab_sim._model import contracts as c
 from netlab_sim._model.addressing import MacAddress
 from netlab_sim._model.interfaces import AdminState, OperState
 from netlab_sim._model.network import Network
+from netlab_sim._model.routing import Nexthop
 from netlab_sim._model.state import StateDelta, validate_immutable
+from netlab_sim._runtime import transport
 from netlab_sim._runtime.agents import AgentRuntime
 from netlab_sim._runtime.simulation import Simulation
 from tests.model.test_network import A, build_diamond
@@ -533,6 +535,74 @@ def test_dependency_index_tracks_path_replacement_and_closed_connections():
     old = sim.state
     sim.network.devices['R3'].configure(router_id=A('192.0.2.5'))
     assert sim.transport.affected(StateDelta(old, sim.state), sim.state) == set()
+
+
+def test_a_new_table_reopens_only_paths_whose_own_routes_changed():
+    sim = session(net=routed_network())
+    sim.run_until(0.125)
+    router = sim.network.devices['R2']
+    router.add_route('10.0.0.1/32', [('Po1', '10.1.12.0')])
+    sim.settle()
+    old = sim.state
+    router.add_route('198.51.100.0/24', [('eth3', '10.1.24.1')])
+    sim.settle()
+    assert old.devices['R2'].fibs[4] != sim.state.devices['R2'].fibs[4]
+    assert sim.transport.affected(StateDelta(old, sim.state), sim.state) == set()
+    old = sim.state
+    router.add_route('10.0.0.1/32', [('eth3', '10.1.24.1')])
+    sim.settle()
+    assert 1 in sim.transport.affected(StateDelta(old, sim.state), sim.state)
+
+
+def test_a_settled_path_is_traced_again_only_after_its_inputs_change(monkeypatch):
+    sim = session(net=routed_network())
+    sim.run_until(0.125)
+    sim.network.devices['R2'].add_route('10.0.0.1/32', [('Po1', '10.1.12.0')])
+    sim.settle()
+    traced = []
+    trace = transport._path
+    monkeypatch.setattr(
+        transport, '_path', lambda *args: traced.append(args[1]) or trace(*args)
+    )
+
+    def derive():
+        traced.clear()
+        conn = sim.state.transport.connections[1]
+        assert conn.deps == ('R1', 'R2')
+        assert sim.transport._derive(sim.state, conn) is conn
+        return traced
+
+    assert not derive()
+    sim.network.devices['R3'].add_route('192.0.2.0/24', [('eth1', '10.1.13.0')])
+    sim.settle()
+    assert not derive()
+    sim.network.devices['R1'].configure(router_id=A('192.0.2.10'))
+    assert derive() == ['R1', 'R2']
+    assert not derive()
+
+
+def test_a_neighbor_back_in_use_moves_the_path_that_never_visited_it():
+    net = routed_network()
+    net.device('R2').add_route('10.0.0.1/32', [('Po1', '10.1.12.0')])
+    net.device('R1').add_route(
+        '10.0.0.2/32',
+        [
+            Nexthop.via('Po1', A('10.1.12.1'), af=4),
+            Nexthop.via('eth3', A('10.1.13.1'), af=4, weight=100),
+        ],
+    )
+    net.device('R3').configure(excluded=True)
+    sim = session(net=net, actions=(('send', send_output('update')),))
+    sim.run_until(0.25)
+    conn = sim.state.transport.connections[1]
+    assert conn.state == c.ESTABLISHED and conn.deps == ('R1', 'R2')
+
+    # R1 now prefers R3, which has no route to R2's address.
+    net.device('R3').configure(excluded=False)
+    command(sim, 'send')
+    sim.run_until(2)
+    assert not observed(sim, 'R2', c.Delivery)
+    assert [event.reason for event in down(sim)] == ['TIMEOUT']
 
 
 def test_datagram_fanout_stamps_each_receivers_distinct_generation():

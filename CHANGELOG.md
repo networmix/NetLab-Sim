@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+
+- Time questions over BGP run faster on larger networks. A new forwarding
+  table reopens only the sessions whose own routes it changes, and a session's
+  path is traced again only after something on it has changed. Results are the
+  same.
+
 ## 0.2.5 - 2026-12-22
 
 ### Added
