@@ -30,6 +30,11 @@
 
 ### Changed
 
+- A model question with a weight table no longer needs a weight for every
+  sending direction. A router without entries splits equally. A router with
+  entries needs one for every next hop that carries a demand, also while
+  routing converges, and the refusal names the router, the link and the time.
+  A weight of 0 is refused only on such a next hop.
 - Under BGP, remote next hops follow IGP reachability and cost. A failed
   port affects local forwarding until the IGP changes its route. A port
   that returns can carry traffic over the retained route. In a two-exit

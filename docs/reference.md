@@ -580,14 +580,20 @@ This Python API requires NetLab-Model with support for `LoadSeries.loss`.
 ### Supported routing
 
 Sim supports at most one routing domain. If present, it must include every
-leaf router. Use shortest paths with equal shares or an explicit positive
-weight for every sending direction, [Open/R](#openr-in-a-model), or
+leaf router. Use shortest paths with equal shares or a weight table, [Open/R](#openr-in-a-model), or
 [BGP](#bgp-in-a-model) with `admission: none` and `igp: shortest_paths` or
 `igp: open_r` inside an AS. Demands can also use
 [centralized meshes](#tunnels-and-their-controller). Sim installs all
 eligible equal-cost next hops, including parallel links, with no fixed group
 width. Under BGP, `multipath: false` limits a router to one BGP path. Each
 resolved demand leaf needs one source and one destination.
+
+A router without entries in the weight table splits equally. A router with
+entries needs a positive weight for every next hop that carries a demand, at
+every instant. During convergence that can include a link that settled routing
+does not use, such as the link back to the source in a transient loop. A
+missing weight, or a weight of 0, refuses the question with the router, the
+link, the time and the failed elements. A static NetGraph answer accepts 0.
 
 BGP questions need a NetLab-Model that reads `routing: bgp`. A link between two
 ASes needs capacity in both directions.

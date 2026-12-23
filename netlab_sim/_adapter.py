@@ -227,6 +227,11 @@ class ModelNetwork:
             for name in set(model.links.addresses)
         }
         self.weights: dict[tuple[int, int], int] | None = None
+        self.weighted: set[int] = set()
+        """Routers that a weight table lists."""
+        self.unweighted: set[tuple[int, int]] = set()
+        """Links and senders that a weight table leaves without a positive weight."""
+        self.weight_place: nm.Place | None = None
         self.admission: Admission = 'none'
         self.bgp: nm.BgpPlan | None = None
         self.open_r = False
@@ -591,10 +596,12 @@ class ModelNetwork:
                         name,
                     )
                 vector = forwarding.weights[selected]
+                self.weight_place = forwarding.place(('weights', selected))
                 self.weights = {
                     (edge.link, int(edge.from_)): value
                     for edge, value in vector.entries
                 }
+                self.weighted = {sender for _, sender in self.weights}
                 if len(self.weights) != len(vector.entries):
                     _refuse(
                         f'{name}: the weight vector repeats a sending direction',
@@ -731,18 +738,78 @@ class ModelNetwork:
         )
 
     def _weight(self, row: int, end: int) -> int:
-        if self.weights is None:
+        """Return the weight of a sending direction, one at a router that lists none.
+
+        A direction without a usable weight also gets one, because routing
+        decides later whether it is a next hop. `check_weights` refuses it then.
+        """
+        if self.weights is None or end not in self.weighted:
             return 1
-        value = self.weights.get((row, end))
-        if value is None or value < 1:
-            name = self.request.model.links.identity(row)
-            _refuse(
-                f'{name} from {self.nodes[end]}: weighted forwarding needs a positive stated weight',
-                self.place('links', row),
-                name,
-                self.nodes[end],
-            )
+        value = self.weights.get((row, end), 0)
+        if value < 1:
+            self.unweighted.add((row, end))
+            return 1
         return value
+
+    def check_weights(
+        self, state: NetworkState, at: SimTime, causes: Iterable[tuple[str, str]]
+    ) -> None:
+        """Refuse a next hop that carries a demand but has no positive weight."""
+        if not self.unweighted:
+            return
+        for flow in self.flows:
+            if flow.mesh:
+                continue
+            seen = {flow.source}
+            pending = [flow.source]
+            for node in pending:
+                if node == flow.destination:
+                    continue
+                router = self.device_names[node]
+                device = state.devices[router]
+                fib = device.fibs.get(AddressFamily.IPV4)
+                entry = None if fib is None else fib.lookup(self.ips[flow.destination])
+                group = None if fib is None or entry is None else fib.group(entry)
+                if group is None:
+                    continue
+                legs, _ = fw.live_legs(_View(state, router), group, AddressFamily.IPV4)
+                wires = [
+                    self.wire_ids[device.interfaces[hop.interface].link] for hop in legs
+                ]
+                for wire in sorted(wires, key=lambda wire: wire.row):
+                    if (wire.row, node) in self.unweighted:
+                        self._refuse_weight(wire.row, node, at, causes)
+                    end = wire.b if wire.a == node else wire.a
+                    if end not in seen:
+                        seen.add(end)
+                        pending.append(end)
+
+    def _refuse_weight(
+        self, row: int, node: int, at: SimTime, causes: Iterable[tuple[str, str]]
+    ) -> NoReturn:
+        assert self.weights is not None and self.weight_place is not None
+        router, links = self.nodes[node], self.request.model.links
+        name, link = links.identity(row), links.addresses[row]
+        shown = link if len(links.rows((link,))) == 1 else name
+        down = ', '.join(repr(element) for _, element in causes)
+        case = f' at {self.offset(at)} {self.time.unit}'
+        case += f' with {down} failed' if down else ''
+        if (row, node) in self.weights:
+            _refuse(
+                f'router {router!r} has weight 0 for its next hop {shown!r}{case}. '
+                'NetLab-Sim needs a positive weight there',
+                self.weight_place,
+                router,
+                name,
+            )
+        _refuse(
+            f'router {router!r} has weights but none for its next hop {shown!r}{case}. '
+            'Write one',
+            self.weight_place,
+            router,
+            name,
+            rule='rule-refused',
+        )
 
     def _flows(self) -> Iterator[Flow]:
         columns = self.request.demands

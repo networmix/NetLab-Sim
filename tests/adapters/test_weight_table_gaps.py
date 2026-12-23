@@ -1,0 +1,90 @@
+"""A weight table that leaves out a router, a next hop or an unused link."""
+
+import pytest
+
+from tests.adapters.test_model_frontend import (
+    model_document,
+    n,
+    terminal_loads,
+    time_runs,
+    with_fault,
+)
+
+
+def weighted(entries, cut=None):
+    """Send 8 units from A to D; `entries` maps a sender and a link to a weight."""
+    doc = model_document(
+        demands={'d': {'source': 'A', 'destination': 'D', 'rate': 8}}, horizon=1
+    )
+    doc['domains']['net']['forwarding'].update(
+        allocation='weighted',
+        edge_weights='split',
+        weights={
+            'split': {
+                'entries': [
+                    {'router': router, 'link': link, 'value': value}
+                    for (router, link), value in entries.items()
+                ]
+            }
+        },
+    )
+    return doc if cut is None else with_fault(doc, cut)
+
+
+def loads(doc):
+    return terminal_loads(n.ask(n.build_model(doc), 'time'))[-1]
+
+
+def refusal(doc):
+    with pytest.raises(n.Refused) as error:
+        time_runs(n.ask(n.build_model(doc), 'time'))
+    (item,) = error.value.refusals
+    assert item.places[0].key_path[-2:] == ('weights', 'split')
+    return item
+
+
+def test_a_router_without_entries_splits_equally():
+    sent = loads(weighted({('A', 'A-B'): 3, ('A', 'A-C'): 1}))
+    assert (sent['A-B', 'A', 'B'], sent['A-C', 'A', 'C']) == (6, 2)
+    assert (sent['B-D', 'B', 'D'], sent['C-D', 'C', 'D']) == (6, 2)
+    sent = loads(weighted({('B', 'B-D'): 5}))
+    assert (sent['A-B', 'A', 'B'], sent['A-C', 'A', 'C']) == (4, 4)
+
+
+def test_a_next_hop_without_an_entry_is_refused():
+    item = refusal(weighted({('A', 'A-B'): 3}))
+    assert item.rule == 'rule-refused'
+    assert item.elements == ('A', 'A-C (A, C)')
+    assert item.message == (
+        "router 'A' has weights but none for its next hop 'A-C' at 0 s. Write one"
+    )
+
+
+def test_a_failure_can_make_the_next_hop():
+    doc = weighted({('A', 'A-B'): 3})
+    doc['network']['links']['A-C']['metric'] = 2
+    assert loads(doc)['A-B', 'A', 'B'] == 8
+    # A installs the route through C one FIB update after the cut.
+    item = refusal(with_fault(doc, 'A-B'))
+    assert "'A-C' at 1/20 s with 'A-B' failed" in item.message
+
+
+def test_a_transient_loop_uses_the_link_back():
+    # B never sends to A in a settled network, so its entry can stay out.
+    entries = {('A', 'A-B'): 1, ('A', 'A-C'): 1, ('B', 'B-D'): 1}
+    assert loads(weighted(entries, 'B-D'))['A-C', 'A', 'C'] == 8
+    # A faster B sends to A while A still sends to B.
+    doc = weighted(entries, 'B-D')
+    doc['network']['nodes']['B']['fib_update_time'] = 0.01
+    item = refusal(doc)
+    assert "'B' has weights but none for its next hop 'A-B' at 1/100 s" in item.message
+
+
+def test_only_a_zero_that_traffic_meets_is_refused():
+    # B's direction to A carries nothing.
+    entries = {('A', 'A-B'): 1, ('A', 'A-C'): 1, ('B', 'B-D'): 1, ('B', 'A-B'): 0}
+    assert loads(weighted(entries))['A-B', 'A', 'B'] == 4
+    entries['A', 'A-C'] = 0
+    item = refusal(weighted(entries))
+    assert item.rule == 'release-1'
+    assert "'A' has weight 0 for its next hop 'A-C' at 0 s" in item.message
