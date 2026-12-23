@@ -654,8 +654,11 @@ wins. Names of links matter only between parallel links. Controlled admission
 is supported only when no direction binds. Sim refuses binding controlled
 admission, naming the direction and claims.
 
-A failed source or destination excuses its own traffic immediately. Excused
-traffic does not contribute to loss or downtime. An outage at a transit
+A failed source or destination excuses its own traffic immediately, including
+traffic in a mesh. Interface addresses and static host routes with only
+`receive` next hops both identify local destinations. A shared address stays
+available while any owner is enabled. Excused traffic contributes neither
+loss nor downtime. An outage at a transit
 router or link does not excuse the demand.
 
 A route to a directly connected subnet forwards only to an address that the

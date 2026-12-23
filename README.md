@@ -132,6 +132,8 @@ Use `-r -` to write the answer to stdout. [Standalone command options](https://g
   Open/R advertises both loopbacks. The controller combines the newest
   publications from all enabled routers, including across a partition.
   [Open/R timers and example](docs/reference.md#openr-in-a-model)
+- **Account for failed endpoints.** A disabled sender or receiver excuses
+  its traffic immediately, including demands carried by a tunnel mesh.
 - **Track load, capacity and loss on a link.** Pass `loads=("DC1-PoP2",)` to
   `Outputs` for both directions of DC1–PoP2. Each run gives intervals for
   traffic carried, capacity available and loss by cause and priority.

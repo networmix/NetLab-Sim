@@ -45,6 +45,8 @@
 
 ### Fixed
 
+- A failed mesh destination excuses its demands just like a failed IP
+  destination. An outage at a transit router still counts toward loss.
 - An open FIB window now sees a detected loss of a direct eBGP peer
   during a pending `shortest_paths` calculation, including one triggered
   in another AS. Internal ports still wait for their own IGP table.

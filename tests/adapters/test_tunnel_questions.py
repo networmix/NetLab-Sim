@@ -843,3 +843,25 @@ def test_rebooted_egress_waits_for_both_ibgp_paths_before_reopening():
     # E1 can reach R at 61583. R can reach E1 at 61585. Two hops, one
     # decision and one FIB update later R sends to E1, without tunnels.
     assert volumes(run)['gold'] == 40 * (1082 + 91050 - 61647)
+
+
+@pytest.mark.parametrize('bgp', [False, True])
+@pytest.mark.parametrize('igp', ['shortest_paths', 'open_r'])
+@pytest.mark.parametrize(
+    'ends', [('destination',), ('source',), ('source', 'destination')]
+)
+def test_disabled_endpoints_excuse_both_mesh_and_ip_traffic(bgp, igp, ends):
+    if bgp:
+        doc, paths = cut('X'), PATHS
+        doc['domains']['wan']['forwarding']['igp'] = igp
+    else:
+        doc, paths = long_ring()
+        doc['domains']['wan']['forwarding']['routing'] = igp
+    demand = doc['demands']['gold']
+    doc['failures'] = {end: {'nodes': demand[end], 'effect': 'down'} for end in ends}
+    question = doc['questions']['loss']
+    del question['failures']
+    question['outages'] = [{'failures': end, 'start': 0} for end in ends]
+    run, _ = ask(doc, paths, outputs=frontend.Outputs(delivery=True))
+    assert volumes(run) == dict.fromkeys(doc['demands'], 0)
+    assert all(row['excused'] for row in run.delivery)
