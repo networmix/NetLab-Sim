@@ -116,6 +116,10 @@ Use `-r -` to write the answer to stdout. [Standalone command options](https://g
   traffic placement question.
   [Forwarding captures and replay](https://github.com/networmix/NetLab-Sim/blob/v0.2.6/docs/reference.md#numbers-and-forwarding-captures) ·
   [NetGraph](https://github.com/networmix/NetGraph/blob/v0.28.0/README.md)
+- **Run Open/R on every router.** With a Model version that reads Open/R, use
+  `routing: open_r` alone or `routing: bgp, igp: open_r` to resolve BGP next
+  hops over the routes each router has learned. Set a positive link delay.
+  [Open/R timers and example](docs/reference.md#openr-in-a-model)
 - **Track load, capacity and loss on a link.** Pass `loads=("DC1-PoP2",)` to
   `Outputs` for both directions of DC1–PoP2. Each run gives intervals for
   traffic carried, capacity available and loss by cause and priority.

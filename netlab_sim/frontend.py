@@ -21,6 +21,7 @@ from netlab_sim._adapter import (
     capture_record,
     require_gate,
 )
+from netlab_sim._agents.open_r import OpenRState
 from netlab_sim._core import Environment, SimTime
 from netlab_sim._loads import (
     _LOAD_SIZE_LIMIT,
@@ -87,6 +88,13 @@ _WARM_UP = 3600
 
 def _unsettled(sim: Simulation) -> bool:
     """Whether routing work or a session message is still on its way."""
+    if any(
+        isinstance(agent.state, OpenRState) and agent.state.pending
+        for dev in sim.state.devices.values()
+        if dev.config.enabled
+        for agent in dev.agents.values()
+    ):
+        return True
     return sim.transport.in_flight() or any(
         sim.pipeline.by_offset[kind].pending
         for kind in (derive.CARRIER, derive.LAG, derive.IGP, derive.FIB, derive.AGENT)
@@ -372,9 +380,10 @@ def _run_one(
             tables_at=None if tables is None else tuple(tables),
         )
 
+    agents = model.bgp is not None or model.open_r
     try:
         sim = Simulation(
-            Environment(initial_time=0 if model.bgp is None else -_WARM_UP),
+            Environment(initial_time=-_WARM_UP if agents else 0),
             model.network.fork(),
             settle_delay=0,
             event_budget=event_budget,
@@ -387,8 +396,9 @@ def _run_one(
     except derive.ConvergenceLimit as error:
         stop_reason = str(error)
         return result('incomplete_baseline', Fraction(0)), ()
-    if model.bgp is not None and not _warm_up(sim):
-        stop_reason = f'BGP did not settle in the {_WARM_UP} s before time zero'
+    if agents and not _warm_up(sim):
+        protocol = 'Open/R' if model.open_r else 'BGP'
+        stop_reason = f'{protocol} did not settle in the {_WARM_UP} s before time zero'
         return result('incomplete_baseline', Fraction(0)), ()
     model.require_routing_timers(sim)
     scheduler = model.schedule(sim, timed, state, gate)

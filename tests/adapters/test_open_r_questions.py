@@ -1,0 +1,154 @@
+"""One domain with standalone Open/R or BGP over Open/R. Times in ms."""
+
+import pytest
+
+from tests.adapters.test_bgp_questions import BACKBONE, Net, document, losses, n, solve
+
+pytestmark = pytest.mark.skipif(
+    not hasattr(n.TimeRequest, 'open_r_timers'), reason='requires Model with Open/R'
+)
+
+
+def standalone(net, outages, *, drains=(), horizon=3000, **timers):
+    doc = document(net, outages, drains=drains, horizon=horizon)
+    domain = doc['domains']['net']
+    domain.update(forwarding={'routing': 'open_r', 'admission': 'none'}, **timers)
+    domain['drain'] = {'soft': {'metric': 100}}
+    del domain['decision_delay']
+    for node in doc['network']['nodes'].values():
+        del node['asn']
+    return doc
+
+
+TRIANGLE = Net(dict.fromkeys('SAD', 1), {'S-D': 1, 'S-A': 2, 'A-D': 2}, ('S', 'D'))
+
+
+def test_port_change_waits_for_the_debounced_table():
+    # Report at 20, publish at 21. The other end's publication arrives via
+    # A at 23. Decision doubles its wait to 20. Install at 43+50.
+    doc = standalone(TRIANGLE, {'S-D': 0})
+    assert losses(solve(doc)) == (80 * 93, [(0, 93, 'down')])
+    doc['domains']['net']['debounce_max'] = 10
+    assert losses(solve(doc)) == (80 * 81, [(0, 81, 'down')])
+    doc['domains']['net']['forwarding']['routing'] = 'shortest_paths'
+    assert losses(solve(doc)) == (80 * 80, [(0, 80, 'down')])
+
+
+def test_second_failure_reschedules_decision():
+    net = Net({'S': 1, 'D': 1}, {'S-D': 1, 'S-D-b': 2, 'S-D-c': 3}, ('S', 'D'))
+    doc = standalone(net, {'S-D': 0, 'S-D-b': 5})
+    # Delay the far end's reports so only the two local changes matter.
+    doc['network']['nodes']['D']['detection_time'] = 200
+    assert losses(solve(doc)) == (80 * 96, [(0, 96, 'down')])
+
+
+def test_partial_convergence_causes_a_microloop():
+    net = Net(dict.fromkeys('SAD', 1), {'S-A': 1, 'A-D': 1, 'S-D': 4}, ('S', 'D'))
+    doc = standalone(net, {'A-D': 0})
+    doc['network']['nodes']['D']['detection_time'] = 200
+    doc['network']['links']['S-A']['delay'] = 5
+    assert losses(solve(doc)) == (80 * 86, [(0, 81, 'down'), (81, 86, 'loop')])
+
+
+def test_soft_drain_shares_the_adjacency_throttle():
+    doc = standalone(TRIANGLE, {'S-D': 300}, drains=['S-D'])
+    # 600 ms of maintenance ends before the 1 s publication deadline.
+    assert losses(solve(doc))[0] == 80 * 93
+    doc['domains']['net']['adjacency_delay'] = 100
+    assert losses(solve(doc)) == (0, [])
+
+
+def test_heartbeat_expiry_and_backoff_are_domain_timers():
+    doc = standalone(TRIANGLE, {'S-D': 0}, hold_time=90)
+    for node in doc['network']['nodes'].values():
+        node['detection_time'] = 500
+    assert losses(solve(doc))[0] == 80 * (90 + 2 + 20 + 50)
+    net = Net({'S': 1, 'D': 1}, {'S-D': 1}, ('S', 'D'))
+    doc = standalone(net, {'S-D': (0, 100)}, route_delete_delay=0)
+    study = solve(doc)
+    assert losses(study)[0] == 80 * 3000
+    assert study.runs[-1].run['status'] == 'deadline_exceeded'
+    doc['domains']['net'].update(
+        linkflap_initial_backoff=0,
+        linkflap_max_backoff=0,
+        fastinit_hello_time=10,
+        link_up_delay=0,
+        adjacency_delay=0,
+    )
+    assert losses(solve(doc))[0] < 80 * 200
+
+
+def test_bgp_tracks_the_failed_exit():
+    doc = document(BACKBONE, {'E1': 0}, horizon=3000)
+    doc['domains']['net']['forwarding']['igp'] = 'open_r'
+    assert losses(solve(doc)) == (6400, [(0, 80, 'down')])
+    doc['questions']['time']['horizon'] = 500
+    assert solve(doc).runs[-1].run['status'] == 'deadline_exceeded'
+    doc['domains']['net']['route_delete_delay'] = 0
+    assert solve(doc).runs[-1].run['status'] == 'converged'
+
+
+def test_unfinished_decision_is_an_incomplete_baseline():
+    doc = standalone(TRIANGLE, {}, spf_delay=4000000)
+    assert solve(doc).runs[-1].run['status'] == 'incomplete_baseline'
+
+
+@pytest.mark.parametrize('target', ['S-D', 'A', 'S-A', 'D'])
+def test_local_faults_with_no_protocol_wait(target):
+    doc = standalone(
+        TRIANGLE, {target: 0}, spf_delay=0, route_delete_delay=0, link_down_delay=0
+    )
+    for node in doc['network']['nodes'].values():
+        node['fib_update_time'] = 0
+    actual = losses(solve(doc))
+    doc['domains']['net']['forwarding']['routing'] = 'shortest_paths'
+    assert actual == losses(solve(doc))
+
+
+def test_recovery_after_node_restart_and_second_cut():
+    doc = standalone(
+        TRIANGLE,
+        {'D': (0, 100), 'S-D': 500},
+        linkflap_initial_backoff=0,
+        fastinit_hello_time=10,
+        link_up_delay=0,
+        adjacency_delay=0,
+        route_delete_delay=0,
+    )
+    study = solve(doc)
+    assert study.runs[-1].run['status'] == 'converged'
+    _, spans = losses(study)
+    assert spans[-1] == (500, 593, 'down')
+    assert all(end < 300 for _, end, _ in spans[:-1])
+
+
+def test_late_reverse_withdrawal_does_not_start_a_new_debounce():
+    # The first SPF at 31 has removed S-D. D's report at 48 (45+1+2)
+    # changes no bidirectional edge. Losing S-A at 53 starts a fresh 10 ms.
+    net = Net(
+        dict.fromkeys('SABD', 1),
+        {'S-D': 1, 'S-A': 2, 'A-D': 2, 'S-B': 3, 'B-D': 3},
+        ('S', 'D'),
+    )
+    doc = standalone(net, {'S-D': 0, 'S-A': 32})
+    for node in doc['network']['nodes'].values():
+        node['fib_update_time'] = 0
+    doc['network']['nodes']['D']['detection_time'] = 45
+    doc['network']['nodes']['A']['detection_time'] = 200
+    assert losses(solve(doc)) == (80 * 62, [(0, 31, 'down'), (32, 63, 'down')])
+
+
+@pytest.mark.parametrize('field', ['hello_time', 'linkflap_max_backoff'])
+def test_invalid_timer_pair_locates_the_written_override(field):
+    doc = standalone(TRIANGLE, {}, **{field: 10})
+    with pytest.raises(n.Refused, match=field) as error:
+        solve(doc)
+    assert error.value.refusals[0].places[0].key_path[-1] == field
+
+
+def test_asymmetric_cost_avoids_the_direct_link_in_both_directions():
+    doc = standalone(TRIANGLE, {'S-D': 0})
+    doc['network']['links']['S-D']['metric'] = {'S': 1, 'D': 9}
+    assert losses(solve(doc)) == (0, [])
+    doc['domains']['net']['forwarding']['routing'] = 'shortest_paths'
+    assert losses(solve(doc))[0] == 80 * 80

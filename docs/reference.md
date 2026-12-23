@@ -24,7 +24,9 @@ When a port change affects only routes supplied by agents, the router waits
 while an agent run is scheduled on it. A new table opens the FIB installation
 window. Without one, the window opens once every agent run that was due at the
 port change has finished or its agent has been removed. Runs scheduled later
-do not extend the wait. An IGP run that leaves the table unchanged keeps the
+do not extend the wait. An agent that finishes its calculation on a timer
+sets `AgentOutput.table_pending=True` through the intervening runs. Its
+first output with that flag clear ends its part of the wait. An IGP run that leaves the table unchanged keeps the
 wait in place. The ready port change opens the
 window immediately if no agent run is scheduled, if a static or other route
 depends on the port (including recursive next hops and unused backups), if
@@ -35,6 +37,15 @@ open a window.
 An agent runs again when the programming status of its routes changes, or when
 a next hop that it tracks stays unreachable for another reason. Set
 `route_results=False` in its `AgentConfig` if neither should start a run.
+
+### Open/R
+
+Add `OpenRAgent(OpenRConfig(loopback, ports))` from `netlab_sim._agents` to
+each router. Use its unique IPv4 loopback as an integer and the names of
+its unnumbered point-to-point Ethernet ports as a tuple. Each port needs a
+positive metric, IGP enabled and a positive link delay. Set the metric on
+the interface when draining a port. Configuration times are in seconds.
+The [model profile](#openr-in-a-model) uses the same agent.
 
 ### BGP
 
@@ -136,6 +147,65 @@ forwarding capacity and have no delivery or loss rows. They have zero
 downtime for the covered period. A question with only discarded demands
 still returns a time result and marks covered capture offsets
 `no_forwarding`.
+
+### Open/R in a model
+
+Use a version of NetLab-Model that reads `open_r`. In a domain with BGP,
+write the following to route between loopbacks within each AS.
+
+```yaml
+domains:
+  backbone:
+    nodes: '**'
+    spf_delay: 10
+    decision_delay: 10
+    forwarding: {routing: bgp, igp: open_r, admission: none}
+```
+
+For Open/R alone use `forwarding: {routing: open_r, admission: none}`.
+Omit `decision_delay` and the AS numbers. Give each link a positive
+`delay` in both directions and capacity in both directions. Each router
+has one IPv4 loopback and learns routes to other loopbacks from its own
+link-state database. Both ends must advertise each other on matching
+ports. The cost is the larger of the two advertised metrics. A soft drain
+adds the domain's numeric increment on the sending side before comparison.
+Node and port increments add up. Under BGP also set `as_path_prepend`.
+
+Time questions start from a settled network as for BGP. Each domain timer
+below uses model time units. The table shows defaults in milliseconds.
+
+| Domain field | Default (ms) | Effect |
+| --- | ---: | --- |
+| `link_down_delay`, `link_up_delay` | 1, 100 | Time to pass a detected loss or return to discovery |
+| `linkflap_initial_backoff`, `linkflap_max_backoff` | 60000, 300000 | From detected loss until the interface may return, doubling on repeated losses within the maximum. Use zero for both to disable. |
+| `fastinit_hello_time`, `hello_time` | 500, 20000 | First probe after a port becomes eligible, then retry at the fast interval for six intervals and at the normal interval after that |
+| `hold_time` | 30000 | Neighbour lifetime since the last heartbeat. Heartbeats use one third of the smaller hold time. |
+| `adjacency_delay` | 1000 | Batch new adjacencies and metric edits, including soft drains. Losing a neighbour publishes immediately. |
+| `spf_delay`, `debounce_max` | required, 250 | Wait from a topology change to SPF. Each further batch of updates while waiting doubles the delay and starts it again. At the maximum (at least the initial delay) the deadline stays fixed. Zero initial delay means immediate SPF. |
+| `route_delete_delay` | 1000 | Keep an unreachable route until this delay expires. A replacement cancels deletion. |
+
+For example, S sends 80 Gb/s to D directly (cost 1), with a spare path
+through A (cost 2 on each link). Link delays are 1 ms. The direct link
+fails at zero. Both ends notice at 20 ms and publish at 21. D's publication
+reaches S through A at 23. With `spf_delay: 10`, this moves the SPF deadline
+from 31 to 43. With `fib_update_time: 50`, S switches at 93 and loses
+7440 Gb/s·ms. A horizon ending while an update or a deletion is pending
+does not count as convergence.
+
+This deterministic single-area profile follows
+[Open/R 81dae4c](https://github.com/facebook/openr/tree/81dae4ca2/openr).
+It starts undrained with static costs. It uses reflected hellos without
+jitter, one reliable duplex session per neighbour, a full exchange on
+connection and versioned updates after that. Publication time includes
+propagation over each link. A settled model starts heartbeat clocks at
+zero. One agent run processes simultaneous deliveries as one batch. The
+lower loopback initiates the session over the first available port, in
+port order for ties. Setting the link penalty or SPF time to zero is a
+simulation option. A data-only `drop` still passes protocol traffic. A long carrier
+delay can let a heartbeat expire first. A router returning after a reported
+outage starts a fresh generation. Its neighbours retain their port penalties.
+There is no graceful restart, separate initialization barrier, TTL refresh,
+rate limiting, programming failure, RTT measurement or wire encoding.
 
 ### BGP in a model
 
@@ -256,7 +326,7 @@ passes by default). If it does not reach a fixed point, the run reports
 `incomplete_baseline`, with coverage `[0, 0)` and no interval readings or
 peak. An optional nonnegative integer `event_budget` limits the number of
 simulation events dispatched per run after preparation, which includes the time
-before zero under BGP. If the next
+before zero under BGP or Open/R. If the next
 timestamp cannot be completed within that budget, Sim reports
 `budget_exceeded`. Coverage ends just before the unprocessed instant. An exhausted budget does not shorten a window if
 there are no more events inside it. The requested horizon stays unchanged
@@ -359,8 +429,9 @@ This Python API requires NetLab-Model with support for `LoadSeries.loss`.
 
 Sim supports at most one routing domain. If present, it must include every
 leaf router. Use shortest paths with equal shares or an explicit positive
-weight for every sending direction, or [BGP](#bgp-in-a-model) with
-`admission: none` and `igp: shortest_paths` inside an AS. Sim installs all
+weight for every sending direction, [Open/R](#openr-in-a-model), or
+[BGP](#bgp-in-a-model) with `admission: none` and `igp: shortest_paths` or
+`igp: open_r` inside an AS. Sim installs all
 eligible equal-cost next hops, including parallel links, with no fixed group
 width. Under BGP, `multipath: false` limits a router to one BGP path. Each
 resolved demand leaf needs one source and one destination.

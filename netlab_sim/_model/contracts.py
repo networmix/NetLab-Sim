@@ -210,6 +210,7 @@ class AgentNode:
     """The last published receipt (``None`` before the first publication)."""
     runs: int = 0
     """Published runs of this generation."""
+    table_pending: bool = False
 
     def __eq__(self, other: object) -> bool:
         """Opaque values compare by identity, never structurally: a plugin's
@@ -230,6 +231,7 @@ class AgentNode:
             and self.initialized == other.initialized
             and self.receipt == other.receipt
             and self.runs == other.runs
+            and self.table_pending == other.table_pending
         )
 
     __hash__ = None  # type: ignore[assignment]
@@ -708,7 +710,13 @@ class AgentOutput:
     srdb_view: Any = None
     stats: tuple[tuple[str, float], ...] = ()
 
+    table_pending: bool = False
+    """A later run completes this calculation. Keep a port-only FIB wait
+    until then unless another ready table opens the window first."""
+
     def __post_init__(self) -> None:
+        if type(self.table_pending) is not bool:
+            raise TypeError('table_pending must be a bool')
         families = [op.af for op in self.route_ops]
         if len(families) != len(set(families)):
             raise ValueError('at most one RouteOp per address family')
@@ -740,6 +748,7 @@ class AgentOutput:
             or self.sessions
             or self.timers
             or self.stats
+            or self.table_pending
         )
 
 

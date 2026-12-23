@@ -13,7 +13,8 @@ from typing import TYPE_CHECKING, NoReturn, cast
 
 import netlab_model as nm  # pyright: ignore[reportMissingImports]
 
-from netlab_sim._agents import BgpAgent, BgpConfig
+from netlab_sim._agents import BgpAgent, BgpConfig, OpenRAgent, OpenRConfig
+from netlab_sim._agents.open_r import TimerError
 from netlab_sim._core import SimTime
 from netlab_sim._model import derive
 from netlab_sim._model import forwarding as fw
@@ -202,6 +203,7 @@ class ModelNetwork:
         self.weights: dict[tuple[int, int], int] | None = None
         self.admission: Admission = 'none'
         self.bgp: nm.BgpPlan | None = None
+        self.open_r = False
         self.multipath = True
         self.domain = self._routing()
         igp_links = None if self.bgp is None else frozenset(self.bgp.igp_links)
@@ -247,9 +249,10 @@ class ModelNetwork:
                     )
                 interface = f'p{i:08x}'
                 external = igp_links is not None and row not in igp_links
-                if external and not all(capacities):
+                if (external or self.open_r) and not all(capacities):
+                    protocol = 'BGP' if external else 'Open/R'
                     _refuse(
-                        f'{name}: NetLab-Sim needs capacity in both directions of a link that BGP runs over',
+                        f'{name}: NetLab-Sim needs capacity in both directions of a link that {protocol} runs over',
                         self.place('links', row, 'capacity'),
                         self.request.model.links.identity(row),
                     )
@@ -304,7 +307,9 @@ class ModelNetwork:
                     claim=flow.id.split('/')[0],
                 )
         self.wires = wires
-        if self.igp:
+        if self.open_r:
+            self._add_open_r(native)
+        elif self.igp:
             native.add_source(oracle_igp)
         if self.bgp is not None:
             self._add_speakers(native, self.bgp)
@@ -313,14 +318,54 @@ class ModelNetwork:
         self.wire_ids = {wire.id: wire for wire in wires.values()}
 
     def _delays(self, position: int) -> tuple[SimTime, SimTime]:
-        """How long a BGP message takes from each end. Traffic does not wait for it."""
-        if self.bgp is None:
+        """How long a routing message takes from each end. Traffic does not wait for it."""
+        if self.bgp is None and not self.open_r:
             return 0, 0
         delay = self.request.network.delay
         return (
             self.seconds(delay.from_a.value_at(position)),
             self.seconds(delay.from_b.value_at(position)),
         )
+
+    def _add_open_r(self, native: Network) -> None:
+        assert self.domain is not None
+        read_timers = getattr(self.time, 'open_r_timers', None)
+        if read_timers is None:
+            _refuse(
+                'Use a NetLab-Model version with Open/R support',
+                self.place('domains', self.domain, 'forwarding'),
+                self.request.model.domains.addresses[self.domain],
+            )
+        timers = {
+            key: self.seconds(value)
+            for key, value in read_timers(self.request.model, self.domain).items()
+        }
+        ports: dict[int, list[str]] = defaultdict(list)
+        for wire in self.wires.values():
+            if not wire.external:
+                for end in (wire.a, wire.b):
+                    ports[end].append(wire.port)
+        for node in self.router_rows:
+            try:
+                config = OpenRConfig(
+                    self.ips[node],
+                    tuple(ports[node]),
+                    spf_delay=self._spf(),
+                    heartbeat_start=0,
+                    **timers,
+                )
+            except TimerError as exc:
+                _refuse(
+                    str(exc),
+                    tuple(
+                        self.place('domains', self.domain, field)
+                        for field in exc.fields
+                        if field in timers or field == 'spf_delay'
+                    ),
+                    self.request.model.domains.addresses[self.domain],
+                    rule='range',
+                )
+            native.add_agent(self.device_names[node], OpenRAgent(config))
 
     def _add_speakers(self, native: Network, bgp: nm.BgpPlan) -> None:
         """Run BGP on every router, with its peers in the order of the nodes."""
@@ -380,6 +425,7 @@ class ModelNetwork:
             name = model.domains.addresses[forwarding.domain]
             if forwarding.mesh is not None or forwarding.routing not in (
                 'shortest_paths',
+                'open_r',
                 'bgp',
             ):
                 _refuse(
@@ -414,10 +460,17 @@ class ModelNetwork:
                 'multipath': True,
                 'parallel_edges': True,
             }
+            self.open_r = (
+                forwarding.routing == 'open_r'
+                or forwarding.options.get('igp') == 'open_r'
+            )
             if forwarding.routing == 'bgp':
                 self.bgp = self.request.bgp
                 self.multipath = bool(forwarding.options.get('multipath', True))
-                defaults.update(igp='shortest_paths', multipath=self.multipath)
+                defaults.update(
+                    igp='open_r' if self.open_r else 'shortest_paths',
+                    multipath=self.multipath,
+                )
             for field, value in forwarding.options.items():
                 if field not in defaults or value != defaults[field]:
                     _refuse(
@@ -588,6 +641,7 @@ class ModelNetwork:
         def spf(state: NetworkState, name: str) -> SimTime:
             if (
                 self.domain is None
+                or self.open_r
                 or not self.igp
                 or name == '*'
                 or not state.devices[name].config.enabled
@@ -749,7 +803,7 @@ class ModelNetwork:
         return _Schedule(self, sim, timed, state, gate)
 
     def forget(self, returning: Iterable[int], sim: Simulation) -> None:
-        """Restart BGP on routers that come back after a neighbour noticed their failure.
+        """Restart protocol agents on routers that come back after a neighbour noticed their failure.
 
         Such a router has lost its forwarding table too. A failure that nobody
         noticed erases neither the table nor the sessions.
@@ -824,6 +878,13 @@ class ModelNetwork:
                     )
                 )
                 sides = ((row, wire.a), (row, wire.b))
+                if self.open_r and not wire.external:
+                    # Model has already summed the node and link increments.
+                    for side, base in zip(sides, wire.metrics, strict=True):
+                        port = network.device(self.device_names[side[1]]).interface(
+                            wire.port
+                        )
+                        port.configure(metric=metrics.get(side, base))
                 for side in sides if wire.external else ():
                     port = network.device(self.device_names[side[1]]).interface(
                         wire.port

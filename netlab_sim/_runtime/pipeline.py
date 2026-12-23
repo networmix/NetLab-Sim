@@ -792,7 +792,11 @@ def build_kinds(
                 # AGENT has already scheduled the callbacks woken by restart.
                 waiting.intersection_update(due_agents(dev))
             else:
-                waiting.difference_update(delta.agents(name).keys)
+                waiting.difference_update(
+                    key
+                    for key in delta.agents(name).keys
+                    if key not in dev.agents or not dev.agents[key].table_pending
+                )
             if not waiting:
                 del fib_waiting[name]
                 if routes_active(state, name) and needs_install(state, name):

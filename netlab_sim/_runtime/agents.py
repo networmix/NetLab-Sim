@@ -808,6 +808,7 @@ class AgentRuntime:
                 updated = replace(
                     node,
                     state=output.state,
+                    table_pending=output.table_pending,
                     srdb_view=output.srdb_view,
                     # The first publication commits (key, counters); later idle
                     # runs reuse node.rng itself.

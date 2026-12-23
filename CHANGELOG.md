@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- A single-area Open/R agent and model time questions with `routing: open_r`
+  or `igp: open_r` under BGP. See [settings](docs/reference.md#openr-in-a-model).
+- `AgentOutput.table_pending` keeps a port change waiting for a calculation
+  that spans several agent runs.
+
 ## 0.2.6 - 2026-12-23
 
 ### Changed
