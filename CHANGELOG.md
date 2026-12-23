@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.3.0 - 2026-12-23
+
 ### Added
 
 - A single-area Open/R agent and model time questions with `routing: open_r`
@@ -33,6 +35,7 @@
 
 ### Changed
 
+- The `model` extra requires `netlab-model>=0.4.0,<0.5`.
 - A model question with a weight table no longer needs a weight for every
   sending direction. A router without entries splits equally. A router with
   entries needs one for every next hop that carries a demand, also while
