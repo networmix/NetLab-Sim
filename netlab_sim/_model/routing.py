@@ -48,6 +48,7 @@ from netlab_sim._model.packets import IPv4Packet, IPv6Packet, encapsulate
 from netlab_sim._model.srv6 import (
     FALLBACK_DROP,
     LocalSid,
+    PolicyByClass,
     PolicyRef,
     Srv6Encap,
     policy_programs,
@@ -657,6 +658,9 @@ class _Resolver:
                         )
                     )
             return tuple(result)
+        if isinstance(nh.policy, PolicyByClass):
+            # The packet's class picks the policy, so there is no port yet.
+            return (_Leg('', None, None, Fraction(1), nh.policy),)
         if isinstance(nh.srv6, Srv6Encap):
             try:
                 packet = encapsulate(
@@ -840,11 +844,13 @@ def _nh_sort_key(nh: Nexthop) -> tuple:
         _encap_sort_key(nh.srv6),
         (nh.policy.color, nh.policy.endpoint)
         if isinstance(nh.policy, PolicyRef)
-        else (),
+        else _encap_sort_key(nh.policy),
     )
 
 
 def _encap_sort_key(encap: Any) -> tuple:
+    if isinstance(encap, PolicyByClass):
+        return (), encap.endpoint, encap.colors
     if not isinstance(encap, Srv6Encap):
         return ()
     return (

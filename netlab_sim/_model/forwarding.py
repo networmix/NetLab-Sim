@@ -185,6 +185,7 @@ SRV6_UNSUPPORTED = 'SRV6_UNSUPPORTED'
 
 from netlab_sim._model.srv6 import (  # noqa: E402
     END,
+    END_B6_ENCAPS_RED,
     END_DT46,
     END_X,
     FALLBACK_DROP,
@@ -196,6 +197,7 @@ from netlab_sim._model.srv6 import (  # noqa: E402
     UPPER_LAYER_NOT_ALLOWED,
     USD,
     LocalSid,
+    PolicyByClass,
     PolicyRef,
     Srv6Encap,
 )
@@ -204,6 +206,7 @@ from netlab_sim._model.srv6_compress import csid_arg, shift_csid  # noqa: E402
 RELOOKUP = 'RELOOKUP'
 CROSS_CONNECT = 'CROSS_CONNECT'
 DECAP_LOOKUP = 'DECAP_LOOKUP'
+POLICY_ENCAP = 'POLICY_ENCAP'
 
 
 class DeviceView(Protocol):
@@ -281,17 +284,18 @@ class SidResult:
 
 
 def local_sid(packet: IPPacket, sid: LocalSid | None) -> SidResult:
-    """RFC 8986 sections 4.1, 4.2, 4.8, 4.16; RFC 9800 section 4.1.
+    """RFC 8986 sections 4.1, 4.2, 4.8, 4.14, 4.16; RFC 9800 section 4.1.
 
     Does no FIB, neighbor or interface lookup. In particular End.X returns
-    CROSS_CONNECT even if its updated DA matches another local SID.
+    CROSS_CONNECT even if its updated DA matches another local SID. POLICY_ENCAP
+    moves on to the next segment; the caller then applies the SID's policy.
     """
     if validate_chain(packet) is not None or not isinstance(packet, IPv6Packet):
         return SidResult(DROP, reason=SRH_MALFORMED)
-    if sid is None or sid.behavior not in (END, END_X, END_DT46):
+    if sid is None or sid.behavior not in (END, END_X, END_DT46, END_B6_ENCAPS_RED):
         return SidResult(DROP, reason=SRV6_UNSUPPORTED)
     if sid.flavors & ~(PSP | USD | NEXT_CSID) or (
-        sid.behavior == END_DT46 and sid.flavors & (PSP | USD)
+        sid.behavior in (END_DT46, END_B6_ENCAPS_RED) and sid.flavors & (PSP | USD)
     ):
         return SidResult(DROP, reason=SRV6_UNSUPPORTED)
     cross = sid.behavior == END_X
@@ -302,6 +306,13 @@ def local_sid(packet: IPPacket, sid: LocalSid | None) -> SidResult:
     )
     if cross and adjacency is None:
         return SidResult(DROP, reason=ADJ_UNRESOLVED)
+    onward = (
+        CROSS_CONNECT
+        if cross
+        else POLICY_ENCAP
+        if sid.behavior == END_B6_ENCAPS_RED
+        else RELOOKUP
+    )
     if sid.flavors & NEXT_CSID:
         # RFC 9800 section 4.1.1 N01-N09 runs even without an SRH, before SL.
         try:
@@ -318,7 +329,7 @@ def local_sid(packet: IPPacket, sid: LocalSid | None) -> SidResult:
             except ValueError:
                 return SidResult(DROP, reason=SRH_MALFORMED)
             packet = dataclasses.replace(packet, dst=da, hop_limit=packet.hop_limit - 1)
-            return SidResult(CROSS_CONNECT if cross else RELOOKUP, packet, adjacency)
+            return SidResult(onward, packet, adjacency)
     srh = packet.srh
     sl = 0 if srh is None else srh.segments_left
     if sid.behavior == END_DT46:
@@ -338,7 +349,7 @@ def local_sid(packet: IPPacket, sid: LocalSid | None) -> SidResult:
             srh=None if pop else dataclasses.replace(srh, segments_left=sl),
             next_header=srh.next_header if pop else packet.next_header,
         )
-        return SidResult(CROSS_CONNECT if cross else RELOOKUP, packet, adjacency)
+        return SidResult(onward, packet, adjacency)
     elif not sid.flavors & USD:
         return SidResult(DROP, reason=UPPER_LAYER_NOT_ALLOWED)
     try:
@@ -416,8 +427,39 @@ def steer(
         # The rule is consumed; ordinary lookup cannot match it again. Down
         # IGP policy next hops are also excluded by the RIB compiler.
         return POLICY_DOWN if program.fallback == FALLBACK_DROP else None
-    choices, weights = zip(*program.lists, strict=True)
+    return _select_list(view, packet, program.lists, select)
+
+
+def _select_list(
+    view: DeviceView,
+    packet: IPPacket,
+    lists: tuple[tuple[Srv6Encap, int], ...],
+    select: Selection | None,
+) -> Srv6Encap:
+    """Pick a segment list. Local repair first drops those that cannot leave."""
+    if len(lists) > 1 and view.local_repair():
+        lists = tuple(item for item in lists if _can_leave(view, item[0])) or lists
+    choices, weights = zip(*lists, strict=True)
     return choices[_select(view, 'policy', packet, weights, select)]
+
+
+def _can_leave(view: DeviceView, encap: Srv6Encap) -> bool:
+    """Whether the list's first entry has a usable port on this device."""
+    fib = view.fib(6)
+    entry = fib.lookup(encap.entries[0]) if fib is not None else None
+    if fib is None or entry is None:
+        return False
+    if entry.action == SRV6_LOCAL:
+        if entry.sid.behavior != END_X:
+            return True  # later segments decide
+        ports = {entry.sid.interface}
+    else:
+        group = fib.group(entry)
+        ports = {a.interface for a in group.adjacencies} if group is not None else set()
+    return any(
+        (node := view.interface(port)) is not None and _l3_usable(node, 6)
+        for port in ports
+    )
 
 
 def _bind_adjacency(view: DeviceView, adj: Adjacency) -> Adjacency:
@@ -487,6 +529,7 @@ def forward_ip(
         )
     )
     do_steer = stage in (ORIGINATED, TRANSIT, AFTER_DECAP)
+    nested = False
     # Bounds same-device ENCAP -> DECAP -> ENCAP cycles independently of TTL.
     for _ in range(256):
         if do_steer:
@@ -523,11 +566,12 @@ def forward_ip(
                     hop_limit=view.srv6_hop_limit(),
                     flow_label=flow_label_for(FlowKey.from_packet(packet)),
                     transit=stage == TRANSIT and not fluid,
+                    nested=nested,
                 )
             except ValueError as error:
                 return StepResult(DROP, str(error))
             stage = AFTER_ENCAP
-            encap = None
+            encap, nested = None, False
         af = 4 if isinstance(packet, IPv4Packet) else 6
         fib = view.fib(af)
         entry = fib.lookup(packet.dst) if fib is not None else None
@@ -572,9 +616,22 @@ def forward_ip(
                     _bind_adjacency(view, result.adjacency),
                     sr=True,
                     select=select,
+                    persistent=entry.sid.persistent,
                 )
             if result.action == DECAP_LOOKUP:
                 stage, compiled, do_steer = AFTER_DECAP, None, True
+            elif result.action == POLICY_ENCAP:
+                action = steer(
+                    view,
+                    packet,
+                    ingress,
+                    stage,
+                    policy=PolicyRef(*entry.sid.policy),
+                    select=select,
+                )
+                if not isinstance(action, Srv6Encap):
+                    return StepResult(DROP, POLICY_DOWN)
+                encap, nested, stage, compiled = action, True, AFTER_ENCAP, None
             else:
                 stage = AFTER_ENCAP  # local behavior already paid its hop-limit cost
             continue
@@ -585,11 +642,26 @@ def forward_ip(
             # Select a transformation on the inner key before underlay ECMP
             # uses the outer key. Sum resolved shares for each distinct list.
             choices = tuple(dict.fromkeys(a.encap for a in group.adjacencies))
-            weights = tuple(
-                sum(a.weight for a in group.adjacencies if a.encap == choice)
+            lists = tuple(
+                (choice, sum(a.weight for a in group.adjacencies if a.encap == choice))
                 for choice in choices
             )
-            chosen = choices[_select(view, 'policy', packet, weights, select)]
+            if all(isinstance(choice, Srv6Encap) for choice in choices):
+                chosen = _select_list(view, packet, lists, select)
+            else:
+                weights = tuple(weight for _, weight in lists)
+                chosen = choices[_select(view, 'policy', packet, weights, select)]
+            if isinstance(chosen, PolicyByClass):
+                ref = chosen.policy(packet.dscp)
+                if ref is None:
+                    return StepResult(DROP, POLICY_DOWN)
+                if policies is not None:
+                    policies.append((ref.color, ref.endpoint))
+                action = steer(view, packet, ingress, stage, policy=ref, select=select)
+                if not isinstance(action, Srv6Encap):
+                    return StepResult(DROP, POLICY_DOWN)
+                encap = action
+                continue
             legs = tuple(a for a in group.adjacencies if a.encap == chosen)
             group = NexthopGroup(group.id, legs, sum(a.weight for a in legs))
             if chosen is not None:
@@ -630,8 +702,13 @@ def _transmit(
     connected: FibEntry | None = None,
     sr: bool = False,
     select: Selection | None = None,
+    persistent: bool = False,
 ) -> StepResult:
-    """Shared egress checks; a CROSS_CONNECT enters here without a DA lookup."""
+    """Shared egress checks; a CROSS_CONNECT enters here without a DA lookup.
+
+    A persistent SID keeps sending to a port that is down, so the loss names
+    the link and not just the device.
+    """
     from netlab_sim._model.interfaces import OperState, PortChannelNode
 
     af = 4 if isinstance(packet, IPv4Packet) else 6
@@ -639,7 +716,14 @@ def _transmit(
         return StepResult(DROP, HARD_DRAIN, egress=adj.interface)
     egress = view.interface(adj.interface)
     if egress is None or not _l3_usable(egress, af):
-        return StepResult(DROP, EGRESS_DOWN, egress=adj.interface)
+        down = StepResult(DROP, EGRESS_DOWN, egress=adj.interface)
+        if persistent and (tx := view.link_for(adj.interface)) is not None:
+            link, peer = tx
+            edge = link.edge_id((view.name, adj.interface))
+            return dataclasses.replace(
+                down, link_id=link.id, edge_id=edge, peer=peer, packet=packet
+            )
+        return down
     if adj.mac is None:
         return StepResult(DROP, ADJ_UNRESOLVED, egress=adj.interface)
     # Plain IP checks MTU before LAG membership when choosing the drop reason.

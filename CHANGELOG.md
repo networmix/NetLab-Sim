@@ -1,5 +1,27 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- **SR policies that a controller owns**. A policy with `validate=False` keeps
+  its segment lists until the owner replaces them. `PolicyClient.sync` replaces
+  all of a client's policies on a device in one change. `PolicyByClass` picks a
+  policy by DSCP after the route is found. `End.B6.Encaps.Red` continues a path
+  with another policy, and a `persistent` End.X stays installed while its port
+  is down. See [SR policy groups](docs/reference.md#sr-policy-groups).
+
+### Changed
+
+- With `local_repair`, a head also skips a segment list whose first port it
+  sees down, as it already did for the next hops of a route. Before, the
+  traffic of that list was lost until the next table.
+
+### Fixed
+
+- Replacing an SR policy with one that has fewer segment lists raised
+  `IndexError`.
+
 ## 0.2.6 - 2026-12-23
 
 ### Changed

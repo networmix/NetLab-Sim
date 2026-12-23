@@ -196,6 +196,7 @@ def encapsulate(
     flags: int = 0,
     tag: int = 0,
     tlvs: tuple[bytes, ...] = (),
+    nested: bool = False,
 ) -> IPv6Packet:
     """RFC 8986 §§5.1-5.2 encapsulation, with entries in forwarding order.
 
@@ -203,6 +204,7 @@ def encapsulate(
     drops. TLVs require a variable-size header model and are rejected explicitly.
     Reduced one-entry lists carrying flags/tag use a full one-entry SRH so
     Last Entry remains representable. Originated inner packets retain identity.
+    Only End.B6.Encaps adds a header to an encapsulated packet: ``nested``.
     """
     if behavior not in (H_ENCAPS, H_ENCAPS_RED):
         raise ValueError('UNSUPPORTED_BEHAVIOR')
@@ -212,7 +214,7 @@ def encapsulate(
         raise ValueError('SRH_TLV_UNSUPPORTED')
     if validate_chain(inner) is not None:
         raise ValueError('SRH_MALFORMED')
-    if isinstance(inner.payload, (IPv4Packet, IPv6Packet)):
+    if isinstance(inner.payload, (IPv4Packet, IPv6Packet)) and not nested:
         raise ValueError('NESTED_ENCAP_UNSUPPORTED')
     if any(not 0 <= sid < 1 << 128 for sid in entries):
         raise ValueError('SRH_MALFORMED')

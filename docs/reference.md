@@ -28,9 +28,9 @@ do not extend the wait. An IGP run that leaves the table unchanged keeps the
 wait in place. The ready port change opens the
 window immediately if no agent run is scheduled, if a static or other route
 depends on the port (including recursive next hops and unused backups), if
-the port has its own address, or if the router has an SR policy. A table from
-any source joins an open window. Changes to SRv6 resolver settings can also
-open a window.
+the port has its own address, or if the router has an SR policy that it
+validates. A table from any source joins an open window. Changes to SRv6
+resolver settings can also open a window.
 
 An agent runs again when the programming status of its routes changes, or when
 a next hop that it tracks stays unreachable for another reason. Set
@@ -81,6 +81,29 @@ There is no routing policy: every path is accepted and passed on, so any AS
 carries transit traffic. There are no hold, connect-retry or advertisement
 timers. MED, ORIGIN, communities, route reflection and IPv6 prefixes are not
 modelled. A session opens in one path delay.
+
+### SR policy groups
+
+A controller that computes strict paths installs them as SR policies:
+
+- `SrPolicy(validate=False)` installs every segment list that can be encoded.
+  The head checks no SID and does not learn of a failure further along the
+  path. The lists stay until the owner replaces the policy.
+- `device.policy_client(client).sync(policies)` makes the given policies all
+  that the client owns on the device. They change together when the device's
+  `fib_update_time` has passed.
+- With `local_repair`, the head leaves out a list whose first port it has
+  detected down and keeps the weights of the others. If no list is left, it
+  uses all of them and the traffic is lost on their ports.
+- `Nexthop(policy=PolicyByClass(endpoint, ((dscp, color), ...)))` is a route
+  through one policy per class (RFC 9256 section 8.6). The route is found
+  first, then the DSCP picks the policy. Another DSCP is dropped as
+  `POLICY_DOWN`. A `SteeringRule` matches before the route lookup.
+- `add_local_sid(END_X, persistent=True)` stays installed while its port is
+  down, so the loss is recorded on that link.
+- `add_local_sid(END_B6_ENCAPS_RED, policy=(color, endpoint))` applies a
+  policy of the same device to a packet that is already encapsulated (RFC 8986
+  section 4.14). Use it to continue a path that one list cannot hold.
 
 ## Model time questions
 

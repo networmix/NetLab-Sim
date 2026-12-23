@@ -28,7 +28,16 @@ def test_supported_behaviours_and_flavors():
     assert srv6.check_behavior(srv6.END, srv6.USP) == srv6.UNSUPPORTED_FLAVOR
     assert srv6.check_behavior(srv6.END_DT46, srv6.PSP) == srv6.UNSUPPORTED_FLAVOR
     assert srv6.behavior_name(srv6.END_X) == 'End.X'
-    assert srv6.SUPPORTED_BEHAVIORS == {srv6.END, srv6.END_X, srv6.END_DT46}
+    assert srv6.check_behavior(srv6.END_B6_ENCAPS_RED, srv6.NEXT_CSID) is None
+    assert srv6.check_behavior(srv6.END_B6_ENCAPS_RED, srv6.PSP) == (
+        srv6.UNSUPPORTED_FLAVOR
+    )
+    assert srv6.SUPPORTED_BEHAVIORS == {
+        srv6.END,
+        srv6.END_X,
+        srv6.END_DT46,
+        srv6.END_B6_ENCAPS_RED,
+    }
     assert srv6.SUPPORTED_FLAVORS == srv6.PSP | srv6.USD | srv6.NEXT_CSID
     assert not [name for name in dir(srv6) if 'gate' in name.lower()]
 
