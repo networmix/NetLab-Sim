@@ -6,10 +6,14 @@ import pytest
 
 from netlab_sim._base.core import Environment, Timeout
 from netlab_sim._base.rounds import COALESCE, DEBOUNCE, Kind, Pipeline
+from netlab_sim._model import derive
+from netlab_sim._model.igp import oracle_igp
 from netlab_sim._model.network import Network
 from netlab_sim._model.state import StateDelta
+from netlab_sim._runtime import Simulation
 from netlab_sim._runtime import pipeline as coordinator
 from netlab_sim._runtime.pipeline import build_kinds
+from tests.model.test_network import build_diamond
 
 
 def pipeline(mode=DEBOUNCE, run=None):
@@ -492,3 +496,33 @@ def test_retry_after_time_advances_moves_only_the_failed_deadline_to_now():
     pipe.retry()
     env.run()
     assert attempts == [(1, ['entity']), (3, ['entity'])]
+
+
+def test_routes_are_marked_only_for_the_routers_that_a_change_reaches():
+    """An extra mark never shows in an answer. It costs a recomputation."""
+    net, devices = build_diamond()
+    igp = Simulation(Environment(), net).pipeline.by_offset[derive.IGP]
+
+    def marks(change):
+        old = net.state
+        change()
+        return igp.affected(StateDelta(old, net.state), net.state)
+
+    # Nobody computes routes here.
+    assert not marks(lambda: devices['R1'].configure(drain_metric=5))
+    net.add_source(oracle_igp)
+    everyone = {'R1', 'R2', 'R3', 'R4'}
+    assert marks(lambda: devices['R1'].configure(drain_metric=7)) == everyone
+    devices['R1'].configure(enabled=False)
+    # A router that stays down has no routes to compute.
+    assert not marks(lambda: devices['R1'].configure(fib_update_time=1))
+
+
+def test_a_changed_router_marks_its_bundles_and_not_its_ports():
+    net, devices = build_diamond()
+    old = net.state
+    devices['R1'].configure(enabled=False)
+    assert coordinator.lag_affected(StateDelta(old, net.state), net.state) == {
+        ('R1', 'Po1'),
+        ('R2', 'Po1'),
+    }
