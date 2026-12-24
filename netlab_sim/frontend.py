@@ -2,11 +2,15 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from fractions import Fraction
 from hashlib import sha256
+from importlib.metadata import Distribution, PackageNotFoundError, distribution
+from importlib.util import find_spec
 from math import isfinite
+from pathlib import Path
 from typing import Literal, cast
 
 import netlab_model as nm  # pyright: ignore[reportMissingImports]
@@ -118,6 +122,45 @@ def _warm_up(
     return None
 
 
+def _release(version: str) -> tuple[int, ...]:
+    """The numbers of a version. A build made before a release counts as the release."""
+    return tuple(map(int, re.findall(r'\d+', version)[:3]))
+
+
+def _pip_installed(module: str) -> Distribution | None:
+    """The wheel that Python loads a package from, None for a source tree."""
+    try:
+        wheel = distribution(module.replace('_', '-'))
+    except PackageNotFoundError:
+        return None
+    spec = find_spec(module)
+    file = Path(str(wheel.locate_file(f'{module}/__init__.py')))
+    if wheel.read_text('RECORD') is None or spec is None or spec.origin is None:
+        return None
+    return wheel if Path(spec.origin).resolve() == file.resolve() else None
+
+
+def _require_model_version() -> None:
+    """Refuse a NetLab-Model outside the bounds of the `model` extra.
+
+    NetLab-Model is optional, so pip can change it alone, and `pip check` does not
+    report it. The bounds are read from the metadata of the installed NetLab-Sim.
+    """
+    sim, model = _pip_installed('netlab_sim'), _pip_installed('netlab_model')
+    if sim is None or model is None:
+        return
+    for needed in sim.requires or ():
+        if needed.startswith('netlab-model'):
+            bounds = dict(re.findall(r'(>=|<)([\d.]+)', needed))
+            low, high = bounds['>='], bounds['<']
+            if not _release(low) <= _release(model.version) < _release(high):
+                raise ValueError(
+                    f'NetLab-Sim {sim.version} requires NetLab-Model >={low},<{high}, '
+                    f'and {model.version} is installed. '
+                    "Run `pip install 'netlab-sim[model]'`"
+                )
+
+
 def run(
     request: nm.Request,
     *,
@@ -136,6 +179,7 @@ def run(
     dispatched events per run after preparation. Check each run's covered
     interval before using its measurements for the full horizon.
     """
+    _require_model_version()
     if request.solver != 'netlab-sim' or request.time is None:
         raise ValueError('run expects a NetLab-Sim time request')
     if outputs is None:
