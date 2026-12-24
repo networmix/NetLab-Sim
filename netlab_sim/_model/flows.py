@@ -21,7 +21,7 @@ from dataclasses import field
 from fractions import Fraction
 from functools import partial
 from itertools import groupby
-from typing import Any, Iterator, Literal, NamedTuple, Protocol, TypeVar
+from typing import Any, Iterator, Literal, NamedTuple, TypeVar
 
 from netlab_sim._model import derive
 from netlab_sim._model import forwarding as fw
@@ -37,8 +37,6 @@ from netlab_sim._model.interfaces import (
 )
 from netlab_sim._model.links import transfer_blocked
 from netlab_sim._model.packets import (
-    AFTER_DECAP,
-    AFTER_ENCAP,
     ETHERNET_HEADER,
     ETHERTYPE_IPV4,
     ETHERTYPE_IPV6,
@@ -46,8 +44,6 @@ from netlab_sim._model.packets import (
     IPV6_HEADER,
     ORIGINATED,
     SRH,
-    SRH_BASE,
-    SRH_ENTRY,
     TRANSIT,
     EthernetFrame,
     IPv4Packet,
@@ -58,7 +54,7 @@ from netlab_sim._model.packets import (
     ip_size,
 )
 from netlab_sim._model.routing import RECEIVE_NH
-from netlab_sim._model.srv6 import NESTED_ENCAP_UNSUPPORTED, PolicyRef
+from netlab_sim._model.srv6 import PolicyRef
 from netlab_sim._model.state import (
     FloatArray,
     NetworkState,
@@ -235,7 +231,6 @@ class ClassResult:
     """Each leg's attempted/carried payload fraction and transmitted frame bytes.
     Packet rate on a leg is ``fraction * payload_rate / (8 * payload_size)``.
     Repeated uses of a physical edge remain separate transmissions."""
-    cacheable: bool = field(default=True, repr=False)
     """False for injected steps whose external inputs have no dependency token."""
 
 
@@ -378,65 +373,24 @@ def _frame_size(af: int, payload_size: int) -> int:
 class _PacketState(NamedTuple):
     """Forwarding identity, excluding TTL (FLUID tracks repeated forwarding states).
 
-    Production vertices retain the same normalized forwarding header token,
-    including plain IP. Source addresses and flow labels do not distinguish
-    FLUID's ideal weighted choices. Abbreviated states support injected steps.
-    SR steps must retain the complete remaining SID/action continuation, not
-    just the active DA: equal-sized SRHs can have different tails. ``stage``
+    ``wire`` is the normalized header stack (``_packet_token``); the fields
+    before it order vertices and legs without hash or id order. ``stage``
     distinguishes an unconsumed demand override from subsequent ingress;
     without that override ORIGINATED and TRANSIT are equivalent in FLUID.
-    Tuple ordering makes vertex and leg ordering stable without hash/id order.
     """
 
     inner_af: int
-    outer: bool = False
-    srh_entries: int = 0
-    active_da: int = 0
-    continuation: tuple[int, ...] = ()
-    stage: int = ORIGINATED
-    policies: tuple[tuple[str, int, int], ...] = ()
-    wire: tuple = ()
+    outer: bool
+    srh_entries: int
+    active_da: int
+    stage: int
+    policies: tuple[tuple[str, int, int], ...]
+    wire: tuple
 
-    def encap(
-        self, active_da: int, srh_entries: int = 0, continuation: tuple[int, ...] = ()
-    ) -> _PacketState:
-        """Push the outer IPv6 header stack; the SR step supplies its continuation."""
-        if self.outer:
-            raise ValueError(NESTED_ENCAP_UNSUPPORTED)
-        if srh_entries < 0:
-            raise ValueError('SRH entry count must be non-negative')
-        return _PacketState(
-            self.inner_af,
-            True,
-            srh_entries,
-            active_da,
-            continuation,
-            AFTER_ENCAP,
-            self.policies,
-        )
-
-    def decap(self) -> _PacketState:
-        """Pop the outer stack and expose the inner steering context."""
-        return (
-            _PacketState(self.inner_af, stage=AFTER_DECAP, policies=self.policies)
-            if self.outer
-            else self
-        )
-
-    def frame_size(self, payload_size: int) -> int:
-        # RFC 8200 section 3 and RFC 8754 section 2: outer 40 + SRH 8 + 16*n.
-        if self.wire:
-            if not self.outer and (
-                self.inner_af == AddressFamily.IPV4 or not self.wire[7]
-            ):
-                return _frame_size(self.inner_af, self.wire[6])
+    def frame_size(self) -> int:
+        if self.outer or self.srh_entries:
             return frame_size(_packet_from_token(self.wire))
-        size = _frame_size(self.inner_af, payload_size)
-        if self.outer:
-            size += IPV6_HEADER
-            if self.srh_entries:
-                size += SRH_BASE + SRH_ENTRY * self.srh_entries
-        return size
+        return _frame_size(self.inner_af, self.wire[6])
 
 
 _Vertex = tuple[str, _PacketState]
@@ -483,49 +437,10 @@ class _Terminal(NamedTuple):
 _Decision = tuple[str, Any, list[_Edge], list[_Terminal]]
 
 
-class _Step(Protocol):
-    def __call__(
-        self,
-        state: NetworkState,
-        device: str,
-        packet_state: _PacketState,
-        af: int,
-        dst: int,
-        payload_size: int,
-        *,
-        template: PacketTemplate | None,
-        steer: PolicyRef | None,
-        dscp: int,
-    ) -> _Decision:
-        """Expand local actions into ordered physical legs and node drops.
-
-        ENCAP/DECAP steps transform the state before egress resolution, using
-        ``encap``/``decap`` and then ``_egress_edges`` (or a cross-connect).
-        Each returned edge carries the transmitted size and successor state.
-        The step owns local-action validation and steering consumption; the
-        walk owns SCCs, physical-leg accounting and capacity allocation.
-        """
-        ...
-
-
 def _egress_edges(
-    state: NetworkState,
-    device: str,
-    packet_state: _PacketState,
-    af: int,
-    dst: int,
-    payload_size: int,
-    *,
-    template: PacketTemplate | None = None,
-    steer: PolicyRef | None = None,
-    dscp: int = 0,
-    view: Any = None,
+    state: NetworkState, device: str, packet_state: _PacketState, view: Any
 ) -> _Decision:
-    """FIB decision at *device* for *dst*: ``(action, entry, edges, node_drops)``."""
-    from netlab_sim._model.network import _View
-
-    if view is None:
-        view = _View(state, device)
+    """FIB decision at *device*: ``(action, entry, edges, node_drops)``."""
     if (blocked := view.blocked()) is not None:
         return (
             fw.DROP,
@@ -533,16 +448,8 @@ def _egress_edges(
             [],
             [_Terminal(blocked, Fraction(1), packet_state.policies)],
         )
-    if steer is not None and packet_state.stage == ORIGINATED:
-        return (
-            fw.DROP,
-            None,
-            [],
-            [_Terminal(fw.SRV6_UNSUPPORTED, Fraction(1), packet_state.policies)],
-        )
-    if packet_state.outer:
-        af, dst = AddressFamily.IPV6, packet_state.active_da
-    frame_len = packet_state.frame_size(payload_size)
+    af, dst = packet_state.wire[0], packet_state.wire[2]
+    frame_len = packet_state.frame_size()
     ip_len = frame_len - ETHERNET_HEADER
     dev = state.devices[device]
     fib = view.fib(af)
@@ -711,13 +618,8 @@ def _forward_edges(
     state: NetworkState,
     device: str,
     packet_state: _PacketState,
-    af: int,
-    dst: int,
-    payload_size: int,
     *,
-    template: PacketTemplate | None = None,
     steer: PolicyRef | None = None,
-    dscp: int = 0,
     endpoints: FlowEndpoints | None = None,
 ) -> _Decision:
     """Enumerate the interpreter's weighted decisions, preserving packet state.
@@ -728,39 +630,20 @@ def _forward_edges(
     """
     from netlab_sim._model.network import _View
 
-    if packet_state.wire:
-        af, dst = packet_state.wire[0], packet_state.wire[2]
+    af, dst = packet_state.wire[0], packet_state.wire[2]
     view = _View(state, device, endpoints)
-    fib = view.fib(6 if packet_state.outer else af)
-    entry = (
-        fib.lookup(packet_state.active_da if packet_state.outer else dst)
-        if fib
-        else None
-    )
+    fib = view.fib(af)
+    entry = fib.lookup(dst) if fib else None
     group = fib.group(entry) if fib and entry else None
     sr_fib = view.fib(6)
     steering_packet = None
     has_steering = False
-    if (
-        sr_fib
-        and sr_fib.steering
-        and packet_state.stage in (ORIGINATED, TRANSIT, AFTER_DECAP)
-    ):
-        steering_packet = (
-            _packet_from_token(packet_state.wire)
-            if packet_state.wire
-            else (
-                template
-                or PacketTemplate(af, 0, dst, payload_size=payload_size, dscp=dscp)
-            ).to_packet()
-        )
+    if sr_fib and sr_fib.steering:
+        steering_packet = _packet_from_token(packet_state.wire)
         has_steering = fw.steering_policy(view, steering_packet) is not None
     if not (
         packet_state.outer
         or packet_state.srh_entries
-        or packet_state.wire
-        and af == AddressFamily.IPV6
-        and packet_state.wire[7]
         or steer is not None
         and packet_state.stage == ORIGINATED
         or has_steering
@@ -769,44 +652,8 @@ def _forward_edges(
         or group
         and any(a.encap is not None for a in group.adjacencies)
     ):
-        return _egress_edges(
-            state,
-            device,
-            packet_state,
-            af,
-            dst,
-            payload_size,
-            template=template,
-            dscp=dscp,
-            view=view,
-        )
-    inner = (
-        template
-        or PacketTemplate(
-            af,
-            _source_address(state, device, af),
-            dst,
-            payload_size=payload_size,
-            dscp=dscp,
-        )
-    ).to_packet()
-    packet = inner
-    if packet_state.wire:
-        packet = steering_packet or _packet_from_token(packet_state.wire)
-    elif packet_state.outer:
-        srh = None
-        if packet_state.srh_entries:
-            sl, le, nh, flags, tag, *entries = packet_state.continuation
-            srh = SRH(tuple(entries), sl, le, flags, tag, nh)
-        packet = IPv6Packet(
-            0,
-            packet_state.active_da,
-            43 if srh else 4 if af == 4 else 41,
-            payload=inner,
-            srh=srh,
-            traffic_class=dscp << 2,
-            hop_limit=255,
-        )
+        return _egress_edges(state, device, packet_state, view)
+    packet = steering_packet or _packet_from_token(packet_state.wire)
     branches: list[tuple[tuple[int, ...], Fraction]] = [((), Fraction(1))]
     edges: list[_Edge] = []
     drops: list[_Terminal] = []
@@ -1061,7 +908,6 @@ def walk_class(
     *,
     template: PacketTemplate | None = None,
     steer: PolicyRef | None = None,
-    step: _Step | None = None,
     dscp: int = 0,
     units: int | None = None,
     allowances: _Limits | None = None,
@@ -1074,41 +920,15 @@ def walk_class(
     ``allowances`` gives the passing quanta of a claim's entries on binding
     directions. Two tunnels over one edge are two entries.
     Components run in topological order, with stable vertex and leg order.
-
-    ``step`` is the SR expansion seam. It must be a pure finite derivation of
-    the immutable snapshot, including complete continuation in every vertex.
     """
-    if template is not None:
-        af, dst, payload_size = template.af, template.dst, inner_payload_size(template)
-        dscp = template.dscp
-    if step is None:
-        # Use the same header identity before and after either expansion path.
-        # The only origin-specific FLUID action is the demand override: TTL is
-        # excluded, and ingress steering runs at both origin and transit.
-        # All sources of this class share its continuation, so a common tail
-        # is expanded once rather than once per source loopback address.
-        initial = _state_from_packet(
-            (
-                template
-                or PacketTemplate(af, 0, dst, payload_size=payload_size, dscp=dscp)
-            ).to_packet(),
-            ORIGINATED if steer is not None else TRANSIT,
-        )
-    else:
-        initial = (
-            _state_from_packet(template.to_packet(), ORIGINATED)
-            if template is not None
-            and (template.inner is not None or template.srh is not None)
-            else _PacketState(af)
-        )
-    expand = (
-        step
-        if step is not None
-        else (
-            partial(_forward_edges, endpoints=endpoints)
-            if endpoints is not None
-            else _forward_edges
-        )
+    if template is None:
+        template = PacketTemplate(af, 0, dst, payload_size=payload_size, dscp=dscp)
+    # The only origin-specific FLUID action is the demand override: TTL is
+    # excluded, and ingress steering runs at both origin and transit.
+    # All sources of this class share one header identity, so a common tail
+    # is expanded once rather than once per source loopback address.
+    initial = _state_from_packet(
+        template.to_packet(), ORIGINATED if steer is not None else TRANSIT
     )
     decisions: dict[_Vertex, _Decision] = {}
     succ: dict[_Vertex, list[_Vertex]] = {}
@@ -1124,16 +944,8 @@ def walk_class(
         order.append(v)
         dec = expanded.get(v) if expanded is not None else None
         if dec is None:
-            dec = expand(
-                state,
-                d,
-                packet_state,
-                af,
-                dst,
-                payload_size,
-                template=template,
-                steer=steer,
-                dscp=dscp,
+            dec = _forward_edges(
+                state, d, packet_state, steer=steer, endpoints=endpoints
             )
             if expanded is not None:
                 expanded[v] = dec
@@ -1275,7 +1087,6 @@ def walk_class(
             (*key, value) for key, value in sorted(policy_outcomes.items())
         ),
         transmissions=tuple(transmissions),
-        cacheable=step is None,
     )
 
 
@@ -1609,10 +1420,8 @@ def derive_placement(
     state: NetworkState,
     admission: Admission = 'none',
     views: Any = None,
-    detail: bool = True,
     *,
     q: Fraction | float | int = 1,
-    fluid_step: _Step | None = None,
 ) -> NetworkState:
     """Place every claim on the installed forwarding in the current case."""
     if admission not in ('none', 'controlled'):
@@ -1701,7 +1510,6 @@ def derive_placement(
             sources,
             template=d.template,
             steer=d.steer,
-            step=fluid_step,
             dscp=d.dscp,
             units=units,
             allowances=limits,
@@ -1723,8 +1531,6 @@ def derive_placement(
         cached = previous.classes.get(key) if previous is not None else None
         if (
             cached is not None
-            and fluid_step is None
-            and cached.cacheable
             and cached.sources == src_items
             and _deps_valid(previous, cached, state, tokens)
         ):
@@ -1943,9 +1749,7 @@ def derive_placement(
                 ),
                 tuple(
                     (e, float(r * quantum)) for e, r in sorted(result.offered.items())
-                )
-                if detail
-                else (),
+                ),
                 _policy_deliveries(result.policies),
                 offered=float(sizes[d.id] * quantum),
             )
@@ -2125,7 +1929,7 @@ def _scaled_outcomes(walk: ClassResult | SourceResult, rate: float) -> tuple:
 
 
 def _packet_token(packet: Any) -> tuple:
-    """Forwarding-relevant FLUID continuation, independent of the producing path.
+    """Forwarding-relevant header stack, independent of the producing path.
 
     FLUID enumerates choices by weight, never by hash, and its ingress rules
     match destination, DSCP and sport. Source addresses and flow labels (also
@@ -2225,7 +2029,6 @@ def _state_from_packet(
         outer,
         len(srh.entries) if srh else 0,
         packet.dst,
-        (),
         stage,
         policies,
         _packet_token(packet),
