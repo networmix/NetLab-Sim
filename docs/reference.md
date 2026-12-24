@@ -689,6 +689,16 @@ direction once. Other shares keep going. If the assignment of histories at a
 merge can change where shares loop, the run is refused and names the router
 and demand.
 
+### Demand over time
+
+For a time question, Sim reads the run's initial offers and schedules one
+demand boundary at a time. It rounds each changed offer to whole units
+before splitting it among endpoints. A `demand_change` event names the
+demand record at every scheduled step, including steps that round to the
+same units. These events leave the quiet interval intact. A simultaneous
+routing change still restarts it. Control runs follow the means. Sampled
+runs follow their own draws, including any `redraw` clock.
+
 ### Maintenance and gates
 
 A `health` policy observes the state of each selected group. Its
@@ -773,8 +783,10 @@ reaction deadline beyond the horizon waits. Unrelated deadlines beyond
 the horizon do not prevent admission.
 
 For each `(at, case)` in `call.states`, ask each question using
-`netlab_model.ask(model, name, base=case)` on the producing model.
-Each distinct projected case appears with its first instant. It includes
+`netlab_model.ask(model, name, base=case, at=at)` on the producing model.
+For a final check exactly at the horizon, add `before=True` to read the
+last value within the run. With constant offers each distinct projected
+case appears with its first instant. It includes
 active faults and the tasks that are down. For example, on a three-rail
 route, a second rail taken down by work can leave forwarding unchanged
 while making one more cut fatal. The gate sees both states.
@@ -788,7 +800,7 @@ The result keeps the diagnostics and covered measurements. An exception
 from the callback propagates unchanged. The standalone command refuses
 a plan requiring an external callback.
 
-When the gate supplies known changes in demand, Sim tests projected
+When a gate question has known changes in demand, Sim tests projected
 states at those changes too. If a phase would start Δ seconds after
 admission and demand changes at B, the next opportunity can be B − Δ.
 This includes later phases of a health reaction caused by the task.

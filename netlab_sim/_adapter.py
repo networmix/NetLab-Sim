@@ -1305,6 +1305,9 @@ class _Schedule:
                         k,
                         frozenset(i for i, count in enumerate(usage) if count),
                     )
+            names = {q for plan in model.time.maintenance for q in plan.gate}
+            if names and model.request.next_gate_change(names, 0) is not None:
+                self.operations.next_gate_change = model.request.next_gate_change
             self.changes.work(Fraction(0))
         faults = (
             run.initial,
@@ -1648,6 +1651,16 @@ class _Schedule:
             diff = self.model.case_change(before, self.case)
         self._apply(before, diff, flows)
         if batch.offers is not None:
+            for address in batch.offers.changed_at(instant):
+                self.events.append(
+                    Event(
+                        instant,
+                        self._position(instant),
+                        {'demand': address},
+                        'demand_change',
+                        None,
+                    )
+                )
             self.changes.offers(batch.offers, instant)
         if ops is None or not batch.wakes_work:
             return

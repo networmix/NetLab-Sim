@@ -11,6 +11,7 @@ from collections.abc import Callable, Collection, Mapping, Sequence
 from copy import copy
 from dataclasses import dataclass, replace
 from fractions import Fraction
+from typing import cast
 
 import netlab_model as nm  # pyright: ignore[reportMissingImports]
 
@@ -855,6 +856,13 @@ class Operations:
                 )
             )
             if reason and moving:
+                # A violation at the start persists until the gate input
+                # or network changes. Moving a later phase cannot clear it.
+                if isinstance(reason, Mapping) and any(
+                    check.get('at') == self.now
+                    for check in cast(nm.GateResult, reason.get('checks', ()))
+                ):
+                    moving = {self.now}
                 # A start can first fit when its phase at offset Δ reaches
                 # a boundary B, even when nothing else happens at B - Δ.
                 for at in sorted(moving):

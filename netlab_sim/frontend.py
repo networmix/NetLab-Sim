@@ -202,7 +202,11 @@ def run(
                 if collector is not None:
                     collector.start_run()
                 bound = adapter
-                if request.demands.drawn_scales:
+                timeline = None
+                if request.demands.profiles is not None:
+                    timeline = request.demand_timeline(study_index, run_index)
+                    bound = adapter.with_amounts(timeline.amounts(0))
+                elif request.demands.drawn_scales:
                     bound = adapter.with_amounts(
                         request.run_amounts(study_index, run_index)
                     )
@@ -223,6 +227,7 @@ def run(
                     event_budget,
                     baseline_iterations,
                     collector,
+                    timeline,
                     (study_index, run_index),
                 )
                 if collector is not None and collector.exceeded:
@@ -324,7 +329,7 @@ def _event_rows(events: tuple[Event, ...]) -> tuple[dict[str, nm.RecordValue], .
         }
         if event.details:
             row.update(event.details)
-        if event.kind.startswith('campaign_'):
+        if event.kind == 'demand_change' or event.kind.startswith('campaign_'):
             rows.append(row)
             continue
         if event.installed is None:
@@ -363,6 +368,7 @@ def _run_one(
     event_budget: int | None,
     baseline_iterations: int,
     collector: LoadCollector | None,
+    timeline: nm.DemandTimeline | None,
     indices: tuple[int, int],
 ) -> tuple[nm.TimeRunResult, tuple[tuple[_Direction, nm.RecordValue], ...]]:
     """Return one run's time tables and the last covered interval's loads."""
@@ -451,6 +457,8 @@ def _run_one(
             return result('incomplete_baseline', Fraction(0)), ()
     model.require_routing_timers(sim)
     scheduler = model.schedule(sim, timed, state, gate, tunnels, indices)
+    if timeline is not None:
+        scheduler.changes.offers(timeline)
     if tunnels is not None:
         tunnels.start()
     leaves = tuple((flow.demand, flow.expansion) for flow in model.flows)
@@ -618,10 +626,15 @@ def _run_one(
     convergence: dict[str, nm.RecordValue] = {}
     # The quiet interval starts at the later of the last recorded event and the
     # last forwarding change within coverage, or at zero. An event that leaves
-    # forwarding unchanged still restarts it. End-of-coverage reports do not.
+    # forwarding unchanged still restarts it, except for scheduled offers
+    # and end-of-coverage reports.
     # Pending routing work prevents convergence even after a quiet interval.
     quiet_start = max(
-        (event.instant for event in scheduler.events if event.instant < covered),
+        (
+            event.instant
+            for event in scheduler.events
+            if event.instant < covered and event.kind != 'demand_change'
+        ),
         default=Fraction(0),
     )
     quiet_start = max(quiet_start, model.offset(stable))

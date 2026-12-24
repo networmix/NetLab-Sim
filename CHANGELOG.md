@@ -4,6 +4,10 @@
 
 ### Added
 
+- Time questions apply demand profiles and redraws throughout the run.
+  Gates use the clocks of the questions they check, including when
+  the main run has constant traffic.
+
 - Time questions can roll out attribute changes in stages, pause on
   unhealthy targets and roll back through a maintenance plan. Runs record
   installations, interruptions and failures tied to installed values.

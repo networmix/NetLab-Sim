@@ -23,6 +23,9 @@ class Timeline:
         self.visits.append(self.calendar.sim.env.now)
         return next((t for t in self.steps if t > after), None)
 
+    def changed_at(self, at):
+        return ()
+
     def amounts(self, at):
         return self.steps[at]
 
@@ -279,3 +282,98 @@ def test_campaign_withdrawal_is_an_observation_after_the_takeover(monkeypatch):
     assert row.tasks == (
         dict(plan='apply', done=0, not_started=0, not_finished=0, end=0),
     )
+
+
+def test_profile_reports_even_equal_steps_and_preserves_the_quiet_interval():
+    doc = outage_line('drop', 1, 2, 9)
+    del doc['questions']['q']['outages']
+    doc['demands']['use']['scale'] = {
+        'values': [2, 2, 3, 0.5, 1],
+        'every': 2,
+        'period': 10,
+    }
+    model = n.build_model(doc)
+    request = n.ask(model, 'q')
+    result = run(request, outputs=Outputs(delivery=True, tables_at=(0, 4, 9)))
+    study = n.attach(model, request, result).studies[0]
+    row = study.runs[0]
+    assert [(e['instant'], e['kind'], e['element']['demand']) for e in row.events] == [
+        (at, 'demand_change', 'use') for at in (2, 4, 6, 8)
+    ]
+    assert row.run['status'] == 'converged' and row.convergence == {'start': 0}
+    assert row.loss[0]['volume'] == 4
+    assert [r['offered'] for r in row.delivery] == [8, 12, 2, 4]
+    assert [
+        study.records[c['table']]['offers']['rows'][0]['sources'][0]['units']
+        for c in row.tables_at
+    ] == [8, 12, 4]
+
+
+def test_gate_uses_its_own_demand_clock_when_main_offers_are_constant():
+    doc = outage_line('drop', 1, 2, 1)
+    del doc['questions']['q']['outages']
+    doc['demands']['check'] = {
+        **doc['demands']['use'],
+        'scale': {'values': [2, 1], 'every': 5, 'period': 10},
+    }
+    doc['maintenance'] = {
+        'os': {
+            'select': {'links': 'wire'},
+            'duration': 2,
+            'phases': [{'effect': 'down'}],
+            'gate': ['safe'],
+        }
+    }
+    doc['questions']['safe'] = {
+        'questions': {'load': {'type': 'placement', 'demands': 'check', 'max_loss': 4}}
+    }
+    doc['questions']['q']['maintenance'] = ['os']
+    model = n.build_model(doc)
+    solve = pytest.importorskip('ngraph.frontend').run
+
+    def gate(call):
+        for at, case in call.states:
+            q = n.ask(model, 'safe/load', base=case, at=at)
+            answer = n.attach(model, q, solve(q, workers=1))
+            if answer.verdict == 'violated':
+                return (
+                    {**n.gate_violations(answer), 'question': 'safe/load', 'at': at},
+                )
+        return ()
+
+    request = n.ask(model, 'q')
+    row = n.attach(model, request, run(request, gate=gate)).studies[0].runs[0]
+    assert [(e['instant'], e['kind']) for e in row.events] == [
+        (0, 'task_wait'),
+        (5, 'task_start'),
+        (7, 'task_end'),
+    ]
+
+
+def test_control_reads_means_and_each_run_uses_its_own_redraws():
+    from math import ceil
+
+    doc = outage_line('drop', 1, 2, 4)
+    del doc['questions']['q']['outages']
+    doc['questions']['q'].update(seed=12, iterations=2)
+    doc['demands']['use']['scale'] = {
+        'distribution': 'lognormal',
+        'mean': {'values': [1, 3], 'every': 5, 'period': 10},
+        'sigma': 0.35,
+        'redraw': {'every': 2, 'correlation': 0.4},
+    }
+    model = n.build_model(doc)
+    request = n.ask(model, 'q')
+    result = run(request, outputs=Outputs(delivery=True))
+    control, *samples = n.attach(model, request, result).studies[0].runs
+    assert [row['offered'] for row in control.delivery] == [4, 12]
+    assert [e['instant'] for e in control.events] == [5]
+    assert len(samples) == 2
+    for i, sample in enumerate(samples, 1):
+        timeline = request.demand_timeline(0, i)
+        assert [e['instant'] for e in sample.events] == [2, 4, 5, 6, 8]
+        for t in (0, 2, 4, 5, 6, 8):
+            (row,) = [
+                r for r in sample.delivery if r['interval'][0] <= t < r['interval'][1]
+            ]
+            assert row['offered'] == ceil(timeline.amounts(t)[0])
