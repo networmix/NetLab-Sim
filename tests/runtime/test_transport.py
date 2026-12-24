@@ -147,19 +147,19 @@ def test_zero_or_unrepresentable_delay_rejected_before_scheduling():
 
 @pytest.mark.parametrize(
     'change',
-    ['receiver_generation', 'sender_cancel', 'receiver_cancel', 'interface_recreate'],
+    ['receiver_restart', 'sender_removal', 'receiver_removal', 'interface_recreate'],
 )
 def test_old_datagram_incarnations_are_never_delivered(change):
     sim, ga, gb = pair()
     send(sim, ga, 'old')
-    if change == 'receiver_generation':
+    if change == 'receiver_restart':
         sim.network.remove_agent('R2', 'ref')
         register(sim.network, 'R2')
-    elif change == 'sender_cancel':
-        sim.transport.cancel_agent('R1', 'ref', ga)
+    elif change == 'sender_removal':
+        sim.network.remove_agent('R1', 'ref')
         assert sim.transport.budget()['inflight_datagrams'] == 0
-    elif change == 'receiver_cancel':
-        sim.transport.cancel_agent('R2', 'ref', gb)
+    elif change == 'receiver_removal':
+        sim.network.remove_agent('R2', 'ref')
     else:
         device = sim.network.devices['R2']
         device.remove_interface('e2')

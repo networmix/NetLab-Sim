@@ -183,7 +183,6 @@ class Pipeline:
         self.round_time: core.SimTime | None = None
         self.round_gen: int = 0
         self.rounds_at_time: int = 0
-        self.ran_this_round: set[int] = set()
         self._round_frontier = -1
         self.successor: dict[int, set[Any]] = {}
         self.scheduled: set[tuple[int, core.SimTime, int]] = set()
@@ -256,7 +255,6 @@ class Pipeline:
             self.round_time = time
             self.round_gen = 0
             self.rounds_at_time = 0
-            self.ran_this_round = set()
             self._round_frontier = -1
             self.successor = {}
         return self.round_gen
@@ -307,7 +305,6 @@ class Pipeline:
         due = sorted(claimed, key=repr)
         # A retry can revisit an earlier band without moving the frontier back.
         self._round_frontier = max(self._round_frontier, kind.offset)
-        self.ran_this_round.add(kind.offset)
         if not due:
             return
         self.last_origins.append((kind.name, now, gen))
@@ -364,7 +361,6 @@ class Pipeline:
         successor = self.successor
         if successor:
             self.round_gen += 1
-            self.ran_this_round = set()
             self._round_frontier = -1
             self.successor = {}
             gen = self.round_gen
@@ -374,7 +370,6 @@ class Pipeline:
             return
         # The round is closed: later work at this time starts a fresh round.
         self.round_gen += 1
-        self.ran_this_round = set()
         self._round_frontier = -1
         self.round_end_scheduled.pop(now, None)  # bookkeeping must not grow with time
         if self.on_settled is not None:

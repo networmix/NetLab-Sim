@@ -325,7 +325,7 @@ def test_reset_dispatch_removes_listener_and_invalidates_queued_and_late_entries
     command(sim, 'send', 'R2')
     old = sim.agents.generation('R2', 'wire')
     sim.agents.reset_agent('R2', 'wire')
-    # cancel_agent is called during commit dispatch: publication is deferred.
+    # The transport cancels during commit dispatch: publication is deferred.
     assert sim.state.transport.connections[1].state == c.ESTABLISHED
     sim.settle()
     assert sim.agents.generation('R2', 'wire') != old

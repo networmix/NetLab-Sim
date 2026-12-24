@@ -124,6 +124,7 @@
   `Route.table`, `ResolutionPolicy.resolve_via_drop`, `member_delay_down`,
   `risk_groups`, `Locator.algorithm`, and `protocol_origin` and `originator`
   of `ClientProfile`. The fields of the same name on `CandidatePath` stay.
+- `Context.lookup`. `Context.installed` gives the same answer for a key.
 
 ## 0.3.0 - 2026-12-23
 

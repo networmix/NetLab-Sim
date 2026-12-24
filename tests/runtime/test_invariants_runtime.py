@@ -20,7 +20,6 @@ def test_runtime_event_types_declare_slots_and_set_every_slot():
     env = Environment()
     instances = [
         rounds.StageEvent(env, DEFERRED, 0, lambda e: None, 0, 0.0, 0),
-        events._Delivery(env, lambda e: None, None),
     ]
     covered = {type(i) for i in instances}
     for cls in _event_subclasses():

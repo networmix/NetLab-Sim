@@ -484,7 +484,6 @@ def _run_one(
                 initial_time=-_WARM_UP if agents or controller is not None else 0
             ),
             model.network.fork(),
-            settle_delay=0,
             event_budget=event_budget,
             baseline_iterations=baseline_iterations,
             keep_roots=1,

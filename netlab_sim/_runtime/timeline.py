@@ -8,9 +8,9 @@ next hops, demands, placement summaries). Events are frozen records of
 plain values with stable entity keys, so post-analysis needs no state
 tree; ``rows()`` and ``to_csv()`` flatten them for pandas or a file.
 
-Retention is explicit: events and records are kept for the whole run;
-raw deltas and roots live in bounded deques, because a delta references
-two whole roots. Placement events carry the per-edge arrays (24 bytes per
+Retention is explicit: ``keep_events`` and ``keep_records`` bound the log and
+count what was dropped; raw deltas and roots live in bounded deques, because
+a delta references two whole roots. Placement events carry the per-edge arrays (24 bytes per
 directed edge) unless ``keep_arrays`` is off, and never the report unless
 ``keep_reports`` is on.
 """
@@ -106,10 +106,7 @@ def _fmt(name: str, value: Any) -> str:
         return ''
     if name in ('ipv4', 'ipv6') and isinstance(value, (tuple, list)):
         af = AddressFamily.IPV4 if name == 'ipv4' else AddressFamily.IPV6
-        try:
-            return ','.join(_prefix_str(p, af) for p in value)
-        except Exception:
-            return repr(value)
+        return ','.join(_prefix_str(p, af) for p in value)
     if name == 'mac' and isinstance(value, int):
         return f'{value:012x}'
     return repr(value)
@@ -179,13 +176,9 @@ class Origin:
 def origin_from(raw: Any, *, initializing: bool = False) -> tuple[Origin, int | None]:
     """``(origin, round)``: the round comes with kind origins (their
     generation); operations report ``None`` and take the pipeline's answer."""
-    if isinstance(raw, Origin):
-        return raw, None
     if isinstance(raw, tuple) and raw:
         if raw[0] == 'kind':
-            items: tuple[Any, ...] = tuple(raw)
-            gen = items[2] if len(items) > 2 and isinstance(items[2], int) else None
-            return Origin('init' if initializing else 'stage', str(raw[1])), gen
+            return Origin('init' if initializing else 'stage', str(raw[1])), raw[2]
         return Origin('op', str(raw[0]), ','.join(str(x) for x in raw[1:])), None
     return Origin('init' if initializing else 'op', str(raw)), None
 
@@ -849,29 +842,32 @@ def extract_events(
         if old.placement is None or old.placement.version != rep.version:
             emit(
                 PlacementEvent,
-                version=rep.version,
-                delivered=rep.delivered_total,
-                dropped=tuple(sorted(rep.dropped_by_reason.items())),
-                max_utilization=rep.max_utilization(),
-                oversubscribed=rep.oversubscribed_count(),
-                offered=rep.offered if keep_arrays else None,
-                carried=rep.carried if keep_arrays else None,
-                capacity=rep.capacity if keep_arrays else None,
-                demand_delivered=tuple(
-                    (k, r.delivered) for k, r in rep.demands.sorted_items()
-                ),
-                demand_offered=tuple(
-                    (k, r.offered) for k, r in rep.demands.sorted_items()
-                ),
-                demand_excused=tuple(
-                    (k, r.excused) for k, r in rep.demands.sorted_items() if r.excused
-                ),
-                demand_lost=tuple(
-                    (k, r.lost) for k, r in rep.demands.sorted_items() if r.drops
-                ),
-                report=rep if keep_report else None,
+                **_placement(rep, keep_arrays, keep_report),
             )
     return out
+
+
+def _placement(rep: Any, keep_arrays: bool, keep_report: bool) -> dict[str, Any]:
+    """The fields of a ``PlacementEvent`` for one placement report."""
+    return dict(
+        version=rep.version,
+        delivered=rep.delivered_total,
+        dropped=tuple(sorted(rep.dropped_by_reason.items())),
+        max_utilization=rep.max_utilization(),
+        oversubscribed=rep.oversubscribed_count(),
+        offered=rep.offered if keep_arrays else None,
+        carried=rep.carried if keep_arrays else None,
+        capacity=rep.capacity if keep_arrays else None,
+        demand_delivered=tuple((k, r.delivered) for k, r in rep.demands.sorted_items()),
+        demand_offered=tuple((k, r.offered) for k, r in rep.demands.sorted_items()),
+        demand_excused=tuple(
+            (k, r.excused) for k, r in rep.demands.sorted_items() if r.excused
+        ),
+        demand_lost=tuple(
+            (k, r.lost) for k, r in rep.demands.sorted_items() if r.drops
+        ),
+        report=rep if keep_report else None,
+    )
 
 
 def _srv6_events(emit: Callable[..., None], old: Any, new: Any, name: str) -> None:
@@ -1276,27 +1272,7 @@ class Timeline:
                 time=time,
                 round=0,
                 origin=origin,
-                version=rep.version,
-                delivered=rep.delivered_total,
-                dropped=tuple(sorted(rep.dropped_by_reason.items())),
-                max_utilization=rep.max_utilization(),
-                oversubscribed=rep.oversubscribed_count(),
-                offered=rep.offered if self.keep_arrays else None,
-                carried=rep.carried if self.keep_arrays else None,
-                capacity=rep.capacity if self.keep_arrays else None,
-                demand_delivered=tuple(
-                    (k, r.delivered) for k, r in rep.demands.sorted_items()
-                ),
-                demand_offered=tuple(
-                    (k, r.offered) for k, r in rep.demands.sorted_items()
-                ),
-                demand_excused=tuple(
-                    (k, r.excused) for k, r in rep.demands.sorted_items() if r.excused
-                ),
-                demand_lost=tuple(
-                    (k, r.lost) for k, r in rep.demands.sorted_items() if r.drops
-                ),
-                report=rep if self.keep_reports else None,
+                **_placement(rep, self.keep_arrays, self.keep_reports),
             )
             self.records.append(Record(self._seq, time, 0, origin, 1, root.version))
             self.events.append(ev)

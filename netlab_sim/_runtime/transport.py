@@ -9,8 +9,8 @@ rejections. The TRANSPORT kind derives
 path reachability in ``NetworkState.transport``.
 
 The runtime interface used by publication (``netlab_sim._runtime.agents``):
-``send_datagram``, ``send_message``, ``session_op`` and ``cancel_agent``;
-deliveries call back ``AgentRuntime.deliver``.
+``send_datagram``, ``send_message`` and ``session_op``; deliveries call back
+``AgentRuntime.deliver``.
 
 Integration decisions:
 - Datagram admission uses only local eligibility/configuration. A dead wire
@@ -257,7 +257,7 @@ class TransportRuntime:
     a CONNECTING request is itself pending work and has the same timeout.
     """
 
-    def __init__(self, sim: Simulation, *, down_retention: int = 64) -> None:
+    def __init__(self, sim: Simulation) -> None:
         self.sim = sim
         self._kind = Kind(
             derive.TRANSPORT, COALESCE, self._run, self.affected, name='transport'
@@ -267,7 +267,6 @@ class TransportRuntime:
             tuple[str, str, int], set[tuple[str, str, int, str, int]]
         ] = {}
         self._ports: dict[str, tuple[Any, dict[int, tuple[tuple[str, int], ...]]]] = {}
-        self._cancelled: dict[tuple[str, str], int] = {}
         self._sessions: dict[int, _Session] = {}
         self._indexed_transport: c.TransportState | None = None
         self._connection_deps: dict[int, tuple[str, ...]] = {}
@@ -283,8 +282,7 @@ class TransportRuntime:
         self._down_waiting: dict[int, dict[tuple[str, str, int], c.SessionEvent]] = {}
         self._closed_ready: dict[int, None] = {}
         self._compact_ids: set[int] = set()
-        self._down_retention = 0
-        self.set_down_retention(down_retention)
+        self._down_retention = 64
         self._inflight = 0
         self._dropped = 0
         self._lost_physical = 0
@@ -295,10 +293,7 @@ class TransportRuntime:
         return self._kind
 
     def _live(self, device: str, agent: str, generation: int) -> bool:
-        return (
-            self._cancelled.get((device, agent), -1) < generation
-            and self.sim.agents.generation(device, agent) == generation
-        )
+        return self.sim.agents.generation(device, agent) == generation
 
     def _later(self, target: SimTime, action: Callable[[], None]) -> core.Call:
         future(self.sim.env.now, target - self.sim.env.now)
@@ -461,9 +456,6 @@ class TransportRuntime:
             self._reject(*key[:3], 'INBOX_FULL', interface=key[3])
 
     def _cancel_datagrams(self, device: str, agent: str, generation: int) -> None:
-        self._cancelled[device, agent] = max(
-            generation, self._cancelled.get((device, agent), -1)
-        )
         for key in sorted(self._owners.pop((device, agent, generation), ())):
             queue = self._channels.pop(key)
             self._inflight -= len(queue)
@@ -1139,7 +1131,11 @@ class TransportRuntime:
                 if before is not None and (
                     after is None or before.generation != after.generation
                 ):
-                    self.cancel_agent(device, name, before.generation)
+                    # The TRANSPORT kind derives DOWN and drops the listeners from
+                    # this same delta. Runtime events go now: a NORMAL timeout at
+                    # this instant may precede that band.
+                    self._cancel_datagrams(device, name, before.generation)
+                    self._retire_owner((device, name, before.generation))
                     if self.sim.pipeline.suspended:
                         # Fresh-runtime restart precedes pipeline dispatch.
                         # Retained sessions still need their generation check.
@@ -1429,50 +1425,6 @@ class TransportRuntime:
             self._down(conn, c.CLOSED)
         else:
             self._kick(conn, side)
-
-    def cancel_agent(self, device: str, agent: str, generation: int) -> None:
-        self._cancel_datagrams(device, agent, generation)
-        transport = self.sim.network.state.transport
-        if transport is None:
-            return
-        if self.sim.network._dispatching:
-            # Called from commit dispatch (agent removal or reset observed by
-            # the agent runtime): a nested update is illegal there, and the
-            # TRANSPORT kind derives the same DOWN/RESET states and listener
-            # removals from that very delta (``affected`` sees the lifecycle
-            # change), so the tree edit is left to its run. Retire runtime
-            # events now: a same-time NORMAL timeout may precede that band.
-            self._index(transport)
-            self._retire_owner((device, agent, generation))
-            return
-        self._index(transport)
-        self._retire_owner((device, agent, generation))
-        listeners = transport.listeners
-        for key in sorted(self._listener_devices.get(device, ())):
-            listener = listeners[key]
-            if (listener.device, listener.agent, listener.generation) == (
-                device,
-                agent,
-                generation,
-            ):
-                listeners = listeners.remove(key)
-        connections = transport.connections
-        for cid in self.connections_of(device, agent, generation):
-            conn = connections[cid]
-            if conn.state != c.DOWN:
-                connections = connections.set(
-                    cid,
-                    replace(
-                        conn,
-                        state=c.DOWN,
-                        reason=c.RESET,
-                        a_to_b_reachable=False,
-                        b_to_a_reachable=False,
-                    ),
-                )
-        self._publish(
-            replace(transport, listeners=listeners, connections=connections), 'reset'
-        )
 
     def in_flight(self) -> bool:
         """Whether a session is opening or one of its messages is on its way."""

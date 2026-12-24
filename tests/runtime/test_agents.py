@@ -391,8 +391,7 @@ def test_context_is_detached_read_only_and_immutable_projections():
             )
 
 
-def test_timers_reset_removal_and_stale_generation(monkeypatch):
-    cancelled = []
+def test_timers_reset_removal_and_stale_generation():
     sim = fixture(
         Plugin(
             callback=lambda ctx: c.AgentOutput(
@@ -400,15 +399,12 @@ def test_timers_reset_removal_and_stale_generation(monkeypatch):
             )
         )
     )
-    monkeypatch.setattr(
-        sim.transport, 'cancel_agent', lambda *args: cancelled.append(args)
-    )
     sim.settle()
     old = sim.agents.generation('r', 'test')
     sim.run_until(1)
     sim.agents.reset_agent('r', 'test')
     new = sim.agents.generation('r', 'test')
-    assert new != old and cancelled == [('r', 'test', old)]
+    assert new != old
     assert not sim.agents.deliver('r', 'test', c.TimerFired(1, 'stale', generation=old))
     sim.settle()
     sim.run_until(2)

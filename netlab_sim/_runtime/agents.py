@@ -31,10 +31,8 @@ Delivery and acknowledgement rules shared with ``netlab_sim._runtime.transport``
 - ``AgentRuntime.generation(device, agent)`` is the live generation or
   ``None``.
 - ``TransportRuntime.send_datagram / send_message / session_op`` are called
-  by publication with the agent's generation; ``TransportRuntime.
-  cancel_agent(device, agent, generation)`` aborts everything of a
-  generation on reset or removal. Cancellation is invoked by commit dispatch
-  (it must not synchronously call Network.update from that hook).
+  by publication with the agent's generation. The transport aborts everything
+  of a generation when it sees the commit that resets or removes the agent.
 - ``transport.connections_of(device, agent, generation)`` supplies owned ids;
   ``transport.connection_counters(cid)`` supplies per-direction dicts (``a->b``,
   ``b->a``) with ``messages`` and ``size``; an agent sees the direction it
@@ -985,7 +983,6 @@ class AgentRuntime:
             entries.pop(entity, None)
         self._kind._compact()
         self.sim.pipeline.successor.get(derive.AGENT, set()).discard(entity)
-        self.sim.transport.cancel_agent(*key)
 
     def reset_agent(self, device: str, name: str, *, purge: bool = False) -> None:
         """Restart an agent: invalidate its generation (receipts, timers,

@@ -197,9 +197,10 @@ def test_reset_invalidates_incarnation_and_notifies_peer():
     sim, ga, _, cid = open_pair()
     sim.run_until(0.125)
     message(sim, ga, cid, 'old')
-    sim.transport.cancel_agent('R1', 'ref', ga)
-    assert [(d, e.reason) for d, e in events(sim, c.DOWN)] == [('R2', c.RESET)]
+    sim.network.remove_agent('R1', 'ref')
+    register(sim.network, 'R1')
     sim.settle()
+    assert [(d, e.reason) for d, e in events(sim, c.DOWN)] == [('R2', c.RESET)]
     assert sim.env.peek() == float('inf')  # its delivery and timers went with it
     sim.run_until(6)
     assert not deliveries(sim)
@@ -430,7 +431,6 @@ def test_queued_outage_close_and_abort(operation):
 
 def test_listener_reset_during_handshake_does_not_accept_old_request():
     sim, _, gb, _ = open_pair()
-    sim.transport.cancel_agent('R2', 'ref', gb)
     sim.network.remove_agent('R2', 'ref')
     gb = register(sim.network, 'R2')
     b = endpoint(sim, 'R2', 'e2')

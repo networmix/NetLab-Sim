@@ -74,9 +74,7 @@ class Simulation:
         # pipeline next to the model-owned derivations.
         self.agents = AgentRuntime(self)
         self.transport = TransportRuntime(self)
-        extra = [
-            k for k in (self.agents.kind(), self.transport.kind()) if k is not None
-        ]
+        extra = [self.agents.kind(), self.transport.kind()]
         kinds = build_kinds(network, ref, settle_delay=settle_delay, extra=extra)
         self.pipeline = Pipeline(
             env,
@@ -247,4 +245,4 @@ class Simulation:
         return core.Process(env, process(), name=f'send:{device}')
 
 
-__all__ = ['Simulation', 'BudgetExceeded', 'derive']
+__all__ = ['Simulation', 'BudgetExceeded']
