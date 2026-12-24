@@ -1388,6 +1388,9 @@ class _Schedule:
             ((element, kind, cause) for element, kind, _, _, _, cause in causes),
             diff,
         )
+        self._broken_tunnels(instant, before)
+
+    def _broken_tunnels(self, instant: Fraction, before: nm.EffectiveTimeCase) -> None:
         if self.tunnels is not None:
             down = (self.model.links_down(case) for case in (before, self.case))
             for tunnel, link in self.tunnels.broken(*down):
@@ -1484,6 +1487,9 @@ class _Schedule:
 
     def _publish(self, instant: Fraction) -> None:
         """A simultaneous end is one network transition, as are independent starts."""
+        if not self.actions:
+            return
+        before = self.case
         if self.competition:
             # Phase changes precede the queue. Only the latter may be reordered.
             split = next(
@@ -1545,6 +1551,7 @@ class _Schedule:
             )
             i = stop
         self.actions.clear()
+        self._broken_tunnels(instant, before)
 
     def _advance(self, instant: Fraction) -> None:
         self.queued.remove(instant)

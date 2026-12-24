@@ -865,3 +865,24 @@ def test_disabled_endpoints_excuse_both_mesh_and_ip_traffic(bgp, igp, ends):
     run, _ = ask(doc, paths, outputs=frontend.Outputs(delivery=True))
     assert volumes(run) == dict.fromkeys(doc['demands'], 0)
     assert all(row['excused'] for row in run.delivery)
+
+
+def test_planned_shutdown_names_the_broken_tunnel():
+    doc, paths = long_ring()
+    wan = doc['domains']['wan']
+    wan['forwarding']['routing'] = 'open_r'
+    wan.update(controller_period=2000, drain={'soft': {'metric': 100}})
+    question = doc['questions']['loss']
+    del question['failures']
+    question.update(controller_phase=500, maintenance=['work'])
+    doc['maintenance'] = {
+        'work': {
+            'select': {'links': 'A0-A8'},
+            'duration': 4000,
+            'phases': [{'drain': 'soft'}, {'after': 10, 'effect': 'down'}],
+        }
+    }
+    row, _ = ask(doc, paths, {'gold': 1})
+    assert [(e['instant'], e['cause']) for e in events(row, 'tunnel_down')] == [
+        (10, {'link': 'A0-A8'})
+    ]
