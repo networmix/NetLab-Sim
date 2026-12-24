@@ -314,7 +314,9 @@ def checked_run(model):
 
     def gate(call):
         for at, case in call.states:
-            q = n.ask(model, 'safe/load', base=case, at=at)
+            q = n.ask(
+                model, 'safe/load', base=case, at=at, before=at == request.time.horizon
+            )
             answer = n.attach(model, q, solve(q, workers=1))
             if answer.verdict == 'violated':
                 return (

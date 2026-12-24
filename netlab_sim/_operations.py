@@ -130,6 +130,12 @@ class Operations:
                     self.tasks[key] = task
                     self.plans[key] = plan
         self.campaigns = campaigns
+        self.capacity_field: int | None = None
+        if campaigns is not None:
+            self.capacity_field = next(
+                (i for i, field in enumerate(time.fields) if field.name == 'capacity'),
+                None,
+            )
         self.observed: tuple[nm.TimedFault, ...] = ()
         self.announced: tuple[nm.TimedFault, ...] = ()
         # Equal faults may have different lifetimes. Follow the instance
@@ -229,9 +235,36 @@ class Operations:
             if c.started is not None and i not in exclude
         )
 
+    def _capacities(self) -> tuple[tuple[int, nm.Number], ...]:
+        index = self.capacity_field
+        if index is None:
+            return ()
+        field = self.time.fields[index]
+        return tuple(
+            (self.time.targets[t].row, cast(nm.Number, field.values[value]))
+            for (t, f), value in self.values.items()
+            if f == index and value != field.initial[t]
+        )
+
+    def _reduces_capacity(self, key: int | None) -> bool:
+        index = self.capacity_field
+        if index is None:
+            return False
+        rates = self.time.fields[index].values
+        jobs = self.running.values() if key is None else (self.running[key],)
+        return any(
+            cast(nm.Number, rates[value]) < cast(nm.Number, rates[self.values[pair]])
+            for job in jobs
+            for pair, value in job.assignments
+            if pair[1] == index
+        )
+
     def case(self, exclude: frozenset[int] = frozenset()) -> nm.EffectiveTimeCase:
         return self.resolver.resolve(
-            self.active, tasks=self._work(exclude), drains=self._drains()
+            self.active,
+            tasks=self._work(exclude),
+            drains=self._drains(),
+            capacities=self._capacities(),
         )
 
     def _health(self, *, before_admission: bool = False) -> None:
@@ -850,6 +883,7 @@ class Operations:
             del trial.running[k]
         if key is not None and key not in trial.running:
             trial._start(key)
+        reduced = trial._reduces_capacity(key)
         baseline = None
         instant: Fraction | None = self.now
         groups: list[
@@ -903,6 +937,11 @@ class Operations:
                     else:
                         if trial._same_reactions(baseline):
                             wake = None
+            if reduced and wake is None and instant < horizon:
+                # The smaller nominal outlasts the installation. Keep
+                # reading notices already received and the gate's demand
+                # schedule, even when no work or timer remains.
+                wake = self._next_outage(instant) or horizon
             if self.announced:
                 names = self._questions(works, trial.active)
                 if policies and key is not None:

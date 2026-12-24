@@ -157,9 +157,11 @@ Use `-r -` to write the answer to stdout. [Standalone command options](https://g
   when the outage starts. A task returned to the queue can restart
   preparation in time for that repair.
   Repeated offers can reuse a placement while the network stays unchanged.
-  A campaign can install a version in stages, pause on unhealthy targets
-  and roll back. Running tasks keep their order during a pause. Work
-  on a failed target can outlast an unannounced repair even with a zero-loss gate.
+  A campaign can install a version or replace link capacity in stages,
+  pause on unhealthy targets and roll back. A reduction in capacity
+  makes the gate check demand through the horizon. Running tasks keep
+  their order during a pause. Work on a failed target can outlast an
+  unannounced repair even with a zero-loss gate.
   [Demand over time](docs/reference.md#demand-over-time) ·
   [Campaigns](docs/reference.md#campaigns) ·
   [Maintenance and gates](docs/reference.md#maintenance-and-gates) ·

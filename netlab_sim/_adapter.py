@@ -225,6 +225,15 @@ class ModelNetwork:
             )
         assert resolution != 'auto'
         self.q = Fraction(resolution)
+        # A run can roll back to any installed nominal. Check each
+        # campaign assignment before constructing a live network.
+        for campaign in self.time.campaigns:
+            for index, value in campaign.set:
+                field = self.time.fields[index]
+                if field.name == 'capacity':
+                    rate = Fraction(cast(nm.Number, field.values[value]))
+                    for target in campaign.targets:
+                        self._capacity(self.time.targets[target].row, (rate,))
         igp_links = None if self.bgp is None else frozenset(self.bgp.igp_links)
         self.igp = igp_links is None or bool(igp_links)
         self.flows = tuple(self._flows())
@@ -1162,7 +1171,7 @@ class ModelNetwork:
         last = set(drains.last_resort.edges)
         last_links = set(drains.last_resort.links)
         metrics = {(row, node): metric for row, node, metric in drains.metric}
-        remaining = nm.case_capacities(self.request, failures.circuits)
+        remaining = nm.case_capacities(self.request, failures.circuits, case.capacities)
         with network.batch():
             if flows is not None:
                 self.install_flows(network, flows)
@@ -1337,7 +1346,9 @@ class _Schedule:
         diff: dict[str, object],
         flows: tuple[Flow, ...] | None = None,
     ) -> None:
-        if diff:
+        # A nominal change is recorded by task_end.set. It can change
+        # placement even when the fault and drain sets are identical.
+        if diff or before.capacities != self.case.capacities:
             self.model.forget(
                 set(before.failures.nodes).difference(self.case.failures.nodes),
                 self.sim,
@@ -1762,7 +1773,9 @@ def capture_record(
     state = capture.snapshot
     if model.domain is None or not model.flows:
         return None, 'no_forwarding'
-    if model.meshes:  # a table has next hops only, not tunnels
+    # Replay reads capacity from the original model. The table format
+    # cannot describe a replacement nominal or installed tunnels.
+    if case.capacities or model.meshes:
         return None, 'unsupported_capture_action'
     if (
         case.drains.exclude.nodes

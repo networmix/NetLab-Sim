@@ -70,7 +70,8 @@ class Counts:
         taken = {a.member for a in active} | {x.identity[2] for x, _ in tasks}
         return (0,) if t.identity[2] in self.members - taken else ()
 
-    def resolve(self, active, *, tasks, drains):
+    def resolve(self, active, *, tasks, drains, capacities=()):
+        assert not capacities
         return (
             tuple(active),
             tuple((t.identity[2], p) for t, p in tasks),

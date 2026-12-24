@@ -559,7 +559,10 @@ question's `forwarding.table`. Pass the result to `netlab_model.ask` as
 `results=` and run the placement with NetGraph. A transient loop, a
 hard drain or a delivery-only drop can prevent a capture. The run keeps
 its measurements. Insufficient link capacity does not make a table unavailable.
-Replay applies link capacity to the recorded offers.
+Replay applies the original model's link capacities to the recorded
+offers. While a campaign has changed a nominal capacity, the table
+format cannot reproduce the live state. Such offsets report
+`unsupported_capture_action`. Delivery and load measurements continue.
 
 An event's effective drain change names the hard and soft targets in force.
 The model's drain policy determines their metric changes and last-resort
@@ -849,12 +852,12 @@ a known repair at 9 can allow a start at 7. This also applies after a
 task returns to the queue at shutdown. Its next attempt includes the
 full preparation again. A new forecast time alone does not repeat a
 wait for the same violation.
-For another job's completion, Sim
-waits for the actual event. An interruption can change that deadline.
+For another job's completion, Sim waits for the actual event. An interruption can change that deadline.
 
 ### Campaigns
 
-A campaign sets desired attribute values on successive groups of targets.
+A campaign sets desired attribute values or link capacities on
+successive groups of targets.
 The plan selected through `via` supplies the windows, duration, phases
 and admission rules. A target can run one installation at a time.
 The job takes all eligible changes for that target and plan at its
@@ -862,6 +865,20 @@ start. Only completion changes the installed values. A later campaign
 can take over a field while the job runs. Sim checks what still needs
 installing after completion. A new failure of the target interrupts
 the job and leaves the old values in place.
+
+For a link, `set: {capacity: 20}` installs the same positive nominal
+rate in both directions. Use the model's rate units. Sim checks each
+proposed rate against the resolution and its whole-unit limit before
+the run. An equal rate needs no installation. A link with half its
+circuits working carries 10 of the new 20. Repair restores the full
+20. The controller reads the effective rate on its next cycle.
+
+A gate sees the new rate at completion, including an installation
+with `phases: []`. A reduction extends the forecast through the
+horizon. For example, a reduction from 20 to 10 takes four seconds.
+Demand rises from 8 to 12 at 6 and returns to 8 at 12. A zero-loss
+gate can allow work to start at 8 and complete at 12. An increase
+does not extend the forecast beyond the task and its reactions.
 
 At equal readiness and plan rank, the earlier campaign goes first.
 Within one campaign, `first` and `any` give the selection order.

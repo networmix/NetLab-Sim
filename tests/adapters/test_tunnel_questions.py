@@ -886,3 +886,24 @@ def test_planned_shutdown_names_the_broken_tunnel():
     assert [(e['instant'], e['cause']) for e in events(row, 'tunnel_down')] == [
         (10, {'link': 'A0-A8'})
     ]
+
+
+def test_controller_reads_the_new_rate_on_both_directions_after_installation():
+    doc = document(campaigns=['up'])
+    doc['domains']['wan']['forwarding']['igp'] = 'open_r'
+    doc['maintenance'] = {'tune': dict(duration=4000, phases=[])}
+    doc['campaigns'] = {
+        'up': dict(
+            select={'links': 'R-P1'},
+            set={'capacity': 300},
+            start=1,
+            via=['tune'],
+            stages=[dict(first='100%', order=['name'])],
+        )
+    }
+    _, controller = ask(doc)
+    row = controller.link['R', 'P1']
+    assert [
+        (call.cycle, [edge.capacity for edge in call.topology if edge.link == row])
+        for call in controller.asked
+    ] == [(0, [200, 200]), (1, [300, 300])]
