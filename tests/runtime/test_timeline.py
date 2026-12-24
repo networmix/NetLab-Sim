@@ -173,6 +173,19 @@ class TestEvents:
         assert placements[0].oversubscribed == 0
         assert placements[0].delivered == pytest.approx(100e6)
 
+    def test_a_placement_tells_lost_traffic_from_excused(self):
+        net, devices = build_diamond()
+        net.add_demand('own', 'R1', '10.0.0.4', 100e6)
+        net.add_demand('nowhere', 'R2', '192.0.2.1', 30e6)
+        sim = Simulation(Environment(), net)
+        sim.at(1, lambda: devices['R1'].configure(enabled=False))
+        sim.run_until(2)
+        (event,) = [e for e in sim.timeline.at(1) if isinstance(e, PlacementEvent)]
+        # A source that is down offers nothing. Its rate is excused, not lost.
+        assert dict(event.demand_offered) == {'own': 0, 'nowhere': 30e6}
+        assert dict(event.demand_excused) == {'own': 100e6}
+        assert dict(event.demand_lost) == {'nowhere': 30e6}
+
     def test_fib_events_only_when_forwarding_changes(self):
         """A re-interned group id or a bookkeeping bump is not an event."""
         net, R, sim = flap()
