@@ -420,20 +420,37 @@ def test_imports_keep_the_clock_and_work_rules_independent_of_the_network():
 
     root = Path(__file__).resolve().parents[1] / 'netlab_sim'
     allowed = {
-        '_base': {'_base'},
-        '_changes': {'_base'},
+        '_base.__init__': set(),
+        '_base.exceptions': set(),
+        '_base.core': {'_base.exceptions'},
+        '_base.prng': set(),
+        '_base.resources': {'_base.core'},
+        '_base.rounds': {'_base.core', '_base.exceptions'},
+        '_changes': {'_base.core'},
         '_admission': set(),
-        '_campaigns': {'_base'},
-        '_health': {'_base'},
+        '_campaigns': {'_base.core'},
+        '_health': {'_base.core'},
         '_operations': {'_admission', '_campaigns', '_health', 'netlab_model'},
-        '_model': {'_model', '_base'},
-        '_runtime': {'_runtime', '_model', '_base'},
-        '_agents': {'_agents', '_model', '_base'},
+        '_model': {'_model', '_base.core', '_base.exceptions'},
+        '_runtime': {
+            '_runtime',
+            '_model',
+            '_base.core',
+            '_base.exceptions',
+            '_base.prng',
+            '_base.rounds',
+        },
+        '_agents': {'_agents', '_model', '_base.core'},
     }
+
+    def unit(parts):
+        # Each module of the base has its own rule, so a user names it.
+        return '.'.join(parts[: 2 if parts[0] == '_base' else 1])
+
     violations = []
     for path in sorted(root.rglob('*.py')):
         relative = path.relative_to(root)
-        layer = relative.with_suffix('').parts[0]
+        layer = unit(relative.with_suffix('').parts)
         if layer not in allowed:
             continue
         package = '.'.join(('netlab_sim', *relative.parent.parts))
@@ -448,7 +465,7 @@ def test_imports_keep_the_clock_and_work_rules_independent_of_the_network():
             for name in names:
                 module, _, member = name.partition('.')
                 if module == 'netlab_sim':
-                    dependency = member.split('.')[0]
+                    dependency = unit(member.split('.'))
                 elif module in sys.stdlib_module_names:
                     continue
                 else:
