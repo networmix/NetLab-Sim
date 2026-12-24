@@ -145,7 +145,7 @@ A controller that computes strict paths installs them as SR policies:
 
 ## Model time questions
 
-Install `netlab-sim[model]`, which requires `netlab-model>=0.4.0,<0.5`.
+Install `netlab-sim[model]`, which requires `netlab-model>=0.5.0,<0.6`.
 The [worked example](../README.md#answer-a-time-question) includes a complete
 model and shows how to ask a question, run it and attach the answer.
 
@@ -994,7 +994,7 @@ From the repository root, after [development setup](../README.md#development),
 install the wheel build tools and NetGraph in the same environment.
 
 ```bash
-venv/bin/python -m pip install 'setuptools>=77' wheel 'ngraph>=0.29.0,<0.30'
+venv/bin/python -m pip install 'setuptools>=77' wheel 'ngraph>=0.30.0,<0.31'
 bash .superset/check-model-adapter.sh
 ```
 

@@ -1,147 +1,86 @@
 # Changelog
 
-## Unreleased
+## 0.4.0 - YYYY-MM-DD
 
-### Added
-
-- A campaign can change link `capacity` at completion. Lost circuits
-  reduce the installed rate. Gates check a reduction through the
-  horizon. A table capture reports `unsupported_capture_action` while
-  the installed rate differs from the original model.
-
-- Scheduled outages can give advance `notice`. Gates see announced cuts
-  and repairs, and can admit preparation in time for a known repair.
-  Each element gets an `outage_notice` event without resetting quiet time.
-
-- Time questions apply demand profiles and redraws throughout the run.
-  Gates use the clocks of the questions they check, including when
-  the main run has constant traffic.
-
-- Time questions can roll out attribute changes in stages, pause on
-  unhealthy targets and roll back through a maintenance plan. Runs record
-  installations, interruptions and failures tied to installed values.
-  Health events name newly affected targets and those counted as sick.
-  See [campaigns](docs/reference.md#campaigns).
-- Plans can limit simultaneous jobs with `max_parallel`, check `require`
-  before starting and use `phases: []` for work that leaves traffic up.
-
-### Fixed
-
-- Traffic that left a tunnel and came back to the router where the tunnel ends
-  or starts is lost there, as traffic outside tunnels is. Sim let it go on, so
-  in 0.3.0 a `loss_over_time` question with a mesh could report too little loss
-  and downtime, down to none, leave out `loop_intervals` and put too much load
-  on the links of the loop. Ask again where traffic of a mesh can turn back
-  while routers install new tables.
-- A router splits all traffic to one destination together, whether it came in
-  one tunnel, in several or in none. It split each part alone, so the odd units
-  could all take the same next hop and change the loss.
-- Traffic that leaves a tunnel gives an exact next-hop tie to the router
-  whose name sorts first, as other traffic does. Renaming a link could move
-  the odd unit to another path and change the loss.
-- `Network.trace`, `Simulation.send` and demands in `HASH` mode follow a
-  packet for as long as its TTL lasts. They stopped after 64 devices and
-  reported `LOOP` even on a straight path. `LOOP` now means that a packet came
-  back unchanged. The `max_hops` arguments are gone.
-- A `RemoteSid` needs its `structure`. A claim without one was read as an
-  uncompressed SID and put the policy down as `LOCATOR_UNKNOWN_IN_VIEW`.
-- `Context.neighbors` gives an IPv6 address below `::1:0:0` its own family.
-  It was listed as IPv4.
-
-- A live repair can clear a matching drop without its gate blocking
-  the recovery. The gate still checks detours and rate changes.
-- A withdrawal on a down link no longer delays work. A repair that
-  changes the rate of a down link no longer blocks another job's
-  window when no health policy drains a group.
-
-- A gate checks a withdrawal that shifts traffic off a dropping target.
-  It skips states where the network would be the same without the work,
-  including the instant the last effect ends.
-- Waiting work can start as soon as a group recovers or its withdrawal
-  ends, even when the first admission attempt at that instant failed.
-
-- A gate follows withdrawals past an announced repair and stops when
-  only timer differences remain. An unrelated notice no longer makes a
-  replacement answer for a target that would stay down without it.
-
-- When a shutdown check returns work to the queue, Sim includes the
-  full preparation time when scheduling the next attempt.
-
-- A group withdrawal triggered by a start can let other members start
-  at the same instant, even with no later event to wake the queue.
-- Gates stop checking when the effects of the work end. An unrelated
-  withdrawal timer no longer makes a later demand peak block the start.
-
-- A rollback that leaves the value unchanged no longer blocks installation
-  by the current owner. A paused successor keeps its place during rollback.
-- Campaign tasks keep their admission order at shutdown during a pause.
-- Gate waits in later windows and waits behind running tasks now report
-  the forecast time for the new wait.
-
-- A task can start as soon as another start at the same instant clears
-  its gate, even if its window closes before the next demand change.
-- A maintenance gate now checks a later phase that takes another rail
-  down even when the link stays up. An additional cut in that phase can
-  block the work.
-- Admission retries at a demand boundary shifted by a third or later
-  health phase when that phase moves with the proposed start.
+Loss of tunnel traffic in a temporary loop could be wrong in 0.3.0: ask such
+questions again. Time questions can now follow changing demand, maintenance in
+phases, health policies, announced outages and staged campaigns. NetLab-Sim
+0.4.0 needs NetLab-Model 0.5.0, which changed the form of maintenance plans and
+can draw other random failures for the same `seed`. A `gate` callback written
+for 0.3.0 needs the change below.
 
 ### Changed
 
-- A question that Sim does not answer is refused under the rule
-  `not-implemented`. It was `release-1`.
-- A forwarding may write `tie_break: fewer_hops`, the default. Sim refused it.
-- `netlab-sim run` writes the one version of the answers document that
-  NetLab-Model reads and writes. Recompute documents of an older version.
-- `run` and `netlab-sim run` refuse an installed NetLab-Model that this
-  NetLab-Sim does not take. The message gives both versions and the install
-  command. `pip install -U netlab-model` keeps an earlier NetLab-Sim, and such
-  a run failed with an internal error.
-- Runs with demand profiles reuse recent placements for identical offers
-  on unchanged forwarding, with bounded storage per run.
+- **Installation**: **BREAKING** The `model` extra requires
+  `netlab-model>=0.5.0,<0.6`. With NetLab-Model 0.4.1, `run` and
+  `netlab-sim run` refuse and give the command that updates it,
+  `pip install 'netlab-sim[model]'`.
+- **Maintenance**: **BREAKING** Plans are written with `phases`, shared limits
+  are `max_unavailable` of a domain, and `health` policies replace
+  `mitigation_time`. See the
+  [changes of NetLab-Model](https://github.com/networmix/NetLab-Model/blob/v0.5.0/CHANGELOG.md).
+  If the `order` of competing work does not settle which goes first, the run
+  ends as `disputed` and names the work.
+- **Answers files**: **BREAKING** `netlab-sim run` writes `netlab-answers/7`, and
+  NetLab-Model 0.5.0 opens no other version. Run the questions of older files
+  again.
+- **Refusals**: a question that Sim does not answer is refused under the rule
+  `not-implemented`, not `release-1`.
+- **Random failures**: **BREAKING** A question with `random_failures` can give
+  other numbers for the same `seed`, so run both sides of a comparison again.
+  Random failures that only a rule states had no effect if no question stated
+  `random_failures` itself, and now run. A gate question with `iterations` has
+  draws of its own.
+- **Gates look ahead**: before work starts, a gate checks the whole time that it
+  will affect the network, with the outages, repairs, demand changes and drains
+  known by then. Before, it checked only the moment of the start. Work that would
+  do harm later now waits. See
+  [maintenance and gates](docs/reference.md#maintenance-and-gates).
+- **Gate callbacks**: **BREAKING** `GateRequest` has no `candidate_case` and
+  `candidate_effect`. For each `(at, case)` in `states`, call
+  `ask(model, name, base=case, at=at)`, with `before=True` if `at` is the horizon,
+  and put `at` in each check that you return. See the
+  [reference](docs/reference.md#maintenance-and-gates).
+- **`event_budget`** no longer counts timers, deliveries and deadlines that were
+  cancelled before their time, so a run can cover more of its horizon.
 
-- The time queue, repeated recomputation, random streams and work
-  admission rules can run independently of the network and routing agents.
+### Added
 
-- The time calendar applies simultaneous work completions, repairs and
-  new faults together before health and admission decisions.
-- Fluid placement now records the first traffic share directly and sums
-  subsequent shares where paths meet.
-- Each time run uses its own demand draw throughout the run. The same
-  whole units feed delivery, loss and forwarding captures.
-- Model time questions use group `health` policies in place of
-  `mitigation_time`. A continuous violation can span several causes.
-  Runs report unhealthy intervals, withdrawals and the first broken bounds.
-- Maintenance uses phases, periodic windows and shared domain limits.
-  Unordered contention stops a run as `disputed`. The result separates
-  pending work from tasks that started but did not finish. Runs that stop
-  early report such tasks at the end of coverage too.
-- A gate can require group health, also where a group breaks only from
-  several works at once. Static checks now receive the distinct
-  projected cases in `GateRequest.states` and identify each blocking check
-  by its projected time. See [maintenance and gates](docs/reference.md#maintenance-and-gates).
-- `GateRequest` no longer has `candidate_case` and `candidate_effect`. Ask
-  each question on every case in `states` in place of `candidate_case`,
-  passing its instant as `at`. The proposed task and its phases remain in
-  `candidate`. A gate callback written for 0.3.0 needs this change.
-- `event_budget` no longer counts timers, deliveries and maintenance
-  deadlines that were cancelled before their time. A run under a budget can
-  cover more of its horizon.
-  Runs that stay within the budget give the same answers.
-- The internal study executor (`netlab_sim._study`) and its own failure
-  and maintenance types are gone. Time questions never used them.
+- **Demand that changes with time**: a run follows the demand profiles and
+  redraws of the model. With uncertain demand, each run has a draw of its own.
+  See [demand over time](docs/reference.md#demand-over-time).
+- **Health policies**: a run drains groups that break their policy and reports
+  when each group was unhealthy and drained, and the first bound it broke.
+- **Maintenance in phases**, with repeated windows, `max_parallel`, `require` and
+  work that leaves traffic up. The result counts the tasks done, not started and
+  not finished.
+- **Campaigns**: a run rolls out attribute values or link `capacity` in stages,
+  pauses on unhealthy targets and rolls back. While a link has another capacity
+  than the model gives it, a table capture reports `unsupported_capture_action`.
+  See [campaigns](docs/reference.md#campaigns).
+- **Announced outages**: gates know an outage with `notice` and its repair in
+  advance, and each element gets an `outage_notice` event.
 
-### Removed
+### Fixed
 
-- Arguments and fields that were accepted and changed nothing:
-  `rib_client(distance=)`, `Nexthop.onlink`, `Route.tag`, `Route.attrs`,
-  `Route.table`, `ResolutionPolicy.resolve_via_drop`, `member_delay_down`,
-  `risk_groups`, `Locator.algorithm`, and `protocol_origin` and `originator`
-  of `ClientProfile`. The fields of the same name on `CandidatePath` stay.
-- `LiteralSid(address)` is the one form of a literal segment; a bare number is
-  refused. `PolicyState.first_valid` is gone: it always equalled `basic_valid`.
-- `Simulation(settle_delay=)` and `EventBus.next`.
-- `Context.lookup`. `Context.installed` gives the same answer for a key.
+- **Loops of tunnel traffic**: traffic that left a tunnel and came back to the
+  router where the tunnel ends or starts went on, and is now lost there like other
+  traffic in a loop. Loss and downtime of `loss_over_time` with a mesh could be
+  too low, down to zero, or too high. `loop_intervals` could be missing.
+  Ask again every question with a mesh whose traffic can turn back while routers
+  install new tables.
+- **Equal splits of tunnel traffic**: a router now splits all traffic to one
+  destination together, whether or not it came in a tunnel, and gives an odd unit
+  to the router whose name sorts first. Before, it split each tunnel alone, so loss
+  could be too high or low, and renaming a link could change it.
+- **`tie_break: fewer_hops`**, the default of a forwarding, was refused if written.
+- **Work that another start makes safe**: a task whose gate refused it was not
+  checked again when other work started at the same instant, and could miss its
+  window. The gate is now asked again at that instant. Other limits can
+  still delay the start.
+- **Work on an element that is already down** waited if its gate found a loss that
+  the work did not cause. The gate now allows it if it changes nothing in the
+  network. Other limits can still delay the start.
 
 ## 0.3.0 - 2026-12-23
 
