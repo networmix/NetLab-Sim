@@ -245,3 +245,22 @@ def test_a_failure_exactly_at_takeover_counts_before_displacement():
         'sick',
         'closed',
     ]
+
+
+def test_reinstallation_during_repair_arms_a_new_failure_after_repair():
+    clock = ValueFaults((fault(after=5, lasts=4),), 1, 50)
+    assert clock.advance(0, {(0, 0): 1}) == ((), {}, 5)
+    assert clock.advance(5, {(0, 0): 1}) == ((), {0: (5, 9)}, 9)
+    assert clock.advance(6, {(0, 0): 0}) == ((), {}, 9)
+    assert clock.advance(7, {(0, 0): 1}) == ((), {}, 9)
+    assert clock.advance(9, {(0, 0): 1}) == ((0,), {}, 12)
+    assert clock.advance(12, {(0, 0): 1}) == ((), {0: (12, 16)}, 16)
+
+
+def test_a_new_failure_due_exactly_at_repair_starts_at_the_same_instant():
+    clock = ValueFaults((fault(after=2, lasts=4),), 1, 50)
+    clock.advance(0, {(0, 0): 1})
+    clock.advance(2, {(0, 0): 1})
+    clock.advance(3, {(0, 0): 0})
+    clock.advance(4, {(0, 0): 1})
+    assert clock.advance(6, {(0, 0): 1}) == ((0,), {0: (6, 10)}, 10)

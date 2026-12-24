@@ -216,6 +216,13 @@ class ValueFaults:
         future = []
         for i, fault in enumerate(self.faults):
             carrier = _matches(fault, self.fields, values)
+            # A new exposure can begin during repair. A deadline inside
+            # that outage is spent, but one at its right edge still fires.
+            if fault.start is None:
+                if carrier:
+                    self.entered.setdefault(i, now)
+                else:
+                    self.entered.pop(i, None)
             if i in self.active:
                 if fault.lasts is None:
                     if carrier:
@@ -229,17 +236,16 @@ class ValueFaults:
                 future.append(Fraction(fault.start))
                 continue
             if not carrier:
-                self.entered.pop(i, None)
                 continue
             if fault.start is None:
-                due = self.entered.setdefault(i, now) + Fraction(fault.after)
+                due = self.entered[i] + Fraction(fault.after)
             elif fault.lasts is not None:
                 due = Fraction(fault.start)
             else:
                 due = now
             if due > now:
                 future.append(due)
-            elif due == now and i not in ended:
+            elif due == now:
                 stop = (
                     self.horizon if fault.lasts is None else now + Fraction(fault.lasts)
                 )
