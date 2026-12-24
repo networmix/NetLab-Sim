@@ -378,6 +378,27 @@ def test_capture_finds_an_unentered_cycle_in_second_half_of_prefix(traffic_elsew
     assert capture.snapshot is sim.timeline.snapshot_at(2)
 
 
+@pytest.mark.parametrize('order', [('AB', 'CD'), ('CD', 'AB')])
+@pytest.mark.parametrize('at', [0, 1])
+@pytest.mark.parametrize('removed', [False, True])
+def test_a_removed_link_leaves_the_utilization_series(order, at, removed):
+    """A failed link is unused, and a removed one has no utilization."""
+    net, router, links, _ = topology(order, capacity=10)
+    net.add_demand('d', 'C', ip('D'), 4 * G)
+    sim = Simulation(Environment(), net)
+    link = links['AB']
+    edge = link.edge('A')
+    sim.at(at, (lambda: net.remove_device('B')) if removed else link.fail)
+    sim.run_until(at + 0.1)
+    before = [(0, 0.0)] if at else []
+    after = [] if removed else [(at, 0.0)]
+    assert sim.timeline.utilization_series(edge) == before + after
+    last = [e for e in sim.timeline.placement_events() if e.time == at][-1]
+    assert last.utilization(edge) == (None if removed else 0.0)
+    (*_, kept) = sim.timeline.utilization_series(links['CD'].edge('C'))
+    assert kept == (at, 0.4)
+
+
 def test_failed_direction_reports_zero_utilization():
     net, _, links, _ = topology(('AB',), capacity=10)
     net.add_demand('d', 'A', ip('B'), 4 * G)

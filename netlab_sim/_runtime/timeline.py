@@ -22,7 +22,7 @@ import dataclasses
 from collections import defaultdict, deque
 from dataclasses import field
 from graphlib import CycleError, TopologicalSorter
-from typing import Any, Callable, Hashable, Iterable, Iterator, TypeVar
+from typing import Any, Callable, Hashable, Iterable, Iterator, Mapping, TypeVar
 
 from netlab_sim._base.core import SimTime
 from netlab_sim._model import derive, routing, srv6
@@ -725,13 +725,17 @@ class PlacementEvent(Event):
     )
     report: Any = field(default=None, compare=False, repr=False)
     """The full report, kept only when the timeline was asked to keep reports."""
+    edges: Mapping[int, str] | None = field(default=None, compare=False, repr=False)
+    """The link of each edge, when the arrays also have places of removed links."""
 
     def utilization(self, edge_id: int) -> float | None:
         """Carried over capacity for a directed edge; ``None`` when the
-        arrays were not kept or the edge did not exist yet."""
+        arrays were not kept or the edge does not exist."""
         if self.carried is None or self.capacity is None:
             return None
         if edge_id < 0 or edge_id >= len(self.capacity):
+            return None
+        if self.edges is not None and edge_id not in self.edges:
             return None
         return _direction_utilization(self.carried[edge_id], self.capacity[edge_id])
 
@@ -866,6 +870,9 @@ def _placement(rep: Any, keep_arrays: bool, keep_report: bool) -> dict[str, Any]
             (k, r.lost) for k, r in rep.demands.sorted_items() if r.drops
         ),
         report=rep if keep_report else None,
+        edges=rep.edge_links
+        if keep_arrays and len(rep.edge_links) < rep.edge_count
+        else None,
     )
 
 
@@ -1385,7 +1392,9 @@ class Timeline:
         out: dict[SimTime, float] = {}
         for e in self.placement_events():
             u = e.utilization(edge_id)
-            if u is not None:
+            if u is None:
+                out.pop(e.time, None)
+            else:
                 out[e.time] = u
         return sorted(out.items())
 
