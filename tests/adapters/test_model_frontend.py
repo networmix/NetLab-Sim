@@ -743,6 +743,17 @@ def test_only_binding_controlled_admission_is_refused():
     )
 
 
+def test_a_written_default_changes_nothing_and_another_tie_break_is_refused():
+    plain, written = model_document(), model_document()
+    forwarding = written['domains']['net']['forwarding']
+    forwarding['tie_break'] = 'fewer_hops'
+    plain, asked = (n.ask(n.build_model(doc), 'time') for doc in (plain, written))
+    assert terminal_loads(asked) == terminal_loads(plain)
+    forwarding['tie_break'] = 'higher_capacity'
+    with pytest.raises(n.Refused, match=r"option tie_break='higher_capacity'"):
+        run(n.ask(n.build_model(written), 'time'))
+
+
 def test_change_at_horizon_is_not_counted():
     doc = with_fault(model_document(horizon=0.05), 'B-D')
     cut = time_runs(n.ask(n.build_model(doc), 'time'))[-1]
