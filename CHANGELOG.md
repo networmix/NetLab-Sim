@@ -117,6 +117,14 @@
 - The internal study executor (`netlab_sim._study`) and its own failure
   and maintenance types are gone. Time questions never used them.
 
+### Changed
+
+- A question that Sim does not answer is refused under the rule
+  `not-implemented`. It was `release-1`.
+- A forwarding may write `tie_break: fewer_hops`, the default. Sim refused it.
+- `netlab-sim run` writes the one version of the answers document that
+  NetLab-Model reads and writes. Recompute documents of an older version.
+
 ### Removed
 
 - Arguments and fields that were accepted and changed nothing:

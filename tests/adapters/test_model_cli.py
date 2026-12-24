@@ -90,7 +90,7 @@ def test_diamond_answer_from_stdout(tmp_path, unit, end, install):
     assert document == n.project_answers(
         model, (attached,), versions={'netlab-sim': version('netlab-sim')}
     )
-    assert document['schema'] == 'netlab-answers/2'
+    assert document['schema'] == 'netlab-answers/7'
     assert document['provenance'] == {
         'view_digest': n.view_digest(model),
         'versions': {

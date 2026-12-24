@@ -66,7 +66,7 @@ def _refuse(
     message: str,
     place: nm.Place | tuple[nm.Place, ...],
     *elements: str,
-    rule: str = 'release-1',
+    rule: str = 'not-implemented',
 ) -> NoReturn:
     places = place if isinstance(place, tuple) else (place,)
     raise nm.Refused((nm.Refusal(rule, message, places, elements),))
@@ -568,12 +568,13 @@ class ModelNetwork:
                         forwarding.place(('weights', selected)),
                         name,
                     )
-            defaults = {
+            supported = {
                 'allocation': 'weighted' if self.weights is not None else 'equal',
                 'edge_weights': selected,
                 'source_allocation': 'equal',
                 'multipath': True,
                 'parallel_edges': True,
+                'tie_break': 'fewer_hops',
             }
             self.open_r = (
                 forwarding.routing == 'open_r'
@@ -581,13 +582,13 @@ class ModelNetwork:
             )
             if forwarding.routing == 'bgp':
                 self.bgp = self.request.bgp
-                self.multipath = bool(forwarding.options.get('multipath', True))
-                defaults.update(
+                self.multipath = bool(forwarding.options['multipath'])
+                supported.update(
                     igp='open_r' if self.open_r else 'shortest_paths',
                     multipath=self.multipath,
                 )
             for field, value in forwarding.options.items():
-                if field not in defaults or value != defaults[field]:
+                if field not in supported or value != supported[field]:
                     _refuse(
                         f'{name}: unsupported forwarding option {field}={value!r}',
                         forwarding.place((field,)),
@@ -1166,7 +1167,12 @@ class ModelNetwork:
         last = set(drains.last_resort.edges)
         last_links = set(drains.last_resort.links)
         metrics = {(row, node): metric for row, node, metric in drains.metric}
-        remaining = nm.case_capacities(self.request, failures.circuits, case.capacities)
+        remaining = nm.case_capacities(
+            self.request.model,
+            self.request.network,
+            failures.circuits,
+            case.capacities,
+        )
         with network.batch():
             if flows is not None:
                 self.install_flows(network, flows)

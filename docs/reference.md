@@ -598,7 +598,7 @@ rows disabled and include loops outside the selected links.
 names the direction at its sender, `in_` names it at its receiver, and
 `at` names the router for loss of traffic it originated. For example, if
 A→B carries 100 Gb/s out of 130 over 10 seconds and all loss is from priority 1,
-the `netlab-answers/4` row for direction 0 is:
+the row for direction 0 in the answers document is:
 
 ```json
 {"out": 0, "cause": "capacity", "priority": 1, "intervals": [[0, 10, 30]]}
@@ -960,7 +960,7 @@ Use `netlab-sim run MODEL` with a NetLab-Model file. Repeat `--library FILE`
 to load model libraries. Repeat `--question NAME` to select questions. With
 no selection the command runs all questions. NetLab-Model orders the
 questions and builds the shared
-`netlab-answers/2` document, including the NetLab-Model and NetLab-Sim versions
+answers document, including the NetLab-Model and NetLab-Sim versions
 for an answer from Sim. Read the document with
 `netlab_model.read_answers` without loading the input model.
 
