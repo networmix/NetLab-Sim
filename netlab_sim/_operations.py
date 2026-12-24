@@ -786,8 +786,16 @@ class Operations:
         return Fraction(at)
 
     def _retry(
-        self, moving: set[Fraction], names: tuple[str, ...], until: Fraction | None
+        self,
+        key: int | None,
+        moving: set[Fraction],
+        names: tuple[str, ...],
+        until: Fraction | None,
     ) -> None:
+        if until is not None and key is not None and key in self.running:
+            # At shutdown the rejected phase is due now. On a fresh
+            # attempt it follows the full preparation again.
+            until += self.now - self.running[key].start
         # A phase at offset Δ first sees the new state at start B - Δ.
         # A later phase cannot remove an earlier violation.
         for at in moving:
@@ -922,7 +930,7 @@ class Operations:
                     if broken[i]:
                         group = self.time.groups[i]
                         if self.announced:
-                            self._retry(moving, (), instant)
+                            self._retry(key, moving, (), instant)
                         return dict(
                             kind='health',
                             policy=self._policy(i).name,
@@ -1018,7 +1026,7 @@ class Operations:
                         ),
                         default=None,
                     )
-                    self._retry(moving, names, until)
+                    self._retry(key, moving, names, until)
                 if key is not None and signature is not None:
                     self.rejected[key] = (signature, reason)
                 return reason

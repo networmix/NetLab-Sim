@@ -845,8 +845,10 @@ This includes later phases of a health reaction caused by the task.
 For example, a drain that softens after 10 seconds can let work start
 at 2 when peak demand ends at 12. The same rule applies to announced
 outage boundaries. If shutdown follows two seconds of preparation,
-a known repair at 9 can allow a start at 7. A new forecast time alone
-does not repeat a wait for the same violation.
+a known repair at 9 can allow a start at 7. This also applies after a
+task returns to the queue at shutdown. Its next attempt includes the
+full preparation again. A new forecast time alone does not repeat a
+wait for the same violation.
 For another job's completion, Sim
 waits for the actual event. An interruption can change that deadline.
 

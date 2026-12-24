@@ -309,6 +309,23 @@ def test_profile_reports_even_equal_steps_and_preserves_the_quiet_interval():
     ] == [8, 12, 4]
 
 
+def checked_run(model):
+    solve = pytest.importorskip('ngraph.frontend').run
+
+    def gate(call):
+        for at, case in call.states:
+            q = n.ask(model, 'safe/load', base=case, at=at)
+            answer = n.attach(model, q, solve(q, workers=1))
+            if answer.verdict == 'violated':
+                return (
+                    {**n.gate_violations(answer), 'question': 'safe/load', 'at': at},
+                )
+        return ()
+
+    request = n.ask(model, 'q')
+    return n.attach(model, request, run(request, gate=gate)).studies[0].runs[0]
+
+
 def test_gate_uses_its_own_demand_clock_when_main_offers_are_constant():
     doc = outage_line('drop', 1, 2, 1)
     del doc['questions']['q']['outages']
@@ -329,20 +346,7 @@ def test_gate_uses_its_own_demand_clock_when_main_offers_are_constant():
     }
     doc['questions']['q']['maintenance'] = ['os']
     model = n.build_model(doc)
-    solve = pytest.importorskip('ngraph.frontend').run
-
-    def gate(call):
-        for at, case in call.states:
-            q = n.ask(model, 'safe/load', base=case, at=at)
-            answer = n.attach(model, q, solve(q, workers=1))
-            if answer.verdict == 'violated':
-                return (
-                    {**n.gate_violations(answer), 'question': 'safe/load', 'at': at},
-                )
-        return ()
-
-    request = n.ask(model, 'q')
-    row = n.attach(model, request, run(request, gate=gate)).studies[0].runs[0]
+    row = checked_run(model)
     assert [(e['instant'], e['kind']) for e in row.events] == [
         (0, 'task_wait'),
         (5, 'task_start'),
@@ -460,3 +464,38 @@ def test_notice_does_not_restart_quiet_time_or_promise_a_repair_at_the_horizon(
     assert (event['instant'], event['kind'], event['start']) == (6, 'outage_notice', 8)
     assert 'end' not in event
     assert row.convergence == {'start': 0}
+
+
+def test_return_at_shutdown_retries_a_full_preparation_before_the_known_repair():
+    doc = outage_line('down', 4, 9, 0, horizon=15)
+    doc['questions']['q']['outages'][0]['notice'] = 0
+    doc['network']['links']['spare'] = {
+        **doc['network']['links']['wire'],
+        'metric': 2,
+    }
+    doc['failures']['cut']['links'] = 'spare'
+    doc['domains']['ip']['drain'] = {'soft': {'metric': 100}}
+    doc['maintenance'] = {
+        'os': {
+            'select': {'links': 'wire'},
+            'duration': 5,
+            'phases': [{'drain': 'soft'}, {'after': 2, 'effect': 'down'}],
+            'windows': [{'start': 3, 'end': 12}],
+            'gate': ['safe'],
+        }
+    }
+    doc['questions']['safe'] = {
+        'questions': {'load': {'type': 'placement', 'demands': 'use', 'max_loss': 0}}
+    }
+    doc['questions']['q']['maintenance'] = ['os']
+    row = checked_run(n.build_model(doc))
+    assert [
+        (e['instant'], e['kind']) for e in row.events if e['kind'].startswith('task_')
+    ] == [
+        (0, 'task_wait'),
+        (3, 'task_start'),
+        (5, 'task_return'),
+        (7, 'task_start'),
+        (9, 'task_phase'),
+        (12, 'task_end'),
+    ]

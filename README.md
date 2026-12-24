@@ -154,7 +154,8 @@ Use `-r -` to write the answer to stdout. [Standalone command options](https://g
   Schedule demand changes and check work against a separate forecast.
   Give a scheduled outage a `notice` period so the gate can plan around
   the cut and its repair. With `notice: 0` the repair becomes known
-  when the outage starts.
+  when the outage starts. A task returned to the queue can restart
+  preparation in time for that repair.
   Repeated offers can reuse a placement while the network stays unchanged.
   A campaign can install a version in stages, pause on unhealthy targets
   and roll back. Running tasks keep their order during a pause. Work

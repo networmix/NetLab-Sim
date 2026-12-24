@@ -22,6 +22,9 @@
 
 ### Fixed
 
+- When a shutdown check returns work to the queue, Sim includes the
+  full preparation time when scheduling the next attempt.
+
 - A group withdrawal triggered by a start can let other members start
   at the same instant, even with no later event to wake the queue.
 - Gates stop checking when the effects of the work end. An unrelated
