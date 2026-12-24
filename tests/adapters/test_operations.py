@@ -1006,3 +1006,64 @@ def test_unrelated_announced_cut_owns_its_own_deadline_past_the_horizon():
     ops.announced = (Fault('y', 10, start=2),)
     ops.advance(Fraction(0), ())
     assert [event.kind for event in events] == ['task_start']
+
+
+def test_gate_follows_announced_repair_even_with_no_timer_on_the_drained_group():
+    job = task('os', 'x', 2, phases=(phase(down=True),))
+    calls = []
+    ops, _ = calendar(
+        Counts('x', 1),
+        [plan('os', [job], gate=('safe',))],
+        policy(4, hold=3),
+        lambda call: calls.append(call) or (),
+    )
+    ops.announced = (Fault('x', 21, start=17),)
+    ops.advance(Fraction(15), ())
+    (call,) = calls
+    # Without work the fault ends just as withdrawal would have started.
+    # With work the group drains at 19 and stays out through the hold.
+    assert [(t, bool(case[2])) for t, case in call.states] == [
+        (15, False),
+        (21, True),
+        (24, False),
+    ]
+
+
+def test_gate_drops_timer_only_tail_cancelled_by_announced_repair():
+    job = task('os', 'x', 1, phases=(phase(down=True),))
+    calls = []
+    ops, _ = calendar(
+        Counts('x', 1),
+        [plan('os', [job], gate=('safe',))],
+        policy(3, 1, (phase(), phase(4))),
+        lambda call: calls.append(call) or (),
+    )
+    ops.announced = (Fault('x', 25, start=19),)
+    ops.advance(Fraction(18), ())
+    (call,) = calls
+    # Both branches drain by 22. Repair at 25 cancels both escalations.
+    # The target is already down from 19 to 22, so only 18 needs a check.
+    assert [t for t, _ in call.states] == [18]
+
+
+def test_another_cut_during_hold_can_reactivate_different_escalation_times():
+    job = task('os', 'x', 1, phases=(phase(down=True),))
+    calls = []
+    ops, _ = calendar(
+        Counts('xy', 2),
+        [plan('os', [job], gate=('safe',))],
+        policy(3, 3, (phase(), phase(5))),
+        lambda call: calls.append(call) or (),
+    )
+    ops.announced = (Fault('x', 24, start=19), Fault('y', 28, start=25))
+    ops.advance(Fraction(18), ())
+    (call,) = calls
+    # Both holds expire at 27. The second cut cancels release. Escalation
+    # uses the original withdrawals at 21 and 22, so only 26..27 differs.
+    assert [(t, case[2]) for t, case in call.states] == [
+        (18, ()),
+        (24, (('g', 0),)),
+        (25, (('g', 0),)),
+        (26, (('g', 1),)),
+        (27, (('g', 1),)),
+    ]

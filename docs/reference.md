@@ -810,17 +810,25 @@ repair times stay hidden. A notice during preparation leaves the task
 running until its check before shutdown. A task that cannot finish or leaves a new
 reaction deadline beyond the horizon waits.
 
-The check includes the return to service and any remaining effects of
-the task on group withdrawals and their timers. Sim compares these
-reactions with a replay without the work under review. For example,
-work from 4 to 6 that leaves another group's withdrawal at 26 unchanged
-has its final check at 6. A peak at 20 or a dispute at 26 cannot block
-that work. A hold caused by the task extends the check through release.
+Sim compares withdrawals with a replay without the work under review.
+It follows both sets of timers and announced outages. The gate checks
+through the end of the work and includes the instant when the last
+difference in the network disappears. Different timers alone do not
+extend the check. For example, work from 4 to 6 that leaves another
+group's withdrawal at 26 unchanged has its final check at 6.
+
+Suppose a group withdraws after four seconds down and stays out for
+three seconds after recovery. An announced cut from 17 to 21 ends just
+in time to avoid withdrawal. Work from 15 to 17 on the same target
+makes the group withdraw at 19. Even with no timer running at 19,
+the gate must check the repair at 21 and the hold through release at 24.
 
 At each projected instant Sim checks whether failures alone would
 already disable the entire target. If so, that task contributes no
 questions there. A known repair can bring its questions back into
-scope. Other tasks can still require the same question. When the set
+scope. If only the task's own installation clears a matching failure,
+its target would still be down without that task. Other tasks see the
+repair and can still require the same question. When the set
 changes, Sim sends separate calls for the applicable states.
 
 For each `(at, case)` in `call.states`, ask each question using

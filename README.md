@@ -155,7 +155,9 @@ Use `-r -` to write the answer to stdout. [Standalone command options](https://g
   Give a scheduled outage a `notice` period so the gate can plan around
   the cut and its repair. With `notice: 0` the repair becomes known
   when the outage starts. A task returned to the queue can restart
-  preparation in time for that repair.
+  preparation in time for that repair. The gate follows a withdrawal
+  through its effects after repair. A timer that never changes the
+  network cannot extend the check.
   Repeated offers can reuse a placement while the network stays unchanged.
   A campaign can install a version or replace link capacity in stages,
   pause on unhealthy targets and roll back. A reduction in capacity

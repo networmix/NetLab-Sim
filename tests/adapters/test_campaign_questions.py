@@ -186,14 +186,18 @@ def test_an_ordinary_plan_also_limits_parallel_work_and_checks_its_requirement()
     )
 
 
-def test_unrelated_changes_do_not_recheck_the_gate_of_a_failed_target():
+@pytest.mark.parametrize('notice', [None, 5])
+def test_unrelated_changes_do_not_recheck_the_gate_of_a_failed_target(notice):
     doc = rollout()
     doc['questions']['ok'] = dict(
         questions=dict(up=dict(type='placement', demands='d', max_loss=0))
     )
     doc['maintenance']['undo'].update(gate=['ok'], duration=4)
     doc['failures']['other'] = {'links': 'spare'}
-    doc['questions']['q']['outages'].append(dict(failures='other', start=5, end=7))
+    other = dict(failures='other', start=5, end=7)
+    if notice is not None:
+        other['notice'] = notice
+    doc['questions']['q']['outages'].append(other)
     checks = []
     row = solve(doc, lambda call: checks.append(call) or ())
     assert not checks

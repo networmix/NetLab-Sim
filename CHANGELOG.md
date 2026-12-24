@@ -27,6 +27,10 @@
 
 ### Fixed
 
+- A gate follows withdrawals past an announced repair and stops when
+  only timer differences remain. An unrelated notice no longer makes a
+  replacement answer for a target that would stay down without it.
+
 - When a shutdown check returns work to the queue, Sim includes the
   full preparation time when scheduling the next attempt.
 

@@ -747,47 +747,75 @@ class Operations:
         )
 
     def _forecast_step(self, instant: Fraction) -> Fraction | None:
-        """Insert known boundaries only while projected work or its timers last."""
+        """Advance work, health and announced outages on one projected clock."""
         active = self.active
         if self.announced and self.now < instant < self.time.horizon:
             active = tuple(f for f in active if f.end > instant)
             active += tuple(f for f in self.announced if f.start == instant)
         wake = self.advance(instant, active)
-        if wake is None or not self.announced:
-            return wake
-        edge = self._next_outage(instant)
-        return min(wake, edge) if edge is not None else wake
+        if self.announced:
+            edge = self._next_outage(instant)
+            if edge is not None and (wake is None or edge < wake):
+                return edge
+        return wake
 
     def _follow(self, until: Fraction) -> None:
         """Replay the same external inputs without the work under review."""
         while self.wake is not None and self.wake <= until:
-            at = self.wake
-            self.wake = self._forecast_step(at)
-            if self.wake is None and self.announced:
-                self.wake = self._next_outage(at)
+            self.wake = self._forecast_step(self.wake)
 
     def _same_reactions(self, other: Operations) -> bool:
         # A released clock may retain its last phase number. Only the
         # active drains and their pending transitions can extend the check.
-        return self._drains() == other._drains() and all(
-            self._deadline(i) == other._deadline(i)
-            for i in range(len(self.clocks))
-            if self._policy(i).phases
-        )
+        if self._drains() != other._drains():
+            return False
+        for i, clock in enumerate(self.clocks):
+            phases = self._policy(i).phases
+            if phases and self._deadline(i) != other._deadline(i):
+                return False
+            # A new break can cancel a hold and resume escalation
+            # relative to the original withdrawal.
+            if (
+                clock.phase + 1 < len(phases)
+                and clock.started != other.clocks[i].started
+            ):
+                return False
+        return True
 
-    def _overrun(
-        self, key: int, baseline: Operations | None, horizon: Fraction
-    ) -> Fraction | None:
-        if key in self.running:
-            run = self.running[key]
-            return run.start + Fraction(self.tasks[key].duration)
-        if baseline is None:
-            # The replay without this work encountered a dispute.
-            return self.wake
-        try:
-            baseline._follow(horizon)
-        except Contention:
-            return self.wake
+    def _reaction_end(
+        self, baseline: Operations, wake: Fraction | None, horizon: Fraction
+    ) -> Fraction:
+        """Find the last return to equal withdrawals, including that instant.
+
+        Different timers can still produce identical drains if a repair
+        cancels both escalations. Look ahead before asking about demand.
+        """
+        end = self.now
+        baseline._follow(end)
+        if self._same_reactions(baseline):
+            return end
+        probe = self._projection(horizon)
+        while True:
+            at = min((t for t in (wake, baseline.wake) if t is not None), default=None)
+            if (
+                probe._drains() != baseline._drains()
+                and probe.case() != baseline.case()
+            ):
+                end = horizon if at is None else min(at, horizon)
+            if at is None or at > horizon:
+                return probe._overrun(baseline, horizon) or end
+            baseline._follow(at)
+            if wake == at:
+                try:
+                    wake = probe._forecast_step(at)
+                except Contention:
+                    # Let the regular forecast report the disputed order.
+                    return at
+            if probe._same_reactions(baseline):
+                return end
+
+    def _overrun(self, baseline: Operations, horizon: Fraction) -> Fraction | None:
+        """Only a new deadline beyond the horizon blocks admission."""
         deadlines = []
         for i in range(len(self.clocks)):
             if not self._policy(i).phases:
@@ -844,13 +872,27 @@ class Operations:
                     self._schedule(self.now + (change - at))
 
     def _questions(
-        self, works: set[int], active: tuple[nm.TimedFault, ...]
+        self, works: set[int], trial: Operations | None = None
     ) -> tuple[str, ...]:
+        def failed(k: int) -> bool:
+            # Restore only the faults removed by this job, and only for
+            # deciding whether its own question applies. Other jobs and
+            # the gate itself see the repaired network.
+            faults = self.active if trial is None else trial.active
+            if trial is not None and self.matches and k in self.pairs:
+                target = self.pairs[k][1]
+                faults += tuple(
+                    f
+                    for f in self.active
+                    if self._releases(f, trial.values)
+                    and self.matches[id(f)].target == target
+                )
+            return bool(faults) and self.resolver.failed(self.tasks[k], faults)
+
         questions = {
             q
             for k in works
-            if self.plans[k].gate
-            and not (active and self.resolver.failed(self.tasks[k], active))
+            if self.plans[k].gate and not failed(k)
             for q in self.plans[k].gate
         }
         return tuple(sorted(questions, key=nm.address_order))
@@ -868,7 +910,7 @@ class Operations:
             policies = self.plans[key].gate_policies
             if policies:
                 watched = self._touched(key, policies, ())
-        names = self._questions(works, self.active)
+        names = self._questions(works)
         concerned = bool(names or watched)
         if not concerned and not (policies and others):
             if not self.announced or not (
@@ -884,7 +926,7 @@ class Operations:
         if key is not None and key not in trial.running:
             trial._start(key)
         reduced = trial._reduces_capacity(key)
-        baseline = None
+        end = None
         instant: Fraction | None = self.now
         groups: list[
             tuple[tuple[str, ...], list[tuple[Fraction, nm.EffectiveTimeCase]]]
@@ -904,9 +946,10 @@ class Operations:
         while instant is not None:
             if instant > horizon:
                 if key is not None and concerned:
-                    until = trial._overrun(key, baseline, horizon)
-                    if until is not None:
-                        return {'kind': 'horizon', 'at': until}
+                    if key in trial.running:
+                        run = trial.running[key]
+                        instant = run.start + Fraction(self.tasks[key].duration)
+                    return {'kind': 'horizon', 'at': instant}
                 break
             try:
                 wake = trial._forecast_step(instant)
@@ -914,36 +957,31 @@ class Operations:
                 if not concerned:
                     return None
                 return dict(kind='order', at=instant, members=trial.members(conflict))
-            # Include the return itself. Beyond it, a timer or another
-            # job that would run anyway cannot prolong this forecast.
             finished = (
                 key not in trial.running if key is not None else not trial.running
             )
-            if finished and wake is not None:
-                if not trial.clocks:
-                    wake = None
-                else:
-                    if baseline is None:
-                        baseline = self._projection(horizon)
-                        for k in skip | ({key} if key is not None else works):
-                            baseline.running.pop(k, None)
-                        baseline.wake = self.now
+            if finished and end is None:
+                end = instant
+                if trial.clocks:
+                    baseline = self._projection(horizon)
+                    for k in skip | ({key} if key is not None else works):
+                        baseline.running.pop(k, None)
+                    baseline.wake = self.now
                     try:
-                        baseline._follow(instant)
+                        end = trial._reaction_end(baseline, wake, horizon)
                     except Contention:
-                        # Without this work the projected order is disputed.
-                        # Keep checking the candidate's own transitions.
-                        baseline = None
-                    else:
-                        if trial._same_reactions(baseline):
-                            wake = None
-            if reduced and wake is None and instant < horizon:
-                # The smaller nominal outlasts the installation. Keep
-                # reading notices already received and the gate's demand
-                # schedule, even when no work or timer remains.
-                wake = self._next_outage(instant) or horizon
+                        # Without an agreed order, follow the work's own timers.
+                        end = None if trial.wake is not None else instant
+                if reduced and end is not None:
+                    # A smaller nominal outlasts the installation.
+                    end = max(end, horizon)
+            if end is not None:
+                if instant == end:
+                    wake = None
+                elif wake is None or wake > horizon or end < wake:
+                    wake = end
             if self.announced:
-                names = self._questions(works, trial.active)
+                names = self._questions(works, trial)
                 if policies and key is not None:
                     watched = trial._touched(key, policies, ())
                     joint = {(): watched}
