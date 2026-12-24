@@ -839,14 +839,25 @@ value. This can restore a version that previously failed on this target.
 An earlier campaign that never installed its version here must still
 schedule its own installation. A recovery can cancel a waiting rollback
 with `task_withdrawn`. A rollback already running keeps its assignment.
+If rollback would leave the value unchanged, the owner can request its
+installation immediately. A sick successor stays in the queue while the
+previous version rolls back. Each running task keeps the selection order
+it had at admission, even if its campaign pauses before shutdown.
 
 Failures tied to values see all installations completed at that instant.
 A `while: matches` failure clears when the target stops matching.
 A timed repair continues across replacement. The same uninterrupted
 exposure cannot trigger another failure after repair. Reinstallation
 starts a new exposure even during repair. Sim checks campaign health
-after applying simultaneous repairs and failures. A failed target can
-skip its gate, subject to the other admission rules. A queued replacement
+after applying simultaneous repairs and failures. Campaign work on a
+failed target skips its gate but still obeys the other admission rules.
+The operator cannot foresee the repair. For example, two parallel paths
+can each carry the full 12 Gb/s. R1 fails from 0 to 2 s and R2 from 1 to
+30 s. Normally the one second of overlap costs 12 Gb. Work starting with
+R1 down at 0 s and holding it down until 10 s costs 108 Gb, even with
+`max_loss: 0`. Repair does not reopen a committed shutdown.
+
+A queued replacement
 that clears a matching failure can satisfy `min_up` for the group.
 Gate projections freeze campaign decisions and introduce no new failures.
 

@@ -66,6 +66,7 @@ class _Running:
     # Frozen at admission. Each entry sets a (target, field) to a value index.
     assignments: tuple[tuple[tuple[int, int], int], ...] = ()
     history: tuple[tuple[tuple[int, int], tuple[int, ...]], ...] = ()
+    order: tuple = ()
 
 
 def _reading(breach: nm.Breach) -> dict[str, nm.RecordValue]:
@@ -297,20 +298,22 @@ class Operations:
             if part is None:
                 break
             parts.append(part)
-        if key in self.pairs:
-            assert self.campaigns is not None
-            priority = self.campaigns.priority.get(self.pairs[key])
-            if priority is not None:
-                start, c, stage, position = priority
-                if c is None:
-                    return Ticket(key, ready, tuple(parts), (start, -1, ()))
-                order = (
-                    (stage, position)
-                    if self.campaigns.specs[c].stages[stage].ordered
-                    else ()
-                )
-                return Ticket(key, ready, tuple(parts), (start, c, order))
-        return Ticket(key, ready, tuple(parts))
+        run = self.running.get(key)
+        order = run.order if run is not None else self._campaign_order(key)
+        return Ticket(key, ready, tuple(parts), order)
+
+    def _campaign_order(self, key: int) -> tuple:
+        if key not in self.pairs:
+            return ()
+        assert self.campaigns is not None
+        priority = self.campaigns.priority.get(self.pairs[key])
+        if priority is None:
+            return ()
+        start, c, stage, position = priority
+        if c is None:
+            return start, -1, ()
+        ordered = self.campaigns.specs[c].stages[stage].ordered
+        return start, c, (stage, position) if ordered else ()
 
     def _opening(self, k: int, now: Fraction) -> Fraction | None:
         windows = self.plans[k].windows
@@ -446,7 +449,9 @@ class Operations:
                     (pair, self.campaigns.proposed[pair]) for pair, _ in assignments
                 )
             down = bool(task.phases and task.phases[0].down)
-            self.running[k] = _Running(self.now, 0, down, assignments, history)
+            self.running[k] = _Running(
+                self.now, 0, down, assignments, history, self._campaign_order(k)
+            )
             self._record(k, 'task_start', assignments=assignments)
         else:
             self.clocks[k].start(self.now)
@@ -596,7 +601,9 @@ class Operations:
         self._health(before_admission=not self.forecast)
         queue = self._reactions()
         if not self.forecast:
-            if (self.changed or self.next_gate_change is not None) and not self.alone:
+            if not self.alone and (
+                self.changed or self.blocked or self.next_gate_change is not None
+            ):
                 self.rejected.clear()
                 self.blocked = self._audit(None) if self.running else None
             self.changed = False
@@ -846,7 +853,13 @@ class Operations:
                     for (t, _), state in zip(states, projected, strict=True)
                 )
                 previous = self.rejected.get(key)
-                if previous is not None and previous[0] == signature:
+                # Reuse the evidence only for an uninterrupted wait.
+                # A new wait (e.g. another window) needs fresh instants.
+                if (
+                    previous is not None
+                    and previous[0] == signature
+                    and self.last_wait.get(key) is previous[1]
+                ):
                     return previous[1]
             reason = self._check(
                 GateRequest(

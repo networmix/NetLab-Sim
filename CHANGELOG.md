@@ -18,6 +18,12 @@
 
 ### Fixed
 
+- A rollback that leaves the value unchanged no longer blocks installation
+  by the current owner. A paused successor keeps its place during rollback.
+- Campaign tasks keep their admission order at shutdown during a pause.
+- Gate waits in later windows and waits behind running tasks now report
+  the forecast time for the new wait.
+
 - A task can start as soon as another start at the same instant clears
   its gate, even if its window closes before the next demand change.
 - A maintenance gate now checks a later phase that takes another rail

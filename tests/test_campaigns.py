@@ -320,6 +320,7 @@ def test_sick_successor_does_not_keep_a_closed_version_in_service():
     values[1, 0] = 2
     advance(3, 0, 1)
     assert c.patches == {(1, 0): (((0, 0), 0),)}
+    assert c.paused == {(2, 0): 'new'}
     advance(4, 0)
     assert c.patches == {(2, 0): (((0, 0), 2),)}
 
@@ -340,3 +341,28 @@ def test_restoration_precedes_the_first_failure_on_a_reclaimed_target():
         'affected',
         'sick',
     ]
+
+
+def test_empty_rollback_leaves_the_target_free_for_its_owner():
+    slow = release('slow', 0, ((0, 2),), hold=20, after=None)
+    slow.stages += (slow.stages[0],)
+    fast = release('fast', 2, ((0, 1),))
+    revert = release('revert', 4, ((0, 0),))
+    c, values, _, advance = clock(slow, fast, revert)
+    c.stages = (((1,), (1, 0)), ((0,),), ((0,),))
+    advance(0)
+    values[1, 0] = 2
+    advance(1)
+    advance(2)
+    values[0, 0] = 1
+    advance(3, 0)
+    advance(4, 0)
+    values[0, 0] = 0
+    advance(5)
+    advance(8, 0)
+    advance(9, 0)
+    assert c.clocks[1].closed and c.clocks[2].closed
+    assert not c.patches
+    advance(21)
+    assert c.patches == {(0, 0): (((0, 0), 2),)}
+    assert c.proposed[0, 0] == (0,)

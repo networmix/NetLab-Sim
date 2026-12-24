@@ -151,7 +151,8 @@ Use `-r -` to write the answer to stdout. [Standalone command options](https://g
   A start can let a waiting task pass its gate at the same instant.
   Schedule demand changes and check work against a separate forecast.
   A campaign can install a version in stages, pause on unhealthy targets
-  and roll back. Track which versions coexist and for how long.
+  and roll back. Running tasks keep their order during a pause. Work
+  on a failed target can outlast the repair even with a zero-loss gate.
   [Demand over time](docs/reference.md#demand-over-time) ·
   [Campaigns](docs/reference.md#campaigns) ·
   [Maintenance and gates](docs/reference.md#maintenance-and-gates) ·

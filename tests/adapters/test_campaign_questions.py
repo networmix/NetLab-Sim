@@ -225,3 +225,62 @@ def test_sick_targets_change_without_restarting_rollback_or_splitting_the_interv
         ] == [(3, (('links', 'ab/l1'),)), (4, (('links', 'ab/l2'),))]
     assert list(map(tuple, row.campaigns[0]['sick'])) == [(3, 5, 1, 2)]
     assert row.campaigns[0]['end'] == 5
+
+
+def test_shutdown_order_survives_a_sick_campaign():
+    doc = rollout(3)
+    cables = doc['network']['links']['ab']['links']
+    cables['l3'] = dict(ends=['a', 'b'], capacity=10, attrs={'version': 40})
+    targets = ['ab/l1', 'ab/l2', 'ab/l3']
+    doc['health']['lag'].update(
+        links=targets, require={'min_up': '100%'}, counts=['failures']
+    )
+    pilot = doc['campaigns']['pilot']
+    pilot['select']['links'] = targets
+    pilot['stages'] = [
+        dict(first=1, order=['name'], hold=1),
+        dict(first='100%', order=['name']),
+    ]
+    del pilot['rollback'], doc['maintenance']['undo']
+    doc['maintenance']['apply'].update(
+        duration=4,
+        phases=[{'drain': 'soft'}, {'after': 1, 'effect': 'down'}],
+        gate=['safe'],
+    )
+    doc['questions']['safe'] = dict(
+        questions=dict(load=dict(type='placement', demands='d', max_loss=0))
+    )
+    doc['questions']['q'].update(
+        horizon=20, outages=[dict(failures='cut', start=6, end=8)]
+    )
+
+    def gate(call):
+        for at, case in call.states:
+            if len(case.failures.links) == 3:
+                return (
+                    dict(
+                        question='safe/load',
+                        at=at,
+                        violations=[
+                            dict(
+                                state=(),
+                                study=None,
+                                case=0,
+                                bound='max_loss',
+                                value=15,
+                                limit=0,
+                            )
+                        ],
+                    ),
+                )
+        return ()
+
+    row = solve(doc, gate)
+    assert row.run['status'] == 'converged'
+    assert [
+        (e['kind'], e['element']['task'][-1])
+        for e in row.events
+        if e['instant'] == 6 and 'task' in e['element']
+    ] == [('task_phase', 'ab/l2'), ('task_return', 'ab/l3'), ('task_wait', 'ab/l3')]
+    wait = next(e for e in row.events if e['instant'] == 6 and e['kind'] == 'task_wait')
+    assert wait['reason'] == {'kind': 'campaign', 'campaign': 'pilot'}

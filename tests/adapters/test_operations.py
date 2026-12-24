@@ -693,3 +693,48 @@ def test_campaign_withdraws_a_wait_once_and_can_request_the_same_work_again():
     ]
     assert ops.summary(Fraction(3))[1][0]['not_started'] == 0
     assert ops.summary(Fraction(4))[1][0]['not_started'] == 1
+
+
+def test_gate_wait_in_a_new_window_dates_the_projected_phase(monkeypatch):
+    windows = [Row(start=t, end=t + 4, period=None) for t in (2, 12)]
+    job = task('os', 'a', 2, phases=(phase(), phase(1, True)))
+    ops, events = calendar(
+        Counts(), [plan('os', [job], windows, gate=('safe',))], gate=lambda _: ()
+    )
+
+    def verdict(request):
+        return {
+            'kind': 'gate',
+            'checks': ({'question': 'safe', 'at': request.states[1][0]},),
+        }
+
+    monkeypatch.setattr(ops, '_check', verdict)
+    for t in (2, 3, 8, 12, 13):
+        ops.advance(Fraction(t), ())
+    assert [
+        (e.instant, e.reason['checks'][0]['at'])
+        for e in events
+        if e.reason['kind'] == 'gate'
+    ] == [(2, 3), (12, 13)]
+
+
+def test_a_running_gate_dates_a_new_wait_at_the_current_instant(monkeypatch):
+    plans = [
+        plan('os', [task('os', 'a', 9)], gate=('safe',)),
+        plan('fw', [task('fw', 'b', 2)], (Row(start=3, end=10, period=None),)),
+    ]
+    ops, events = calendar(Counts(), plans, gate=lambda _: ())
+
+    def verdict(request):
+        if request.case[0]:
+            return {
+                'kind': 'gate',
+                'checks': ({'question': 'safe', 'at': request.time},),
+            }
+
+    monkeypatch.setattr(ops, '_check', verdict)
+    ops.advance(Fraction(0), ())
+    for t in (1, 3):
+        ops.advance(Fraction(t), (Fault('x', 7),))
+    assert events[-1].instant == 3
+    assert events[-1].reason['checks'][0]['at'] == 3

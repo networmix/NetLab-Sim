@@ -149,7 +149,11 @@ class Campaigns:
         emit(k, 'finished', stage=clock.stage)
         return False
 
-    def _route(self, pair):
+    def _plan(self, owner, target):
+        stage = self.entry[owner, target][0]
+        return self.specs[owner].stages[stage].plans[self.index[owner][target]]
+
+    def _route(self, pair, current):
         target, field = pair
         owner = self.owner.get(pair)
         history = self.history.get(pair, ())
@@ -165,11 +169,13 @@ class Campaigns:
                 value = (
                     self.updates[history[-1]][field] if history else self.initial[pair]
                 )
-                return source, plan, value, history
+                # A rollback to the value already in service needs no
+                # work. The owner can still request its own installation.
+                if value != current:
+                    return source, plan, value, history
         if owner is None:
             return None
-        stage = self.entry[owner, target][0]
-        plan = self.specs[owner].stages[stage].plans[self.index[owner][target]]
+        plan = self._plan(owner, target)
         return owner, plan, self.updates[owner][field], (*history, owner)
 
     def _requests(self, values):
@@ -178,12 +184,22 @@ class Campaigns:
         self.proposed.clear()
         wanted = {}
         for pair in self.initial:
-            route = self._route(pair)
+            route = self._route(pair, values[pair])
             if route is None:
                 continue
             k, plan, value, history = route
             if values[pair] == value:
                 continue
+            # A paused successor keeps its place even while another
+            # plan is removing the closed release from this target.
+            owner = self.owner.get(pair)
+            if (
+                owner is not None
+                and owner > k
+                and self.updates[owner][pair[1]] != values[pair]
+            ):
+                waiting = self._plan(owner, pair[0]), pair[0]
+                self.paused[waiting] = self.specs[owner].name
             key = plan, pair[0]
             c = self.clocks[k]
             if c.sick is not None and not c.closed:
