@@ -55,3 +55,15 @@ def test_missing_order_only_matters_when_both_would_have_started():
     )
     assert running == [1]
     assert waiting == {0: 'busy'}
+
+
+def test_unranked_independent_start_does_not_make_ordered_contention_a_dispute():
+    tickets = [Ticket(0, 0, ()), Ticket(1, 0, (1,)), Ticket(2, 0, (2,))]
+    running, waiting = [], {}
+    admit(
+        tickets,
+        lambda k: 'busy' if k == 2 and 1 in running else None,
+        running.append,
+        waiting.__setitem__,
+    )
+    assert running == [0, 1] and waiting == {2: 'busy'}

@@ -81,17 +81,22 @@ def admit(
     for index, key in enumerate(queue):
         reason = check(key)
         if reason:
-            if key in peers:
-                raise Contention((*peers[key], key))
             wait(key, reason)
             continue
         ready, rank = ranks[key]
+        eligible = []
         for j in range(index + 1, len(queue)):
             other = queue[j]
             when, other_rank = ranks[other]
             if when != ready:
                 break
             if not _ordered(rank, other_rank) and not check(other):
+                eligible.append(other)
                 peers.setdefault(other, []).append(key)
         start(key)
         checked.clear()
+        # A later, ranked start may legitimately block a peer. Only an
+        # immediate change can be attributed to this unordered start.
+        for other in eligible:
+            if check(other):
+                raise Contention((*peers[other], other))
