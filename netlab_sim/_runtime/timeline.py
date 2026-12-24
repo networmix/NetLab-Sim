@@ -24,7 +24,7 @@ from dataclasses import field
 from graphlib import CycleError, TopologicalSorter
 from typing import Any, Callable, Hashable, Iterable, Iterator, TypeVar
 
-from netlab_sim._core import SimTime
+from netlab_sim._base.core import SimTime
 from netlab_sim._model import derive, routing, srv6
 from netlab_sim._model import forwarding as fw
 from netlab_sim._model.addressing import AddressFamily, to_address

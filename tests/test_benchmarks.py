@@ -6,9 +6,9 @@ the study-window cases are skipped. The other workloads run once each.
 
 import pytest
 
-from netlab_sim._core import Environment, Process, Timeout
-from netlab_sim._exceptions import Interrupt
-from netlab_sim._resources import Resource, Store
+from netlab_sim._base.core import Environment, Process, Timeout
+from netlab_sim._base.exceptions import Interrupt
+from netlab_sim._base.resources import Resource, Store
 
 pytestmark = pytest.mark.benchmark
 

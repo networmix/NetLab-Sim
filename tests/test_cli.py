@@ -14,7 +14,7 @@ def test_the_core_and_the_network_runtime_need_no_other_package():
     result = python(
         '-S',
         '-c',
-        'import sys, netlab_sim._core, netlab_sim._runtime; '
+        'import sys, netlab_sim._base.core, netlab_sim._runtime; '
         'print(sorted({"ngraph", "netlab_model", "numpy"} & set(sys.modules)))',
     )
     assert (result.returncode, result.stdout) == (0, '[]\n'), result.stderr

@@ -20,7 +20,7 @@ from netlab_sim._adapter import (
     require_gate,
 )
 from netlab_sim._agents.open_r import OpenRState
-from netlab_sim._core import Environment, SimTime
+from netlab_sim._base.core import Environment, SimTime
 from netlab_sim._loads import (
     _LOAD_SIZE_LIMIT,
     LoadCollector,

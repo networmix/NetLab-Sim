@@ -472,7 +472,7 @@ def test_learned_sr_claims_and_literal_policy_follow_sid_advertisements():
 
 
 def test_fresh_runtime_resynchronizes_reference_fork():
-    from netlab_sim._core import Environment
+    from netlab_sim._base.core import Environment
     from netlab_sim._runtime import Simulation
     from tests.agents.fixtures import assert_equivalent, twins
 

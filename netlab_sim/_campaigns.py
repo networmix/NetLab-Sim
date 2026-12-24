@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from fractions import Fraction
 
-from netlab_sim._core import SimTime, held
+from netlab_sim._base.core import SimTime, held
 
 
 @dataclass(slots=True)

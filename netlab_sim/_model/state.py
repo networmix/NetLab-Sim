@@ -30,7 +30,7 @@ from typing import (
     dataclass_transform,
 )
 
-from netlab_sim._core import SimTime
+from netlab_sim._base.core import SimTime
 from netlab_sim._model.lpm import FrozenPrefixTable
 
 if TYPE_CHECKING:

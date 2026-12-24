@@ -14,8 +14,8 @@ from __future__ import annotations
 from heapq import heapify, heappop, heappush
 from typing import Any, Callable, Protocol
 
-from netlab_sim import _core as core
-from netlab_sim._exceptions import mark_published, published_failure
+from netlab_sim._base import core
+from netlab_sim._base.exceptions import mark_published, published_failure
 
 ROUND_END = core.DEFERRED + 8
 

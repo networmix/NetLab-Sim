@@ -4,7 +4,7 @@ from dataclasses import dataclass, field, replace
 
 import pytest
 
-from netlab_sim._core import Environment
+from netlab_sim._base.core import Environment
 from netlab_sim._model import contracts as c
 from netlab_sim._model.addressing import MacAddress
 from netlab_sim._model.interfaces import AdminState, OperState

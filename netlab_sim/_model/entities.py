@@ -8,7 +8,7 @@ import dataclasses
 from fractions import Fraction
 from typing import TYPE_CHECKING, Any, Iterable
 
-from netlab_sim._core import SimTime
+from netlab_sim._base.core import SimTime
 from netlab_sim._model import nht, srv6
 from netlab_sim._model.addressing import (
     AddressFamily,

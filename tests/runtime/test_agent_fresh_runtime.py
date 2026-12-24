@@ -8,7 +8,7 @@ restarts them with a fresh generation and runs ``on_init`` again.
 
 import pytest
 
-from netlab_sim._core import Environment, Timeout
+from netlab_sim._base.core import Environment, Timeout
 from netlab_sim._model import contracts as c
 from netlab_sim._runtime import Simulation
 from tests.model.test_network import build_diamond

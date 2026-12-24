@@ -2,7 +2,7 @@
 
 import pytest
 
-from netlab_sim._core import Environment
+from netlab_sim._base.core import Environment
 from netlab_sim._model import contracts as c
 from netlab_sim._model.state import validate_admitted, validate_immutable
 from netlab_sim._runtime import Simulation

@@ -12,8 +12,8 @@ from collections import deque
 from dataclasses import dataclass
 from typing import Any, Callable
 
-from netlab_sim import _core as core
-from netlab_sim._core import SimTime
+from netlab_sim._base import core
+from netlab_sim._base.core import SimTime
 from netlab_sim._model.state import NetworkState, StateDelta
 
 SETTLED = core.DEFERRED + 9

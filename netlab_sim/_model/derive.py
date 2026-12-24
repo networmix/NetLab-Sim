@@ -12,7 +12,7 @@ import dataclasses
 from fractions import Fraction
 from typing import Callable, Iterable
 
-from netlab_sim._core import SimTime
+from netlab_sim._base.core import SimTime
 from netlab_sim._model import srv6
 from netlab_sim._model.addressing import AddressFamily, MacAddress
 from netlab_sim._model.contracts import (

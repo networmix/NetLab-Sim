@@ -2,7 +2,7 @@ from fractions import Fraction
 
 import pytest
 
-from netlab_sim._core import Environment
+from netlab_sim._base.core import Environment
 from netlab_sim._model import flows
 from netlab_sim._model import forwarding as fw
 from netlab_sim._model.addressing import to_int

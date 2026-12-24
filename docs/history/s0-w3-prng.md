@@ -1,6 +1,6 @@
 # Agent random streams
 
-[The agent generator](../../netlab_sim/_prng.py) implements `Prng`, version 1. Every stream is
+[The agent generator](../../netlab_sim/_base/prng.py) implements `Prng`, version 1. Every stream is
 [SplitMix64](https://prng.di.unimi.it/splitmix64.c) (Steele, Lea and Flood,
 [2014](https://doi.org/10.1145/2714064.2660195)): word n of a stream is the
 reference generator seeded with the stream id after n increments, and counters

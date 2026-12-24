@@ -2,7 +2,7 @@
 
 import pytest
 
-from netlab_sim._core import Environment, Infinity, Process, Timeout
+from netlab_sim._base.core import Environment, Infinity, Process, Timeout
 
 
 class TestTimeoutBasic:

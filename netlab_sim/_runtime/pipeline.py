@@ -4,14 +4,14 @@ from __future__ import annotations
 
 from typing import Any, Iterable
 
-from netlab_sim import _core as core
+from netlab_sim._base import core
+from netlab_sim._base.rounds import COALESCE, DEBOUNCE, Kind, Pipeline
 from netlab_sim._model import derive
 from netlab_sim._model.domains import endpoint_eligibility
 from netlab_sim._model.igp import learned_changed, oracle_igp
 from netlab_sim._model.interfaces import EthernetNode, LoopbackNode, PortChannelNode
 from netlab_sim._model.routing import ResolutionPolicy, routes_use_ports
 from netlab_sim._model.state import DeviceState, NetworkState, StateDelta, diff_pmap
-from netlab_sim._rounds import COALESCE, DEBOUNCE, Kind, Pipeline
 
 
 def _ethernets_of(state: NetworkState, device: str) -> set[tuple[str, str]]:

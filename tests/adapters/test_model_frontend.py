@@ -898,7 +898,7 @@ def test_one_way_and_inert_links_keep_zero_load_rows():
 @pytest.mark.parametrize('sender, mask', [('A', 1), ('B', 2)])
 def test_direction_mask_follows_sim_endpoint_order(sender, mask):
     from netlab_sim._adapter import ModelNetwork
-    from netlab_sim._core import Environment
+    from netlab_sim._base.core import Environment
     from netlab_sim._loads import LoadCollector
     from netlab_sim._runtime import Simulation
 
@@ -2715,7 +2715,7 @@ def test_gate_rejects_an_unasked_question_and_requires_a_tuple():
 
 @pytest.mark.parametrize('kind', ['runtime', 'budget', 'module-refusal'])
 def test_callback_exception_is_not_a_time_result(kind):
-    from netlab_sim._core import Environment
+    from netlab_sim._base.core import Environment
     from netlab_sim._model.network import Network
     from netlab_sim._runtime.simulation import BudgetExceeded, Simulation
 

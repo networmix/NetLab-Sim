@@ -11,7 +11,7 @@ from dataclasses import dataclass, field, replace
 from fractions import Fraction
 from math import isfinite
 
-from netlab_sim._core import SimTime
+from netlab_sim._base.core import SimTime
 from netlab_sim._model import contracts as c
 from netlab_sim._model.interfaces import OperState
 from netlab_sim._model.routing import Nexthop, Route

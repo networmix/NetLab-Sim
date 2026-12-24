@@ -4,7 +4,7 @@ import dataclasses
 
 import pytest
 
-from netlab_sim._core import Environment
+from netlab_sim._base.core import Environment
 from netlab_sim._model.addressing import AddressFamily, to_int
 from netlab_sim._model.igp import oracle_igp
 from netlab_sim._model.interfaces import AdminState

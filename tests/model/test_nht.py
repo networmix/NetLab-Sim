@@ -4,7 +4,7 @@ from dataclasses import replace
 
 import pytest
 
-from netlab_sim._core import Environment
+from netlab_sim._base.core import Environment
 from netlab_sim._model import nht
 from netlab_sim._model.addressing import AddressFamily, prefix_to_int
 from netlab_sim._model.contracts import (

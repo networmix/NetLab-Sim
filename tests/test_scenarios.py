@@ -3,9 +3,9 @@ bank renege). These cover real-world interaction patterns between primitives."""
 
 import random
 
-from netlab_sim._core import AllOf, Environment, Event, Process, Timeout
-from netlab_sim._exceptions import Interrupt
-from netlab_sim._resources import (
+from netlab_sim._base.core import AllOf, Environment, Event, Process, Timeout
+from netlab_sim._base.exceptions import Interrupt
+from netlab_sim._base.resources import (
     Container,
     FilterStore,
     PreemptiveResource,

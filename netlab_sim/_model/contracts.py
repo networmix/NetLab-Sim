@@ -33,7 +33,7 @@ from dataclasses import field
 from fractions import Fraction
 from typing import Any, Protocol, runtime_checkable
 
-from netlab_sim._core import SimTime
+from netlab_sim._base.core import SimTime
 from netlab_sim._model.state import PMap, empty_pmap, record, validate_immutable
 
 

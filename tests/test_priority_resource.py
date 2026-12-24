@@ -1,8 +1,8 @@
 """Tests for PriorityResource and PreemptiveResource."""
 
-from netlab_sim._core import Environment, Process, Timeout
-from netlab_sim._exceptions import Interrupt
-from netlab_sim._resources import Preempted, PreemptiveResource, PriorityResource
+from netlab_sim._base.core import Environment, Process, Timeout
+from netlab_sim._base.exceptions import Interrupt
+from netlab_sim._base.resources import Preempted, PreemptiveResource, PriorityResource
 
 
 class TestPriorityOrdering:

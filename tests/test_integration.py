@@ -1,8 +1,8 @@
 """Integration tests: multi-process interactions and complex scenarios."""
 
-from netlab_sim._core import Environment, Process, Timeout
-from netlab_sim._exceptions import Interrupt
-from netlab_sim._resources import PreemptiveResource, Resource, Store
+from netlab_sim._base.core import Environment, Process, Timeout
+from netlab_sim._base.exceptions import Interrupt
+from netlab_sim._base.resources import PreemptiveResource, Resource, Store
 
 
 class TestProducerConsumerThroughStore:

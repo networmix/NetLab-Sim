@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from netlab_sim._core import SimTime, held
+from netlab_sim._base.core import SimTime, held
 
 
 @dataclass(slots=True)

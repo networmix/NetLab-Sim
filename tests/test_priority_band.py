@@ -2,8 +2,8 @@
 work at the same simulation time, including ``NORMAL`` events scheduled
 while that time is being processed."""
 
-from netlab_sim import _core as core
-from netlab_sim._core import DEFERRED, Environment, Timeout
+from netlab_sim._base import core
+from netlab_sim._base.core import DEFERRED, Environment, Timeout
 
 
 def _deferred_event(env, callback, priority=core.DEFERRED, delay=0):

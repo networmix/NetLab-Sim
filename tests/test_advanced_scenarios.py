@@ -1,8 +1,8 @@
 """Advanced scenario tests exercising complex multi-primitive interactions,
 emergent behavior, and real-world modeling patterns."""
 
-from netlab_sim._core import AllOf, Environment, Process, Timeout
-from netlab_sim._resources import Container, Resource, Store
+from netlab_sim._base.core import AllOf, Environment, Process, Timeout
+from netlab_sim._base.resources import Container, Resource, Store
 
 # ---------------------------------------------------------------------------
 # Circuit breaker: disable resource after too many failures

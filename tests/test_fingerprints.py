@@ -13,7 +13,7 @@ from unittest.mock import patch
 
 import pytest
 
-from netlab_sim._core import Environment
+from netlab_sim._base.core import Environment
 from netlab_sim._model import forwarding as fw
 from netlab_sim._model.contracts import STATIC, NhtKey
 from netlab_sim._model.igp import oracle_igp

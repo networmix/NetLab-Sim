@@ -4,7 +4,7 @@ from ipaddress import IPv6Address
 
 import pytest
 
-from netlab_sim._core import Environment
+from netlab_sim._base.core import Environment
 from netlab_sim._model import forwarding as fw
 from netlab_sim._model import srv6 as sr
 from netlab_sim._model.routing import Nexthop

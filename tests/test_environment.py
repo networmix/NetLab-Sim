@@ -2,9 +2,9 @@
 
 import pytest
 
-from netlab_sim._core import Environment, Event, Infinity, Process, Timeout
-from netlab_sim._exceptions import EmptySchedule, Interrupt
-from netlab_sim._resources import Resource, Store
+from netlab_sim._base.core import Environment, Event, Infinity, Process, Timeout
+from netlab_sim._base.exceptions import EmptySchedule, Interrupt
+from netlab_sim._base.resources import Resource, Store
 
 
 class TestRunUntilTime:

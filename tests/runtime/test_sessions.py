@@ -441,7 +441,7 @@ def test_listener_reset_during_handshake_does_not_accept_old_request():
 
 
 def test_transport_publication_survives_observer_failure_exactly_once():
-    from netlab_sim._exceptions import published_failure
+    from netlab_sim._base.exceptions import published_failure
 
     sim, ga, _, cid = open_pair()
 

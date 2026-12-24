@@ -2,7 +2,7 @@
 
 import pytest
 
-from netlab_sim._core import Environment, Event, Infinity
+from netlab_sim._base.core import Environment, Event, Infinity
 
 
 class TestEventCreate:

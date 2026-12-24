@@ -2,7 +2,7 @@
 
 import pytest
 
-from netlab_sim._core import (
+from netlab_sim._base.core import (
     AllOf,
     AnyOf,
     ConditionValue,

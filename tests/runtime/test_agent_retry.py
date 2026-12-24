@@ -2,8 +2,8 @@
 
 import pytest
 
-from netlab_sim import _rounds
-from netlab_sim._core import Environment
+from netlab_sim._base import rounds
+from netlab_sim._base.core import Environment
 from netlab_sim._model import contracts as c
 from netlab_sim._model import derive
 from netlab_sim._model.network import Network
@@ -35,14 +35,14 @@ def test_unrelated_run_never_visits_parked_rejections(monkeypatch, count):
     sim.settle()
 
     visited = []
-    pop = _rounds.heappop
+    pop = rounds.heappop
 
     def counted(heap):
         item = pop(heap)
         visited.append(item[2])
         return item
 
-    monkeypatch.setattr(_rounds, 'heappop', counted)
+    monkeypatch.setattr(rounds, 'heappop', counted)
     # A fresh arrival for a parked owner must stay queued without making its
     # rejected prefix runnable. A different owner may still run normally.
     assert deliver_now(sim, 'r0000', 'bad', c.TimerFired(0, 'later'))

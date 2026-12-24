@@ -2,7 +2,7 @@
 
 import pytest
 
-from netlab_sim._core import Environment, Process, Timeout
+from netlab_sim._base.core import Environment, Process, Timeout
 
 
 class TestProcessStartAndYield:

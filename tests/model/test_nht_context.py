@@ -5,7 +5,7 @@ from dataclasses import fields, is_dataclass, replace
 
 import pytest
 
-from netlab_sim._core import Environment
+from netlab_sim._base.core import Environment
 from netlab_sim._model import nht
 from netlab_sim._model import srv6 as sr
 from netlab_sim._model.addressing import MacAddress

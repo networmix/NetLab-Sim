@@ -3,7 +3,7 @@ choice of a group by class, repair at the head and binding SIDs."""
 
 import pytest
 
-from netlab_sim._core import Environment
+from netlab_sim._base.core import Environment
 from netlab_sim._model import flows
 from netlab_sim._model import forwarding as fw
 from netlab_sim._model import srv6 as sr

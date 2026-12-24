@@ -8,7 +8,7 @@ from collections import deque
 from heapq import heappop, heappush
 from typing import Any, Callable, Iterator, NamedTuple, Protocol
 
-from netlab_sim._core import Environment, Event, Process, SimTime
+from netlab_sim._base.core import Environment, Event, Process, SimTime
 
 
 class RequestQueue(Protocol):

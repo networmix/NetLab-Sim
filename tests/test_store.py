@@ -2,8 +2,8 @@
 
 import pytest
 
-from netlab_sim._core import Environment, Process, Timeout
-from netlab_sim._resources import Store
+from netlab_sim._base.core import Environment, Process, Timeout
+from netlab_sim._base.resources import Store
 
 
 class TestStorePutAndGet:

@@ -5,7 +5,7 @@ from random import Random
 
 import pytest
 
-from netlab_sim._core import Environment
+from netlab_sim._base.core import Environment
 from netlab_sim._model import forwarding as fw
 from netlab_sim._model import routing as rt
 from netlab_sim._model.addressing import AddressFamily, prefix_to_int, to_int

@@ -23,9 +23,9 @@ from netlab_sim._agents import (
     TunnelSteering,
 )
 from netlab_sim._agents.open_r import TimerError
+from netlab_sim._base.core import SimTime
 from netlab_sim._campaigns import Campaigns, ValueFaults
 from netlab_sim._changes import Batch, Changes
-from netlab_sim._core import SimTime
 from netlab_sim._model import derive
 from netlab_sim._model import forwarding as fw
 from netlab_sim._model import srv6 as sr

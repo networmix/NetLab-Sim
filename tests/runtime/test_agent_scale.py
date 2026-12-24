@@ -11,7 +11,7 @@ from time import perf_counter
 
 import pytest
 
-from netlab_sim._core import Environment
+from netlab_sim._base.core import Environment
 from netlab_sim._model import contracts as c
 from netlab_sim._model.network import Network
 from netlab_sim._model.state import (

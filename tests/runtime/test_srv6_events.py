@@ -4,7 +4,7 @@ from dataclasses import replace
 
 import pytest
 
-from netlab_sim._core import Environment
+from netlab_sim._base.core import Environment
 from netlab_sim._model import derive, srv6
 from netlab_sim._model.addressing import AddressFamily
 from netlab_sim._model.contracts import SRV6_LOCAL, STATIC

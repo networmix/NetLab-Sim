@@ -6,13 +6,13 @@ from dataclasses import dataclass, replace
 
 import pytest
 
-from netlab_sim._core import Environment
-from netlab_sim._exceptions import published_failure
+from netlab_sim._base.core import Environment
+from netlab_sim._base.exceptions import published_failure
+from netlab_sim._base.rounds import ConvergenceError
 from netlab_sim._model import contracts as c
 from netlab_sim._model import nht, srv6
 from netlab_sim._model.routing import Nexthop, Route
 from netlab_sim._model.state import NetworkState, PMap, StateDelta
-from netlab_sim._rounds import ConvergenceError
 from netlab_sim._runtime import agents
 from netlab_sim._runtime.events import Stats
 from netlab_sim._runtime.simulation import Simulation
@@ -673,7 +673,7 @@ def test_causes_arriving_while_parked_get_a_run_after_retry():
 def test_nht_cost_change_while_parked_is_delivered_after_retry():
     from dataclasses import replace
 
-    from netlab_sim._core import Environment
+    from netlab_sim._base.core import Environment
     from netlab_sim._runtime import Simulation
     from tests.model.test_network import A, build_diamond
     from tests.model.test_nht import route

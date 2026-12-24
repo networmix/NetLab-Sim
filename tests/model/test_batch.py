@@ -368,7 +368,7 @@ def test_pure_update_receives_immutable_staged_snapshot():
 
 
 def test_timed_runtime_sees_one_batch_commit():
-    from netlab_sim._core import Environment
+    from netlab_sim._base.core import Environment
     from netlab_sim._runtime import Simulation
 
     net = Network()
@@ -419,7 +419,7 @@ def test_update_boundaries_advance_inputs_after_each_staged_change():
 @pytest.mark.parametrize('af', [4, 6])
 @pytest.mark.parametrize('method', ['converge', 'place'])
 def test_batch_rejects_derivations_without_changing_staged_inputs(timed, af, method):
-    from netlab_sim._core import Environment
+    from netlab_sim._base.core import Environment
     from netlab_sim._runtime import Simulation
 
     net = Network()
@@ -487,7 +487,7 @@ def test_uncaught_batch_derivation_aborts_provisional_entities(method):
 def test_batch_update_callback_invalidates_its_changed_inputs(timed, af):
     from dataclasses import replace
 
-    from netlab_sim._core import Environment
+    from netlab_sim._base.core import Environment
     from netlab_sim._model.routing import rib_apply
     from netlab_sim._runtime import Simulation
     from netlab_sim._runtime.pipeline import fib_affected
@@ -552,7 +552,7 @@ def test_batch_update_callback_invalidates_its_changed_inputs(timed, af):
 @pytest.mark.parametrize('timed', [False, True])
 @pytest.mark.parametrize('change', ['policy', 'link'])
 def test_reverted_batch_inputs_publish_no_delta(timed, change):
-    from netlab_sim._core import Environment
+    from netlab_sim._base.core import Environment
     from netlab_sim._model.contracts import STATIC
     from netlab_sim._model.interfaces import OperState
     from netlab_sim._model.routing import ResolutionPolicy
@@ -753,7 +753,7 @@ def test_reverted_inputs_inside_a_batch_still_resolve_in_the_timed_pipeline():
     delta carries only the advanced epoch, which must still schedule the FIB."""
     import dataclasses
 
-    from netlab_sim._core import Environment
+    from netlab_sim._base.core import Environment
     from netlab_sim._model.routing import ResolutionPolicy
     from netlab_sim._runtime import Simulation
     from tests.model.test_network import build_diamond

@@ -10,8 +10,8 @@ from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
+from netlab_sim._base.prng import Prng, _splitmix64
 from netlab_sim._model.state import validate_admitted, validate_immutable
-from netlab_sim._prng import Prng, _splitmix64
 from netlab_sim._runtime.agents import agent_prng
 
 
@@ -346,7 +346,7 @@ def test_independent_instances_are_thread_local():
 def test_subprocess_hash_seed_does_not_change_streams():
     script = """
 import json
-from netlab_sim._prng import Prng
+from netlab_sim._base.prng import Prng
 from netlab_sim._runtime.agents import agent_prng
 state = None
 values = []

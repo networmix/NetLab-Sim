@@ -1,7 +1,7 @@
 """Tests for PriorityStore and PriorityItem."""
 
-from netlab_sim._core import Environment, Process, Timeout
-from netlab_sim._resources import PriorityItem, PriorityStore
+from netlab_sim._base.core import Environment, Process, Timeout
+from netlab_sim._base.resources import PriorityItem, PriorityStore
 
 
 class TestPriorityStoreOrder:

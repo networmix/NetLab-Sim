@@ -18,7 +18,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from netlab_sim._core import Environment  # noqa: E402
+from netlab_sim._base.core import Environment  # noqa: E402
 from netlab_sim._model import contracts as c  # noqa: E402
 from netlab_sim._model.network import Network  # noqa: E402
 from netlab_sim._runtime import simulation  # noqa: E402

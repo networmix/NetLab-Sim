@@ -4,11 +4,11 @@ from __future__ import annotations
 
 from typing import Any, Callable
 
-from netlab_sim import _core as core
+from netlab_sim._base import core
+from netlab_sim._base.rounds import Pipeline
 from netlab_sim._model import derive
 from netlab_sim._model.network import Network
 from netlab_sim._model.state import NetworkState
-from netlab_sim._rounds import Pipeline
 from netlab_sim._runtime.agents import AgentRuntime
 from netlab_sim._runtime.events import EventBus, Stats
 from netlab_sim._runtime.pipeline import build_kinds, dirty_everything

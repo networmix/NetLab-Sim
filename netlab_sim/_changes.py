@@ -7,7 +7,7 @@ from dataclasses import dataclass, field
 from fractions import Fraction
 from typing import Generic, Protocol, TypeVar
 
-from netlab_sim._core import SimTime
+from netlab_sim._base.core import SimTime
 
 _Fault = TypeVar('_Fault')
 _Interval = tuple[SimTime, SimTime] | None

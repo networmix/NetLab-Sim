@@ -2,7 +2,7 @@
 
 import pytest
 
-from netlab_sim._core import Environment
+from netlab_sim._base.core import Environment
 from netlab_sim._model.domains import RoutingDomain
 from netlab_sim._model.flows import FLUID, HASH
 from netlab_sim._model.igp import oracle_igp

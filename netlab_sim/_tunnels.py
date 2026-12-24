@@ -12,7 +12,7 @@ import netlab_model as nm  # pyright: ignore[reportMissingImports]
 
 from netlab_sim._adapter import MAX_MESHES
 from netlab_sim._agents.open_r import OpenRState, Publication, adjacencies
-from netlab_sim._core import SimTime
+from netlab_sim._base.core import SimTime
 from netlab_sim._model import srv6 as sr
 from netlab_sim._model.addressing import AddressFamily
 from netlab_sim._model.contracts import STATIC

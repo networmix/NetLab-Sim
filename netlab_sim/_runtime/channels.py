@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from math import isfinite
 from typing import Any
 
-from netlab_sim._core import SimTime
+from netlab_sim._base.core import SimTime
 from netlab_sim._model.addressing import MacAddress, is_link_local_v6
 from netlab_sim._model.contracts import Endpoint
 from netlab_sim._model.interfaces import EthernetNode, PortChannelNode, l3_usable

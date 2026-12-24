@@ -11,9 +11,9 @@ from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
-from netlab_sim._core import Environment, Process, Timeout
-from netlab_sim._exceptions import Interrupt
-from netlab_sim._resources import PreemptiveResource, Store
+from netlab_sim._base.core import Environment, Process, Timeout
+from netlab_sim._base.exceptions import Interrupt
+from netlab_sim._base.resources import PreemptiveResource, Store
 
 
 def _simulate(seed, n=2000):

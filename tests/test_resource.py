@@ -2,8 +2,8 @@
 
 import pytest
 
-from netlab_sim._core import Environment, Process, Timeout
-from netlab_sim._resources import Resource
+from netlab_sim._base.core import Environment, Process, Timeout
+from netlab_sim._base.resources import Resource
 
 
 class TestResourceRequestRelease:

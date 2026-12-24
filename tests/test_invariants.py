@@ -14,9 +14,8 @@ from collections import deque
 
 import pytest
 
-from netlab_sim import _core as core
-from netlab_sim import _resources as resources
-from netlab_sim._core import (
+from netlab_sim._base import core, resources
+from netlab_sim._base.core import (
     AllOf,
     AnyOf,
     Condition,
@@ -25,7 +24,7 @@ from netlab_sim._core import (
     Process,
     Timeout,
 )
-from netlab_sim._resources import (
+from netlab_sim._base.resources import (
     Container,
     FilterStore,
     PreemptiveResource,
@@ -311,11 +310,11 @@ def test_public_surface_is_the_model_time_frontend():
 @pytest.mark.parametrize(
     'owner, name',
     [
-        ('netlab_sim._core:Environment', 'timeout'),
-        ('netlab_sim._core:Environment', 'process'),
-        ('netlab_sim._core:Environment', 'event'),
-        ('netlab_sim._core:Environment', 'all_of'),
-        ('netlab_sim._core:Environment', 'any_of'),
+        ('netlab_sim._base.core:Environment', 'timeout'),
+        ('netlab_sim._base.core:Environment', 'process'),
+        ('netlab_sim._base.core:Environment', 'event'),
+        ('netlab_sim._base.core:Environment', 'all_of'),
+        ('netlab_sim._base.core:Environment', 'any_of'),
         ('netlab_sim._model.network:Network', '__getitem__'),
         ('netlab_sim._model.entities:Device', '__getitem__'),
         ('netlab_sim._model.entities:Interface', 'admin_down'),
@@ -328,8 +327,8 @@ def test_public_surface_is_the_model_time_frontend():
         ('netlab_sim._model.addressing', 'IPV4'),
         ('netlab_sim._model.addressing', 'IPV6'),
         ('netlab_sim._runtime.pipeline', 'SETTLED'),
-        ('netlab_sim._resources', 'StorePut'),
-        ('netlab_sim._resources', 'Request'),
+        ('netlab_sim._base.resources', 'StorePut'),
+        ('netlab_sim._base.resources', 'Request'),
     ],
 )
 def test_one_route_per_operation(owner, name):
@@ -421,19 +420,15 @@ def test_imports_keep_the_clock_and_work_rules_independent_of_the_network():
 
     root = Path(__file__).resolve().parents[1] / 'netlab_sim'
     allowed = {
-        '_exceptions': set(),
-        '_core': {'_exceptions'},
-        '_prng': set(),
-        '_rounds': {'_core', '_exceptions'},
-        '_resources': {'_core'},
-        '_changes': {'_core'},
+        '_base': {'_base'},
+        '_changes': {'_base'},
         '_admission': set(),
-        '_campaigns': {'_core'},
-        '_health': {'_core'},
+        '_campaigns': {'_base'},
+        '_health': {'_base'},
         '_operations': {'_admission', '_campaigns', '_health', 'netlab_model'},
-        '_model': {'_model', '_core', '_exceptions'},
-        '_runtime': {'_runtime', '_model', '_core', '_exceptions', '_prng', '_rounds'},
-        '_agents': {'_agents', '_model', '_core'},
+        '_model': {'_model', '_base'},
+        '_runtime': {'_runtime', '_model', '_base'},
+        '_agents': {'_agents', '_model', '_base'},
     }
     violations = []
     for path in sorted(root.rglob('*.py')):

@@ -53,8 +53,9 @@ from collections import deque
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any, Callable
 
-from netlab_sim import _core as core
-from netlab_sim._core import SimTime
+from netlab_sim._base import core
+from netlab_sim._base.core import SimTime
+from netlab_sim._base.rounds import COALESCE, Kind
 from netlab_sim._model import contracts as c
 from netlab_sim._model import derive
 from netlab_sim._model import forwarding as fw
@@ -68,7 +69,6 @@ from netlab_sim._model.state import (
     diff_pmap,
     validate_immutable,
 )
-from netlab_sim._rounds import COALESCE, Kind
 from netlab_sim._runtime.channels import (
     Wire,
     configured,

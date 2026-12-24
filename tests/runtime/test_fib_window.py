@@ -4,7 +4,7 @@ from dataclasses import replace
 
 import pytest
 
-from netlab_sim._core import Environment
+from netlab_sim._base.core import Environment
 from netlab_sim._model import contracts as c
 from netlab_sim._model.addressing import to_int
 from netlab_sim._model.igp import oracle_igp

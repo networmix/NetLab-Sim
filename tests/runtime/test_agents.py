@@ -5,7 +5,7 @@ from ipaddress import ip_address
 
 import pytest
 
-from netlab_sim._core import Environment
+from netlab_sim._base.core import Environment
 from netlab_sim._model import contracts as c
 from netlab_sim._model import forwarding as fw
 from netlab_sim._model import routing
@@ -422,7 +422,7 @@ def test_timers_reset_removal_and_stale_generation(monkeypatch):
 
 
 def test_same_time_loop_and_positive_delay_event_budget():
-    from netlab_sim._rounds import ConvergenceError
+    from netlab_sim._base.rounds import ConvergenceError
     from netlab_sim._runtime.simulation import BudgetExceeded
 
     loop = Plugin(paths=(('agents', 'test', 'state'),))

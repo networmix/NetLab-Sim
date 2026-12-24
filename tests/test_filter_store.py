@@ -1,7 +1,7 @@
 """Tests for FilterStore resource."""
 
-from netlab_sim._core import Environment, Process, Timeout
-from netlab_sim._resources import FilterStore
+from netlab_sim._base.core import Environment, Process, Timeout
+from netlab_sim._base.resources import FilterStore
 
 
 class TestFilteredGet:

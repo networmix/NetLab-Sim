@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from netlab_sim._core import SimTime
+from netlab_sim._base.core import SimTime
 from netlab_sim._model.state import record
 
 LINK_UP = 1

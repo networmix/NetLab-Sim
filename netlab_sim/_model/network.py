@@ -17,8 +17,8 @@ from contextlib import contextmanager
 from fractions import Fraction
 from typing import Any, Callable, Iterable, Iterator, Sequence, TypeVar
 
-from netlab_sim._core import SimTime
-from netlab_sim._exceptions import mark_published, published_failure
+from netlab_sim._base.core import SimTime
+from netlab_sim._base.exceptions import mark_published, published_failure
 from netlab_sim._model import derive, routing, srv6
 from netlab_sim._model.addressing import LOCAL_ADMIN_BASE, AddressFamily, mac_from_index
 from netlab_sim._model.contracts import (

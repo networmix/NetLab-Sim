@@ -42,7 +42,7 @@ import math
 from dataclasses import dataclass, field, replace
 from typing import Any
 
-from netlab_sim._core import SimTime
+from netlab_sim._base.core import SimTime
 from netlab_sim._model import contracts as c
 from netlab_sim._model.addressing import is_link_local_v6, mask_for
 from netlab_sim._model.routing import Nexthop, Route

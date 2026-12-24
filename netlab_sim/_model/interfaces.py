@@ -12,7 +12,7 @@ from enum import IntEnum
 from fractions import Fraction
 from typing import Callable
 
-from netlab_sim._core import SimTime
+from netlab_sim._base.core import SimTime
 from netlab_sim._model.addressing import AddressFamily, address_family
 from netlab_sim._model.links import LINK_UP, LinkOper
 from netlab_sim._model.state import PMap, empty_pmap, record

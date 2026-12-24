@@ -2,7 +2,7 @@
 
 import time
 
-from netlab_sim._core import Environment
+from netlab_sim._base.core import Environment
 from netlab_sim._model.igp import oracle_igp
 from netlab_sim._model.lpm import PrefixTable
 from netlab_sim._model.network import Network

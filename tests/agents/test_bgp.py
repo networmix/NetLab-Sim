@@ -13,7 +13,7 @@ import pytest
 
 from netlab_sim._agents import BgpAgent, BgpConfig
 from netlab_sim._agents.bgp import BgpState, Path, Update
-from netlab_sim._core import Environment
+from netlab_sim._base.core import Environment
 from netlab_sim._loads import loss_cause
 from netlab_sim._model import contracts as c
 from netlab_sim._model.addressing import to_int

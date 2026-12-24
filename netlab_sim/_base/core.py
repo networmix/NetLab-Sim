@@ -10,7 +10,7 @@ from heapq import heapify, heappop, heappush
 from itertools import count
 from typing import Any, Callable, Generator, Iterable, Iterator
 
-from netlab_sim._exceptions import EmptySchedule, Interrupt
+from netlab_sim._base.exceptions import EmptySchedule, Interrupt
 
 # ---------------------------------------------------------------------------
 # Constants

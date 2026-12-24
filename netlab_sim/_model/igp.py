@@ -14,7 +14,7 @@ import dataclasses
 import heapq
 from collections.abc import Collection
 
-from netlab_sim._core import SimTime
+from netlab_sim._base.core import SimTime
 from netlab_sim._model import derive
 from netlab_sim._model.addressing import AddressFamily, mask_for
 from netlab_sim._model.contracts import IGP, IGP_PROFILE

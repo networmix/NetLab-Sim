@@ -7,7 +7,7 @@ from collections import Counter
 
 import pytest
 
-from netlab_sim._core import Environment
+from netlab_sim._base.core import Environment
 from netlab_sim._model import forwarding as fw
 from netlab_sim._model.addressing import AddressFamily, to_int
 from netlab_sim._model.network import Network
