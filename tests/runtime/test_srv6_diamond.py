@@ -48,6 +48,9 @@ def test_timed_failover_preserves_old_program_and_visible_drops(backup):
         assert net.placement.delivered_total == 100e6
     else:
         assert dict(net.placement.dropped_by_reason) == {fw.POLICY_DOWN: 100e6}
+        # The policy still accounts for the traffic that it cannot carry.
+        (observation,) = net.placement.demands['d'].policies
+        assert observation.drops == ((fw.POLICY_DOWN, 'R1', 100e6),)
     # The zero-delivery interval is not overwritten by successful programming.
     assert any(
         event.time == 10 and dict(event.demand_delivered)['d'] == 0
@@ -100,6 +103,8 @@ def test_owner_blackhole_validates_rib_before_delayed_fib_programming():
     assert dict(net.placement.dropped_by_reason) == {'DROP_BLACKHOLE': 100e6}
     sim.run_until(12.1)
     assert dict(net.placement.dropped_by_reason) == {fw.POLICY_DOWN: 100e6}
+    (observation,) = net.placement.demands['d'].policies
+    assert observation.drops == ((fw.POLICY_DOWN, 'R1', 100e6),)
     assert any(
         e.time == 10 and e.strict_valid == () and e.basic_valid == ((0, 0),)
         for e in sim.timeline.select(kind=PolicyEvent)
