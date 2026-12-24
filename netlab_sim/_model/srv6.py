@@ -1810,6 +1810,11 @@ class _AgentPolicyValidator(_PolicyValidator):
             key = claim.owner, claim.sid, claim.length
             if key in self.claims and self.claims[key] != claim:
                 raise ValueError('conflicting SID claims in srdb_source view')
+            if claim.structure is None:
+                raise ValueError(
+                    f'the claim of {claim.owner} on SID {IPv6Address(claim.sid)} '
+                    'has no structure'
+                )
             self.claims[key] = claim
             self.sids.append(
                 (
@@ -1819,7 +1824,7 @@ class _AgentPolicyValidator(_PolicyValidator):
                         claim.length,
                         claim.behavior,
                         claim.flavors,
-                        claim.structure or UNCOMPRESSED,
+                        claim.structure,
                         interface=claim.interface
                         or (
                             f'sid:{claim.sid}/{claim.length}'

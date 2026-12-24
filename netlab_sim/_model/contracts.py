@@ -471,8 +471,9 @@ class RemoteSid:
     sid: int
     length: int
     behavior: int
-    flavors: int = 0
-    structure: Any = None
+    flavors: int
+    structure: Any
+    """``srv6.SidStructure``. Compression cannot be read off a bare address."""
     owner: str | None = None
     """Router id or advertised node name of the SID's owner."""
     adjacency_up: bool = True

@@ -69,6 +69,17 @@ def literal_policy(routers):
     return policy(routers, lists=(sr.SegmentList((terminal.sid,)),)), terminal
 
 
+def test_a_claim_without_a_structure_is_refused():
+    """Read as uncompressed, it would put the policy down for a wrong reason."""
+    net, routers = diamond()
+    policy(routers)
+    view = claims(routers)
+    bare = tuple(replace(sid, structure=None) for sid in view.sids)
+    publish(net, replace(view, sids=bare))
+    with pytest.raises(ValueError, match='^the claim of R1 on SID 5f00:.* has no str'):
+        routers['R1'].configure(srdb_source=('agent', 'ls'))
+
+
 def test_empty_agent_view_does_not_use_oracle():
     net, routers = diamond(compressed=False)
     p, _ = literal_policy(routers)

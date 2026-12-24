@@ -28,7 +28,9 @@ def test_commit_time_sr_validation_rejects_only_its_journal(malformed):
     policy(routers)
     bad = True
     calls = []
-    claim = c.RemoteSid(A('2001:db8:ffff::1'), 128, srv6.END, owner='remote')
+    claim = c.RemoteSid(
+        A('2001:db8:ffff::1'), 128, srv6.END, 0, srv6.UNCOMPRESSED, owner='remote'
+    )
     view = c.SrDbView(
         (claim, replace(claim, behavior=srv6.END_DT46))
         if not malformed
