@@ -2,11 +2,22 @@
 
 ## Unreleased
 
+### Added
+
+- Time questions can roll out attribute changes in stages, pause on
+  unhealthy targets and roll back through a maintenance plan. Runs record
+  installations, interruptions and failures tied to installed values.
+  See [campaigns](docs/reference.md#campaigns).
+- Plans can limit simultaneous jobs with `max_parallel`, check `require`
+  before starting and use `phases: []` for work that leaves traffic up.
+
 ### Fixed
 
 - A maintenance gate now checks a later phase that takes another rail
   down even when the link stays up. An additional cut in that phase can
   block the work.
+- Admission retries at a demand boundary shifted by a third or later
+  health phase when that phase moves with the proposed start.
 
 ### Changed
 

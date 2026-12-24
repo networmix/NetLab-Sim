@@ -724,6 +724,10 @@ previous one at its `after` offset from the start. Map-form maintenance
 runs one task per study from zero, bypassing admission and windows.
 Group monitors remain active.
 
+The plan's `max_parallel` counts running jobs. A live update with
+`phases: []` takes one place and leaves the target in service. The
+plan's `require` checks the current group bounds before admission.
+
 Pending tasks and automatic withdrawals share a queue. Work becomes ready
 at its first fitting window and a withdrawal when its timer expires.
 Earlier readiness wins, then `order` breaks ties. Tasks respect domain
@@ -762,8 +766,9 @@ Its `GateRequest` gives the question names, exact `time`, current `case`,
 work already `admitted` at this instant, and the `candidate`. The latter
 is `None` when checking running work after a change. The projection
 includes the proposed start, all known phases, reactions and returns.
-Active faults persist to the horizon in the projection. A check cannot
-use a sampled repair time. A task that cannot finish or leaves a new
+Active faults persist to the horizon in the projection unless a projected
+installation removes a matching fault. A check cannot use a sampled
+repair time. A task that cannot finish or leaves a new
 reaction deadline beyond the horizon waits. Unrelated deadlines beyond
 the horizon do not prevent admission.
 
@@ -782,6 +787,57 @@ A refusal sets `gate_refused` and ends coverage before that instant.
 The result keeps the diagnostics and covered measurements. An exception
 from the callback propagates unchanged. The standalone command refuses
 a plan requiring an external callback.
+
+When the gate supplies known changes in demand, Sim tests projected
+states at those changes too. If a phase would start Δ seconds after
+admission and demand changes at B, the next opportunity can be B − Δ.
+This includes later phases of a health reaction caused by the task.
+For example, a drain that softens after 10 seconds can let work start
+at 2 when peak demand ends at 12. For another job's completion, Sim
+waits for the actual event. An interruption can change that deadline.
+
+### Campaigns
+
+A campaign sets desired attribute values on successive groups of targets.
+The plan selected through `via` supplies the windows, duration, phases
+and admission rules. A target can run one installation at a time.
+The job takes all eligible changes for that target and plan at its
+start. Only completion changes the installed values. A later campaign
+can take over a field while the job runs. Sim checks what still needs
+installing after completion. A new failure of the target interrupts
+the job and leaves the old values in place.
+
+At equal readiness and plan rank, the earlier campaign goes first.
+Within one campaign, `first` and `any` give the selection order.
+Unordered targets or campaigns with the same start can cause a
+`disputed` result if they compete for the last place.
+
+Each stage must meet its `done` threshold for the full `hold`.
+A sick campaign pauses new installations. If it stays sick for the
+stage's `rollback.after`, it closes. A later campaign that owns the
+field and can install takes precedence, even while waiting for a window.
+Otherwise the closing campaign's rollback plan restores the last value
+actually installed here by a campaign that remains open, or the initial
+value. This can restore a version that previously failed on this target.
+An earlier campaign that never installed its version here must still
+schedule its own installation. A recovery can cancel a waiting rollback
+with `task_withdrawn`. A rollback already running keeps its assignment.
+
+Failures tied to values see all installations completed at that instant.
+A `while: matches` failure clears when the target stops matching.
+A timed repair continues across replacement. The same uninterrupted
+exposure cannot trigger another failure after repair. Reinstallation
+starts a new exposure even during repair. Sim checks campaign health
+after applying simultaneous repairs and failures. A failed target can
+skip its gate, subject to the other admission rules. A queued replacement
+that clears a matching failure can satisfy `min_up` for the group.
+Gate projections freeze campaign decisions and introduce no new failures.
+
+The event log records values in `task_start` and `task_end`, interruptions,
+withdrawn waits and changes in campaign health. The same target may finish
+several jobs. After `netlab_model.attach`, the run's `campaigns` give stage
+and health histories. Its `values` give counts by field over time, the
+peak number of distinct values (`most`) and its total duration (`most_time`).
 
 ### Standalone command
 

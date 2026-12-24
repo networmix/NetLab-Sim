@@ -148,6 +148,9 @@ Use `-r -` to write the answer to stdout. [Standalone command options](https://g
   several plans. A gate can check group health
   or ask a caller to test static questions throughout a proposed task,
   including cuts that matter only if another component fails.
+  A campaign can install a version in stages, pause on unhealthy targets
+  and roll back. Track which versions coexist and for how long.
+  [Campaigns](docs/reference.md#campaigns) ·
   [Maintenance and gates](docs/reference.md#maintenance-and-gates) ·
   [Run and build models from the command line](https://github.com/networmix/NetLab/blob/v0.9.0/README.md#run-and-build-models-from-the-command-line)
 

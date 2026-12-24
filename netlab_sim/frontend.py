@@ -223,6 +223,7 @@ def run(
                     event_budget,
                     baseline_iterations,
                     collector,
+                    (study_index, run_index),
                 )
                 if collector is not None and collector.exceeded:
                     limit_context = context
@@ -362,6 +363,7 @@ def _run_one(
     event_budget: int | None,
     baseline_iterations: int,
     collector: LoadCollector | None,
+    indices: tuple[int, int],
 ) -> tuple[nm.TimeRunResult, tuple[tuple[_Direction, nm.RecordValue], ...]]:
     """Return one run's time tables and the last covered interval's loads."""
     scheduler = None
@@ -448,7 +450,7 @@ def _run_one(
         if stop_reason is not None:
             return result('incomplete_baseline', Fraction(0)), ()
     model.require_routing_timers(sim)
-    scheduler = model.schedule(sim, timed, state, gate, tunnels)
+    scheduler = model.schedule(sim, timed, state, gate, tunnels, indices)
     if tunnels is not None:
         tunnels.start()
     leaves = tuple((flow.demand, flow.expansion) for flow in model.flows)

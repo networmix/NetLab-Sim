@@ -23,7 +23,8 @@ from netlab_sim._agents import (
     TunnelSteering,
 )
 from netlab_sim._agents.open_r import TimerError
-from netlab_sim._changes import Changes
+from netlab_sim._campaigns import Campaigns, ValueFaults
+from netlab_sim._changes import Batch, Changes
 from netlab_sim._core import SimTime
 from netlab_sim._model import derive
 from netlab_sim._model import forwarding as fw
@@ -1102,9 +1103,10 @@ class ModelNetwork:
         timed: nm.TimedRun,
         state: int,
         gate: Gate | None,
-        tunnels: TunnelControl | None = None,
+        tunnels: TunnelControl | None,
+        indices: tuple[int, int],
     ) -> _Schedule:
-        return _Schedule(self, sim, timed, state, gate, tunnels)
+        return _Schedule(self, sim, timed, state, gate, tunnels, indices)
 
     def forget(
         self,
@@ -1243,7 +1245,8 @@ class _Schedule:
         run: nm.TimedRun,
         state: int,
         gate: Gate | None,
-        tunnels: TunnelControl | None = None,
+        tunnels: TunnelControl | None,
+        indices: tuple[int, int],
     ) -> None:
         self.model, self.sim, self.gate = model, sim, gate
         self.tunnels = tunnels
@@ -1261,15 +1264,36 @@ class _Schedule:
         self.operations: Operations | None = None
         self.actions: list[tuple[Action, nm.EffectiveTimeCase | None]] = []
         self.competition: dict[tuple, tuple[int, frozenset[int]]] = {}
-        if model.time.maintenance or model.time.groups:
+        campaigns = None
+        self.faults = None
+        if model.time.campaigns:
+            campaigns = Campaigns(
+                model.time.campaigns,
+                model.time.fields,
+                model.request.run_stages(*indices),
+            )
+            self.faults = ValueFaults(
+                model.request.run_value_faults(*indices),
+                len(model.time.fields),
+                self.changes.horizon,
+            )
+        if model.time.maintenance or model.time.groups or campaigns:
             alone = (
                 model.request.states[state].tasks[0] if model.time.task_alone else None
             )
             self.operations = Operations(
-                model.time, self.resolver, alone, gate, self._stage
+                model.time, self.resolver, alone, gate, self._stage, campaigns
             )
-            if not model.time.groups and not any(
-                p.gate or p.gate_policies for p in model.time.maintenance
+            if (
+                not campaigns
+                and not model.time.groups
+                and not any(
+                    p.gate
+                    or p.gate_policies
+                    or p.max_parallel is not None
+                    or any(t.bounds for t in p.tasks)
+                    for p in model.time.maintenance
+                )
             ):
                 for k, task in self.operations.tasks.items():
                     usage = (
@@ -1327,7 +1351,7 @@ class _Schedule:
 
     def _change_rows(self, instant, subjects, diff) -> None:
         position = self._position(instant)
-        for i, (element, kind, cause) in enumerate(subjects):
+        for i, (element, kind, cause, details) in enumerate(subjects):
             self.events.append(
                 Event(
                     instant,
@@ -1337,6 +1361,7 @@ class _Schedule:
                     cause,
                     diff,
                     batch=position if i else None,
+                    details=details,
                 )
             )
 
@@ -1397,7 +1422,7 @@ class _Schedule:
         )
         self._change_rows(
             instant,
-            ((element, kind, cause) for element, kind, _, _, _, cause in causes),
+            ((element, kind, cause, None) for element, kind, _, _, _, cause in causes),
             diff,
         )
         self._broken_tunnels(instant, before)
@@ -1546,7 +1571,10 @@ class _Schedule:
                 )
                 self._change_rows(
                     instant,
-                    (({'task': a.identity}, a.kind, a.identity[0]) for a in rows),
+                    (
+                        ({'task': a.identity}, a.kind, a.identity[0], a.details)
+                        for a in rows
+                    ),
                     self._transition(last, defer=action.kind == 'task_end'),
                 )
                 i = stop
@@ -1577,16 +1605,32 @@ class _Schedule:
                     reason=action.reason,
                     phase=action.phase,
                     breaches=action.breaches,
+                    details=action.details,
                 )
             )
             i = stop
         self.actions.clear()
         self._broken_tunnels(instant, before)
 
-    def _finish(self, instant: Fraction) -> None:
-        assert self.operations is not None
-        self.operations.finish(instant)
+    def _finish(self, instant: Fraction, batch: Batch[nm.TimedFault]) -> None:
+        ops = self.operations
+        assert ops is not None
+        ops.finish(instant)
         self._publish(instant)
+        if self.faults is not None:
+            # Static intervals have positive IDs. Keep a separate key per
+            # bound value fault, even when two have identical causes.
+            ended, starts, wake = self.faults.advance(instant, ops.values)
+            for i in ended:
+                key = -1 - i
+                ops.matches.pop(id(self.active[key]))
+                batch.faults.append(('end', key, self.active[key], None))
+            for i, interval in starts.items():
+                source = self.faults.faults[i]
+                fault = source.at(*interval)
+                ops.matches[id(fault)] = source
+                batch.faults.append(('start', -1 - i, fault, None))
+            self.changes.work(wake)
 
     def _advance(self, instant: Fraction) -> None:
         ops = self.operations

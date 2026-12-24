@@ -74,9 +74,12 @@ class Changes(Generic[_Fault]):
         self._at(Fraction(at)).offers = timeline
 
     def take(
-        self, instant: Fraction, finish: Callable[[Fraction], None] | None
+        self,
+        instant: Fraction,
+        finish: Callable[[Fraction, Batch[_Fault]], None] | None,
     ) -> Batch[_Fault]:
         # A completion can still add a fault at this instant.
-        if finish is not None and self._pending[instant].wakes_work:
-            finish(instant)
+        batch = self._pending[instant]
+        if finish is not None and batch.wakes_work:
+            finish(instant, batch)
         return self._pending.pop(instant)

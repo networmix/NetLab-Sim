@@ -54,6 +54,8 @@ class Ticket:
     key: int
     ready: Fraction
     rank: tuple[RankValue, ...]
+    # Start, campaign index and optional selection order within that campaign.
+    campaign: tuple = ()
 
 
 class Contention(Exception):
@@ -73,6 +75,18 @@ def _ordered(a: tuple, b: tuple) -> bool:
     return False
 
 
+def _decided(a: tuple, b: tuple) -> bool:
+    """Selection order breaks a tie only between targets of the same campaign."""
+    if a[0] != b[0] or _ordered(a[1], b[1]):
+        return True
+    left, right = a[2], b[2]
+    if not left or not right or a[1] != b[1]:
+        return False
+    if left[0] != right[0]:
+        return True
+    return bool(left[1] == right[1] and left[2] and right[2] and left[2] != right[2])
+
+
 _Reason = TypeVar('_Reason')
 
 
@@ -89,18 +103,13 @@ def admit(
     Test a denied action before all tied winners at once. Two independent
     winners can each fill a different limit that the action would need.
     """
-    ranks = {t.key: (t.ready, rank_key(t.rank)) for t in tickets}
+    ranks = {t.key: (t.ready, rank_key(t.rank), t.campaign) for t in tickets}
     queue = sorted(ranks, key=ranks.__getitem__)
     winners: list[int] = []
     for key in queue:
         reason = denied(key)
-        ready, rank = ranks[key]
         if reason:
-            peers = tuple(
-                w
-                for w in winners
-                if ranks[w][0] == ready and not _ordered(rank, ranks[w][1])
-            )
+            peers = tuple(w for w in winners if not _decided(ranks[w], ranks[key]))
             if peers and not without(key, frozenset(peers)):
                 raise Contention((*peers, key))
             wait(key, reason)

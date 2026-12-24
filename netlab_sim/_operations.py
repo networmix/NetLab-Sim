@@ -1,7 +1,8 @@
 """Advance bound maintenance and group health on the same model clock.
 
 The operator's forecast uses the same phase, health and limit transitions as
-the live calendar. It freezes current faults and cannot start another job.
+the live calendar. It can finish a replacement and clear a matching fault, but cannot draw
+a future fault or start another job.
 """
 
 from __future__ import annotations
@@ -14,7 +15,7 @@ from fractions import Fraction
 import netlab_model as nm  # pyright: ignore[reportMissingImports]
 
 from netlab_sim._admission import Contention, Ticket, admit, opening
-from netlab_sim._campaigns import Campaigns
+from netlab_sim._campaigns import Campaigns, releases
 from netlab_sim._health import HealthClock
 
 
@@ -63,6 +64,7 @@ class _Running:
     committed: bool
     # Frozen at admission. Each entry sets a (target, field) to a value index.
     assignments: tuple[tuple[tuple[int, int], int], ...] = ()
+    history: tuple[tuple[tuple[int, int], tuple[int, ...]], ...] = ()
 
 
 def _reading(breach: nm.Breach) -> dict[str, nm.RecordValue]:
@@ -89,6 +91,7 @@ class Operations:
         alone: tuple | None,
         gate: Gate | None,
         emit: Callable[[Action], None],
+        campaigns: Campaigns | None = None,
     ):
         self.time = time
         self.resolver = resolver
@@ -111,13 +114,38 @@ class Operations:
                     key = len(self.clocks) + len(self.tasks)
                     self.tasks[key] = task
                     self.plans[key] = plan
-        # Only campaign jobs can leave the queue without starting.
-        self.campaigns: Campaigns | None = None
+        self.campaigns = campaigns
+        self.observed: tuple[nm.TimedFault, ...] = ()
+        # Equal faults may have different lifetimes. Follow the instance
+        # through projection so only a matching replacement releases it.
+        self.matches: dict[int, nm.ValueFault] = {}
         self.pairs: dict[int, tuple[int, int]] = {}
+        if campaigns is not None:
+            self.values.update(campaigns.initial)
+            ids = {p.name: i for i, p in enumerate(time.maintenance)}
+            for k, task in self.tasks.items():
+                if self.plans[k].campaign:
+                    assert task.target is not None
+                    self.pairs[k] = ids[self.plans[k].name], task.target
         self.pending = set(self.tasks)
+        self.pending.difference_update(self.pairs)
         self.recovering: set[int] = set()
         self.running: dict[int, _Running] = {}
         self.ready: dict[int, Fraction] = {}
+        if campaigns is not None:
+            origins = {}
+            for spec in campaigns.specs:
+                for stage in spec.stages:
+                    for via in (stage, stage.rollback):
+                        if via is not None:
+                            for p in via.plans:
+                                if p is not None:
+                                    origins.setdefault(p, Fraction(spec.start))
+            for k, (p, _) in self.pairs.items():
+                if p in origins:
+                    first = self._opening(k, origins[p])
+                    if first is not None:
+                        self.ready[k] = first
         self.last_wait: dict[int, nm.RecordValue] = {}
         self.rejected: dict[int, tuple[tuple, nm.RecordValue]] = {}
         self.wake: Fraction | None = None
@@ -140,9 +168,20 @@ class Operations:
         phase: int | None = None,
         reason: nm.RecordValue | None = None,
         breaches=(),
+        assignments=(),
     ) -> None:
         if not self.forecast:
-            event = Action(self.now, kind, self.identity(key), phase, reason, breaches)
+            details = None
+            if assignments:
+                fields = self.time.fields
+                details = {
+                    'set': {
+                        fields[f].name: fields[f].forms[v] for (_, f), v in assignments
+                    }
+                }
+            event = Action(
+                self.now, kind, self.identity(key), phase, reason, breaches, details
+            )
             observation = kind in ('task_wait', 'health_wait', 'task_withdrawn')
             if not observation or key in self.pairs:
                 self.history.setdefault(key, []).append(event)
@@ -186,7 +225,7 @@ class Operations:
         # A first phase can immediately replace the last cause of a
         # violation. Defer recording that recovery until admissions finish.
         can_replace = before_admission and any(
-            self.tasks[k].phases[0].down for k in self.pending
+            self.tasks[k].phases and self.tasks[k].phases[0].down for k in self.pending
         )
         readings = self.resolver.broken(self.active, self._work())
         for i, (clock, broken) in enumerate(zip(self.clocks, readings, strict=True)):
@@ -257,14 +296,48 @@ class Operations:
             if part is None:
                 break
             parts.append(part)
+        if key in self.pairs:
+            assert self.campaigns is not None
+            priority = self.campaigns.priority.get(self.pairs[key])
+            if priority is not None:
+                start, c, stage, position = priority
+                if c is None:
+                    return Ticket(key, ready, tuple(parts), (start, -1, ()))
+                order = (
+                    (stage, position)
+                    if self.campaigns.specs[c].stages[stage].ordered
+                    else ()
+                )
+                return Ticket(key, ready, tuple(parts), (start, c, order))
         return Ticket(key, ready, tuple(parts))
+
+    def _opening(self, k: int, now: Fraction) -> Fraction | None:
+        windows = self.plans[k].windows
+        if windows is None:
+            return now
+        return min(
+            (
+                start
+                for w in windows
+                if (
+                    start := opening(
+                        now,
+                        Fraction(self.tasks[k].duration),
+                        Fraction(w.start),
+                        Fraction(w.end),
+                        None if w.period is None else Fraction(w.period),
+                    )
+                )
+                is not None
+            ),
+            default=None,
+        )
 
     def _jobs(self, returned: set[int]) -> list[Ticket]:
         tickets = []
         for k in sorted(
             self.pending, key=lambda k: nm.task_order(self.tasks[k].identity)[1:]
         ):
-            task = self.tasks[k]
             if k in self.pairs and self.campaigns is not None:
                 paused = self.campaigns.paused.get(self.pairs[k])
                 if paused is not None:
@@ -272,23 +345,7 @@ class Operations:
                     continue
             windows = self.plans[k].windows
             if windows is not None and not self.alone:
-                at = min(
-                    (
-                        start
-                        for w in windows
-                        if (
-                            start := opening(
-                                self.now,
-                                Fraction(task.duration),
-                                Fraction(w.start),
-                                Fraction(w.end),
-                                None if w.period is None else Fraction(w.period),
-                            )
-                        )
-                        is not None
-                    ),
-                    default=None,
-                )
+                at = self._opening(k, self.now)
                 if at != self.now:
                     if at is not None:
                         self._schedule(at)
@@ -334,10 +391,44 @@ class Operations:
                 )
         return None
 
+    def _replacing(self) -> tuple[nm.TimedFault, ...]:
+        if not self.matches or self.campaigns is None:
+            return ()
+        future = self.values.copy()
+        for patch in self.campaigns.patches.values():
+            future.update(patch)
+        return tuple(f for f in self.active if self._releases(f, future))
+
+    def _releases(self, f, values):
+        source = self.matches.get(id(f))
+        return source is not None and releases(
+            source, range(len(self.time.fields)), values
+        )
+
     def _denied(self, k: int) -> nm.RecordValue | None:
+        if k in self.pairs:
+            _, target = self.pairs[k]
+            if any(self.pairs[j][1] == target for j in self.running if j in self.pairs):
+                return dict(kind='busy')
+        if k in self.tasks:
+            limit = self.plans[k].max_parallel
+            if (
+                limit is not None
+                and sum(self.plans[j] is self.plans[k] for j in self.running) >= limit
+            ):
+                return dict(kind='parallel', plan=self.plans[k].name, limit=limit)
         reason = self._limit(k)
         if reason or k not in self.tasks or self.alone:
             return reason
+        task = self.tasks[k]
+        if task.bounds:
+            unmet = self.resolver.unmet(
+                task, self.active, self._work(), replacing=self._replacing()
+            )
+            if unmet:
+                return dict(kind='require', **_reading(unmet[0]))
+        if k in self.pairs and self.resolver.failed(task, self.active):
+            return None
         return self.blocked or self._audit(k)
 
     def _start(self, k: int) -> None:
@@ -345,8 +436,17 @@ class Operations:
         if k in self.tasks:
             self.pending.remove(k)
             task = self.tasks[k]
-            self.running[k] = _Running(self.now, 0, task.phases[0].down)
-            self._record(k, 'task_start')
+            assignments = ()
+            history = ()
+            if k in self.pairs:
+                assert self.campaigns is not None
+                assignments = self.campaigns.patches[self.pairs[k]]
+                history = tuple(
+                    (pair, self.campaigns.proposed[pair]) for pair, _ in assignments
+                )
+            down = bool(task.phases and task.phases[0].down)
+            self.running[k] = _Running(self.now, 0, down, assignments, history)
+            self._record(k, 'task_start', assignments=assignments)
         else:
             self.clocks[k].start(self.now)
             self._record(k, 'health_phase', phase=0)
@@ -360,13 +460,21 @@ class Operations:
 
     def finish(self, instant: Fraction) -> None:
         self.now = instant
+        installed = False
         for k, run in tuple(self.running.items()):
             if run.start + self.tasks[k].duration <= self.now:
                 del self.running[k]
                 if run.assignments:
                     self.values.update(run.assignments)
+                    if not self.forecast and self.campaigns is not None:
+                        self.campaigns.history.update(run.history)
+                    installed = True
                 self.changed = True
-                self._record(k, 'task_end')
+                self._record(k, 'task_end', assignments=run.assignments)
+        if installed and self.forecast and self.matches:
+            self.active = tuple(
+                f for f in self.active if not self._releases(f, self.values)
+            )
 
     def _advance_work(self) -> set[int]:
         review: set[int] = set()
@@ -376,9 +484,7 @@ class Operations:
             run = self.running[k]
             index = run.phase + 1
             down = self.tasks[k].phases[index].down
-            self.running[k] = _Running(
-                run.start, index, run.committed or down, run.assignments
-            )
+            self.running[k] = replace(run, phase=index, committed=run.committed or down)
             self._record(k, 'task_phase', phase=index)
             review.discard(k)
 
@@ -395,6 +501,8 @@ class Operations:
         ) -> nm.RecordValue | None:
             # At simultaneous shutdowns, only earlier winners can take
             # capacity away from the candidate. Keep the candidate's clock.
+            if k in self.pairs and self.resolver.failed(self.tasks[k], self.active):
+                return None
             return self._audit(k, frozenset(review - {k}) | without)
 
         for k, run in tuple(self.running.items()):
@@ -442,6 +550,18 @@ class Operations:
                 )
             )
 
+        if self.active != self.observed:
+            for k in tuple(self.running):
+                if k not in self.pairs:
+                    continue
+                task = self.tasks[k]
+                if self.resolver.failed(task, self.active) and not self.resolver.failed(
+                    task, self.observed
+                ):
+                    del self.running[k]
+                    self.changed = True
+                    self._record(k, 'task_interrupt')
+            self.observed = self.active
         delay = c.advance(
             self.now, self.values, self.resolver.broken(self.active, ()), emit
         )
@@ -514,6 +634,11 @@ class Operations:
         trial.last_wait = self.last_wait.copy()
         trial.clocks = [copy(c) for c in self.clocks]
         trial.active = tuple(replace(f, end=horizon) for f in self.active)
+        trial.matches = {
+            id(clone): self.matches[id(old)]
+            for old, clone in zip(self.active, trial.active, strict=True)
+            if id(old) in self.matches
+        }
         return trial
 
     def _overrun(
@@ -585,7 +710,16 @@ class Operations:
             policies = self.plans[key].gate_policies
             if policies:
                 watched = self._touched(key, policies, ())
-        questions = {q for k in works for q in self.plans[k].gate}
+        questions = {
+            q
+            for k in works
+            if self.plans[k].gate
+            and (
+                k not in self.pairs
+                or not self.resolver.failed(self.tasks[k], self.active)
+            )
+            for q in self.plans[k].gate
+        }
         # Beside other work a task can take a member that it does not take alone.
         concerned = bool(questions or watched)
         if not concerned and not (policies and others):
@@ -632,7 +766,9 @@ class Operations:
                 down = tuple(
                     k
                     for k, run in trial.running.items()
-                    if k != key and self.tasks[k].phases[run.phase].down
+                    if k != key
+                    and self.tasks[k].phases
+                    and self.tasks[k].phases[run.phase].down
                 )
                 if down not in joint:
                     joint[down] = self._touched(key, policies, down)
@@ -680,7 +816,7 @@ class Operations:
                     down_tasks = tuple(
                         k
                         for k, run in trial.running.items()
-                        if self.tasks[k].phases[run.phase].down
+                        if self.tasks[k].phases and self.tasks[k].phases[run.phase].down
                     )
                     state = case, trial.active, down_tasks, tuple(trial.values.items())
                     if state not in projected:

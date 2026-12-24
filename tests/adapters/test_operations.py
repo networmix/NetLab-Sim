@@ -18,6 +18,7 @@ def task(plan, member, duration, rank=(), phases=None):
     return Row(
         identity=(plan, 'nodes', member),
         duration=duration,
+        bounds=(),
         rank=rank,
         phases=phases or (phase(),),
     )
@@ -25,7 +26,12 @@ def task(plan, member, duration, rank=(), phases=None):
 
 def plan(name, tasks, windows=None, gate=(), policies=()):
     return Row(
-        name=name, tasks=tasks, windows=windows, gate=gate, gate_policies=policies
+        name=name,
+        tasks=tasks,
+        windows=windows,
+        gate=gate,
+        gate_policies=policies,
+        max_parallel=None,
     )
 
 
@@ -557,6 +563,9 @@ def test_forecast_uses_mean_boundaries_and_retries_only_the_relevant_gate(monkey
 def test_forecast_applies_only_the_trials_pending_installations():
     ops, _ = calendar(Counts(), [plan('os', [task('os', 'a', 5)])])
     ops.advance(Fraction(0), ())
+    ops.time.fields = (
+        Row(name='attrs.version', forms=tuple({'value': i} for i in range(3))),
+    )
     ops.values[0, 0] = 1
     ops.running[0] = replace(ops.running[0], assignments=(((0, 0), 2),))
     trial = ops._projection(Fraction(20))
