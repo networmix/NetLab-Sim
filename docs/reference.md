@@ -224,8 +224,8 @@ still returns a time result and marks covered capture offsets
 
 ### Open/R in a model
 
-Use a version of NetLab-Model that reads `open_r`. In a domain with BGP,
-write the following to route between loopbacks within each AS.
+In a domain with BGP, write the following to route between loopbacks within
+each AS.
 
 ```yaml
 domains:
@@ -641,8 +641,7 @@ included. A missing weight refuses the question with the router, link, time
 and failed elements. A zero weight sends no traffic on that hop. When all
 installed weights at a router are zero, traffic reaching it is lost there.
 
-BGP questions need a NetLab-Model that reads `routing: bgp`. A link between two
-ASes needs capacity in both directions.
+A link between two ASes needs capacity in both directions.
 
 Sim refuses automatic quantum planning, multiple domains,
 pinned routing, TE routing outside a mesh, multi-end `combine` demands, binding controlled admission,

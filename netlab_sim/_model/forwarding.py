@@ -130,7 +130,8 @@ class Fib:
 
 
 NeighborKey = tuple[str, int, int]
-"""``(interface name, address_int)``; link-local entries are scoped by the interface."""
+"""``(interface name, address family, address_int)``: the family tells equal numbers
+apart, and the interface scopes link-local addresses."""
 
 
 @record
