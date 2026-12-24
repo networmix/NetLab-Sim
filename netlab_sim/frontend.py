@@ -201,8 +201,13 @@ def run(
                     context['control'] = True
                 if collector is not None:
                     collector.start_run()
+                bound = adapter
+                if request.demands.drawn_scales:
+                    bound = adapter.with_amounts(
+                        request.run_amounts(study_index, run_index)
+                    )
                 row, carried = _run_one(
-                    adapter,
+                    bound,
                     timed,
                     study.cases.causes[timed.case],
                     context,

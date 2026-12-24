@@ -4,6 +4,8 @@
 
 ### Changed
 
+- Each time run uses its own demand draw throughout the run. The same
+  whole units feed delivery, loss and forwarding captures.
 - Model time questions use group `health` policies in place of
   `mitigation_time`. A continuous violation can span several causes.
   Runs report unhealthy intervals, withdrawals and the first broken bounds.

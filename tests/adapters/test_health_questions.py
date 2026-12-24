@@ -229,3 +229,51 @@ def test_two_down_spines_leave_four_of_six_members_up():
     assert row.health[0]['drained'] == ((60, 600, 0),)
     del doc['health']
     assert answer(doc)[0] == 48000
+
+
+def test_changed_offer_rounds_once_without_mutating_the_baseline():
+    from fractions import Fraction
+
+    from netlab_sim._adapter import ModelNetwork
+
+    doc = network()
+    del doc['health'], doc['failures'], doc['questions']['q']['outages']
+    doc['units']['resolution'] = 2
+    doc['network']['nodes']['c'] = {}
+    doc['network']['links']['ac'] = {'ends': ['a', 'c'], 'capacity': 10}
+    doc['demands']['d'].update(destination=['b', 'c'], mode='pairwise')
+    model = nm.build_model(doc)
+    baseline = ModelNetwork(nm.ask(model, 'q'))
+    drawn = baseline.with_amounts((Fraction(49, 4),))
+    assert [f.units for f in drawn.flows] == [4, 3]
+    assert [f.units for f in baseline.flows] == [4, 4]
+    assert [drawn.network.state.demands[f.id].rate for f in drawn.flows] == [4, 3]
+    assert [baseline.network.state.demands[f.id].rate for f in baseline.flows] == [4, 4]
+
+
+def test_one_offer_per_run_even_across_outages():
+    from math import ceil
+
+    from netlab_sim.frontend import Outputs
+
+    doc = network()
+    del doc['health']
+    doc['demands']['d']['scale'] = {
+        'distribution': 'lognormal',
+        'mean': 1,
+        'sigma': 0.3,
+    }
+    doc['questions']['q'].update(iterations=6, seed=11)
+    model = nm.build_model(doc)
+    request = nm.ask(model, 'q')
+    result = run(request, outputs=Outputs(delivery=True))
+    (study,) = nm.attach(model, request, result).studies
+    offers = []
+    for i, row in enumerate(study.runs):
+        (amount,) = request.run_amounts(0, i)
+        offers.append(ceil(amount))
+        assert {r['offered'] for r in row.delivery} == {ceil(amount)}
+        assert row.loss[0]['volume'] == 9 * max(0, ceil(amount) - 10) + 3 * max(
+            0, ceil(amount) - 20
+        )
+    assert len(set(offers)) > 1

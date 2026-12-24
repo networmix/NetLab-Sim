@@ -4,10 +4,12 @@ from __future__ import annotations
 
 from collections import defaultdict
 from collections.abc import Iterable, Iterator
+from copy import copy
 from dataclasses import dataclass
 from fractions import Fraction
 from heapq import heapify, heappop, heappush
 from ipaddress import IPv4Address, IPv6Address
+from math import ceil
 from typing import TYPE_CHECKING, NoReturn, cast
 
 import netlab_model as nm  # pyright: ignore[reportMissingImports]
@@ -316,16 +318,7 @@ class ModelNetwork:
                     tuple(max(1, metric) for metric in metrics),
                 )
                 self.ports[interface] = wires[row]
-            for flow in self.flows:
-                native.add_demand(
-                    flow.id,
-                    self.device_names[flow.source],
-                    str(IPv4Address(self.address(flow))),
-                    flow.units,
-                    priority=flow.priority,
-                    dscp=flow.mesh,
-                    claim=flow.id.split('/')[0],
-                )
+            self._install_flows(native)
         self.wires = wires
         if self.open_r:
             self._add_open_r(native)
@@ -766,9 +759,36 @@ class ModelNetwork:
             rule='rule-refused',
         )
 
-    def _flows(self) -> Iterator[Flow]:
+    def _install_flows(self, native: Network) -> None:
+        for flow in self.flows:
+            native.add_demand(
+                flow.id,
+                self.device_names[flow.source],
+                str(IPv4Address(self.address(flow))),
+                flow.units,
+                priority=flow.priority,
+                dscp=flow.mesh,
+                claim=flow.id.split('/')[0],
+            )
+
+    def with_amounts(self, amounts: tuple[nm.Number, ...]) -> ModelNetwork:
+        """Split one run's offer over the original leaves and fork only its demand."""
+        totals = tuple(ceil(Fraction(amount) / self.q) for amount in amounts)
+        flows = tuple(self._flows(totals))
+        if flows == self.flows:
+            return self
+        bound = copy(self)
+        bound.network = self.network.fork()
+        bound.flows = flows
+        with bound.network.batch():
+            bound._install_flows(bound.network)
+        return bound
+
+    def _flows(self, totals: tuple[int, ...] | None = None) -> Iterator[Flow]:
         columns = self.request.demands
         pairs = self.request.pairs
+        if totals is None:
+            totals = pairs.demand_units(self.q)
         total = 0
         demand_indices = {int(row): i for i, row in enumerate(columns.rows)}
         numbers = {name: i for i, name in enumerate(self.meshes, 1)}
@@ -779,7 +799,7 @@ class ModelNetwork:
             )
         ]
         for i, (row, units, reason) in enumerate(
-            zip(columns.rows, pairs.demand_units(self.q), pairs.reasons, strict=True)
+            zip(columns.rows, totals, pairs.reasons, strict=True)
         ):
             if reason is not None:
                 continue
@@ -792,7 +812,7 @@ class ModelNetwork:
                     name,
                     rule='range',
                 )
-        counts = pairs.units(self.q)
+        counts = pairs.split(totals)
         for pos in pairs.leaf_order:
             row = int(pairs.demand[pos])
             i = demand_indices[row]

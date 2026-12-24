@@ -516,8 +516,9 @@ before using a measurement that needs the full horizon.
 
 Sim uses the exact numbers supplied by NetLab-Model. A model float means
 the shortest decimal spelling that reads back to the same binary value.
-NetLab-Model multiplies each demand's rate by its scale and rounds the offer
-up once to whole quanta. Sim uses that offer without further rounding.
+NetLab-Model supplies the exact offer after scaling. A drawn scale applies
+to a whole run, including every outage, recovery and capture. The offer
+rounds up once to whole quanta before NetLab-Model splits it among leaves.
 A Python float passed separately, such as a capture offset, keeps its
 exact binary value. Time table reductions use integers for whole quantities
 and exact fractions for nonintegral values. NetLab-Model checks time rows at
