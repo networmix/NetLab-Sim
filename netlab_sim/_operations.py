@@ -657,7 +657,12 @@ class Operations:
                     # to the check can change. Do not advance any health clocks.
                     if instant in moving and key is not None:
                         for i, clock in enumerate(trial.clocks):
-                            if instant in (clock.since, clock.started, clock.recovered):
+                            origin = clock.started
+                            if origin is None:
+                                origin = clock.since
+                            elif clock.recovered is not None:
+                                origin = clock.recovered
+                            if origin in moving:
                                 due = trial._deadline(i)
                                 if due is not None:
                                     moving.add(Fraction(due))

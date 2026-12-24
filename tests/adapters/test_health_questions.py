@@ -586,3 +586,71 @@ def test_stopped_run_reports_the_work_still_under_way():
         ('rivals', 0, None),
         ('short', 1, 10),
     ]
+
+
+def test_gate_retries_at_the_peak_end_minus_the_third_health_phase(monkeypatch):
+    from netlab_sim._adapter import ModelNetwork
+
+    solve = pytest.importorskip('ngraph.frontend').run
+    doc = network()
+    doc['domains']['net']['drain']['soft']['metric'] = 5
+    doc['health']['lag'].update(
+        {
+            'for': 0,
+            'phases': [
+                {'drain': 'soft'},
+                {'after': 2, 'drain': 'hard'},
+                {'after': 10, 'drain': 'soft'},
+            ],
+        }
+    )
+    doc['demands']['night'] = {**doc['demands']['d'], 'rate': 8}
+    doc['maintenance'] = {
+        'os': {
+            'select': {'links': 'ab/line[1]'},
+            'duration': 14,
+            'phases': [{'effect': 'down'}],
+            'gate': ['safe'],
+            'windows': [{'start': 0, 'end': 16.5}],
+        }
+    }
+    doc['questions'] = {
+        'q': {
+            'type': 'loss_over_time',
+            'demands': 'night',
+            'horizon': 40,
+            'maintenance': ['os'],
+        }
+    }
+    for name, demand in [('safe', 'd'), ('calm', 'night')]:
+        load = {'type': 'placement', 'demands': demand, 'max_loss': 0}
+        doc['questions'][name] = {'questions': {'load': load}}
+    model = nm.build_model(doc)
+    schedule = ModelNetwork.schedule
+
+    def prepare(self, *args):
+        queue = schedule(self, *args)
+        queue.operations.next_gate_change = lambda names, at: next(
+            (b for b in (5, 12) if b > at), None
+        )
+        return queue
+
+    def gate(call):
+        for at, case in call.states:
+            name = 'safe/load' if 5 <= at < 12 else 'calm/load'
+            question = nm.ask(model, name, base=case)
+            result = nm.attach(model, question, solve(question, workers=1))
+            if result.verdict == 'violated':
+                return (
+                    {**nm.gate_violations(result), 'question': 'safe/load', 'at': at},
+                )
+        return ()
+
+    monkeypatch.setattr(ModelNetwork, 'schedule', prepare)
+    row = run(nm.ask(model, 'q'), gate=gate).studies[0].runs[0]
+    # The hard drain must cover [5, 12) and the work must finish by 16.5.
+    assert [
+        (e['instant'], e['kind'])
+        for e in row.events
+        if e['kind'] in ('task_start', 'task_end')
+    ] == [(2, 'task_start'), (16, 'task_end')]
