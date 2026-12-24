@@ -228,7 +228,6 @@ class Device(_Handle):
         forwarding_v4: bool | None = None,
         forwarding_v6: bool | None = None,
         member_delay_up: SimTime = 0,
-        member_delay_down: float = 0.0,
         admin: int = AdminState.UP,
     ) -> Interface:
         cfg = PortChannelConfig(
@@ -243,7 +242,6 @@ class Device(_Handle):
             forwarding_v6=forwarding_v6,
             min_links=min_links,
             member_delay_up=member_delay_up,
-            member_delay_down=member_delay_down,
         )
         po = self.network._add_interface(self, name, 'portchannel', cfg)
         for m in members:
@@ -287,9 +285,7 @@ class Device(_Handle):
         block: str | tuple[int, int] = srv6.DEFAULT_BLOCK,
         node_id: int | None = None,
         ranges: srv6.SidRanges | None = None,
-        **options: Any,
     ) -> srv6.Locator:
-        srv6.require_behavior(srv6.END, **options)
         return self._sr_update(
             lambda state: srv6.add_locator(
                 state,
@@ -315,7 +311,8 @@ class Device(_Handle):
         nexthop: int | str | None = None,
         owner: ClientId = STATIC,
         locator: str | None = None,
-        **options: Any,
+        policy: tuple[int, int] | None = None,
+        persistent: bool = False,
     ) -> srv6.LocalSid:
         self._sr_client(owner)
         if isinstance(interface, Interface):
@@ -335,7 +332,8 @@ class Device(_Handle):
                 nexthop=nexthop,
                 owner=owner,
                 locator=locator,
-                **options,
+                policy=policy,
+                persistent=persistent,
             ),
             'add_local_sid',
         )
@@ -383,15 +381,11 @@ class Device(_Handle):
         return NhtClient(self, client)
 
     def rib_client(
-        self,
-        client: ClientId = STATIC,
-        af: int = AddressFamily.IPV4,
-        distance: int | None = None,
+        self, client: ClientId = STATIC, af: int = AddressFamily.IPV4
     ) -> RibClient:
         af = address_family(af)
         profile = self._sr_client(client)
-        d = profile.distance if distance is None else distance
-        return RibClient(self, profile, af, d)
+        return RibClient(self, profile, af)
 
     def add_route(
         self,
@@ -489,15 +483,13 @@ class PolicyClient(_DeviceClient):
         )
 
     def add(
-        self, policy: srv6.SrPolicy, *, locator: str | None = None, **options: Any
+        self, policy: srv6.SrPolicy, *, locator: str | None = None
     ) -> srv6.SrPolicy:
-        srv6.require_behavior(srv6.END, **options)
         return self._put(policy, False, locator)
 
     def replace(
-        self, policy: srv6.SrPolicy, *, locator: str | None = None, **options: Any
+        self, policy: srv6.SrPolicy, *, locator: str | None = None
     ) -> srv6.SrPolicy:
-        srv6.require_behavior(srv6.END, **options)
         return self._put(policy, True, locator)
 
     def delete(self, key: tuple[int, int]) -> None:
@@ -674,14 +666,12 @@ class NhtClient(_DeviceClient):
 class RibClient:
     """The one door for a client's rows in one device and address family."""
 
-    def __init__(
-        self, owner: Device, profile: ClientProfile, af: int, distance: int
-    ) -> None:
+    def __init__(self, owner: Device, profile: ClientProfile, af: int) -> None:
         self.network = owner.network
         self.device = owner.name
         self.client, self._profile = profile.client, profile
         self.af = af
-        self.distance = distance
+        self.distance = profile.distance
         self._owner = owner
 
     def _check(self, rows: Iterable[Route]) -> tuple[Route, ...]:

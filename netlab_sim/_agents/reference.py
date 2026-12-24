@@ -385,7 +385,7 @@ class ReferenceAgent:
         client = c.ClientId('ref', 0)
         object.__setattr__(self, 'client', client)
         object.__setattr__(
-            self, 'profile', c.ClientProfile(client, 115, 20, link_state=True)
+            self, 'profile', c.ClientProfile(client, 115, link_state=True)
         )
         object.__setattr__(
             self,

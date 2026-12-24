@@ -484,9 +484,9 @@ class Network:
 
         The tree is immutable, so nothing is copied: the fork shares the
         root and diverges on its first update. Seed, client profiles,
-        route sources, admission, quantum and risk groups
-        carry over. Hooks, handles and any ``Simulation`` binding do not. This is how a study
-        runs many failure iterations from one converged baseline.
+        route sources, admission and quantum carry over. Hooks, handles and
+        any ``Simulation`` binding do not. This is how a study runs many
+        failure iterations from one converged baseline.
         """
         net = Network(seed=self.seed, admission=self.admission, q=self.q)
         net._state = self.state
@@ -950,7 +950,6 @@ class Network:
         capacity: float | None = None,
         delay: SimTime = 0,
         delay_back: SimTime | None = None,
-        risk_groups: Iterable[str] = (),
     ) -> Link:
         """Link two Ethernets, with delays in the supplied endpoint order."""
         for where, end in (('a', a), ('b', b)):
@@ -997,7 +996,6 @@ class Network:
                 LinkConfig(
                     capacity,
                     forward,
-                    tuple(sorted(risk_groups)),
                     delay_back=None if forward == reverse else reverse,
                 ),
                 LinkOper(1, now),

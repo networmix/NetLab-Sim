@@ -204,7 +204,7 @@ def test_client_rejects_foreign_deletions_atomically(batched, mixed, foreign):
     device = net.add_device('a')
     net.register_client(device, ClientProfile(foreign, distance=20))
     static_client = device.rib_client(STATIC)
-    other_client = device.rib_client(foreign, distance=20)
+    other_client = device.rib_client(foreign)
     own = static('10.0.0.1/32', [Nexthop.blackhole()])
     other = replace(own, source=foreign)
     static_client.add_routes((own,))

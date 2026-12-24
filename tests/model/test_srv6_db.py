@@ -221,18 +221,6 @@ def test_unsupported_behaviour_rejections_are_atomic(behavior, flavors):
     assert net.state is old
 
 
-@pytest.mark.parametrize('options', [{'vrf': 'blue'}, {'table': 0}, {'table': 42}])
-def test_table_selection_is_rejected(options):
-    net = Network()
-    dev = f3216(net)
-    with pytest.raises(ValueError, match='VRF/table'):
-        dev.add_local_sid(END, structure=F3216_GIB, **options)
-    with pytest.raises(ValueError, match='VRF/table'):
-        dev.add_locator('other', structure=F3216_GIB, **options)
-    with pytest.raises(ValueError, match='VRF/table'):
-        dev.policy_client().add(srv6.SrPolicy(STATIC, 1, 1), **options)
-
-
 def test_requests_are_scoped_idempotent_and_owned():
     net = Network()
     dev = f3216(net)

@@ -3,7 +3,7 @@
 Every producer of routes is a client (FBOSS ``ClientID`` / ``FibClient``,
 zebra route ``type`` + ``instance``): the user's statics, the oracle IGP,
 protocol agents, controllers. Identity is ``(name, instance)``; the
-profile carries the default distance and RFC 9256 §2.6 protocol origin.
+profile carries the default distance.
 
 The second half of this module is the **agent contract**: the records an
 agent reads (``AgentContext`` and its projections, inbox entries), the
@@ -50,9 +50,6 @@ class ClientId:
 class ClientProfile:
     client: ClientId
     distance: int
-    protocol_origin: int = 30
-    """RFC 9256 §2.6: configuration/CLI 30, BGP SR-TE 20, PCEP 10."""
-    originator: tuple[int, int] = (0, 0)
     link_state: bool = False
     """This client's route metrics are IGP costs usable by NHT."""
 

@@ -91,7 +91,6 @@ class Nexthop:
     srv6: Any = None
     policy: Any = None
     weight: int = 1
-    onlink: bool = False
     behavior: Any = None
     """SRV6_LOCAL behaviour record."""
 
@@ -162,9 +161,6 @@ class Route:
     nexthops: tuple[Nexthop, ...]
     metric: int = 0
     distinguisher: tuple[Any, ...] = ()
-    tag: int | None = None
-    attrs: tuple[tuple[str, Any], ...] = ()
-    table: int = 0
 
     @property
     def igp_host(self) -> bool:
@@ -394,7 +390,6 @@ class ResolutionPolicy:
     max_ecmp_paths: int | None = None
     """Keep up to this many merged legs in stable order before normalizing weights."""
     lpm_fallthrough: bool = True
-    resolve_via_drop: bool = False
     validate_all_sids: bool = True
     prefer_installed: bool = False
 

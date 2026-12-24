@@ -117,6 +117,14 @@
 - The internal study executor (`netlab_sim._study`) and its own failure
   and maintenance types are gone. Time questions never used them.
 
+### Removed
+
+- Arguments and fields that were accepted and changed nothing:
+  `rib_client(distance=)`, `Nexthop.onlink`, `Route.tag`, `Route.attrs`,
+  `Route.table`, `ResolutionPolicy.resolve_via_drop`, `member_delay_down`,
+  `risk_groups`, `Locator.algorithm`, and `protocol_origin` and `originator`
+  of `ClientProfile`. The fields of the same name on `CandidatePath` stay.
+
 ## 0.3.0 - 2026-12-23
 
 ### Added

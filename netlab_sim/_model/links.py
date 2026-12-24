@@ -17,7 +17,6 @@ class LinkConfig:
     capacity: float | None = None
     """Bit/s override; ``None`` means min of the endpoint speeds."""
     delay: SimTime = 0
-    risk_groups: tuple[str, ...] = ()
     dropped: int = 0
     excluded: int = 0
     """Directional masks, with bit 0 for a→b and bit 1 for b→a."""

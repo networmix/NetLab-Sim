@@ -24,7 +24,7 @@ from netlab_sim._model.state import StateDelta, validate_immutable
 from tests.model.test_network import build_diamond
 
 REF = ClientId('ref', 0)
-REF_PROFILE = ClientProfile(REF, distance=115, protocol_origin=20)
+REF_PROFILE = ClientProfile(REF, distance=115)
 
 
 class Minimal:
@@ -278,7 +278,6 @@ class TestRegistration:
         with pytest.raises(ValueError, match='unregistered'):
             b.rib_client(REF)
         net.register_client(b, ClientProfile(REF, 200))
-        assert b.rib_client(REF, distance=9).distance == 9
         assert a.rib_client(REF).distance == 115
 
     def test_failed_registration_leaves_tree_and_registry_unchanged(self):

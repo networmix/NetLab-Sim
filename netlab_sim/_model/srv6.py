@@ -145,7 +145,6 @@ class Locator:
     block: tuple[int, int] = DEFAULT_BLOCK
     node_id: int | None = None
     """Node identifier in the GIB (NEXT-C-SID formats) or ``None``."""
-    algorithm: int = 0
 
 
 @record
@@ -556,11 +555,7 @@ def flavor_names(flavors: int) -> tuple[str, ...]:
     )
 
 
-def require_behavior(behavior: int, flavors: int = 0, **options: Any) -> None:
-    if 'vrf' in options or 'table' in options:
-        raise ValueError('VRF/table selection is unsupported')
-    if options:
-        raise ValueError(f'unsupported SR options: {", ".join(sorted(options))}')
+def require_behavior(behavior: int, flavors: int = 0) -> None:
     reason = check_behavior(behavior, flavors)
     if reason is not None:
         raise ValueError(f'{reason}: {behavior_name(behavior)} {flavor_names(flavors)}')
@@ -727,9 +722,8 @@ def add_local_sid(
     request_id: str | None = None,
     policy: tuple[int, int] | None = None,
     persistent: bool = False,
-    **options: Any,
 ) -> tuple[NetworkState, LocalSid]:
-    require_behavior(behavior, flavors, **options)
+    require_behavior(behavior, flavors)
     if (policy is None) == (behavior == END_B6_ENCAPS_RED):
         raise ValueError('End.B6.Encaps.Red, and no other behavior, names a policy')
     if persistent and behavior != END_X:
