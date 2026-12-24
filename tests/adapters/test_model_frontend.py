@@ -1370,7 +1370,7 @@ def test_partial_circuit_capacity_rounds_down(
         assert float(expected) == 2
     case = request.studies[0].cases
     assert n.case_capacities(request.model, request.network, case.circuits[1]) == {
-        0: expected
+        0: (expected, expected)
     }
     (study,) = n.attach(
         model, request, run(request, outputs=Outputs(delivery=True))

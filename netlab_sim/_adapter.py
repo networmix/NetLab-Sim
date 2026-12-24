@@ -1197,17 +1197,7 @@ class ModelNetwork:
                 count = (
                     wire.capacity
                     if capacity is None
-                    else self._capacity(
-                        row,
-                        tuple(
-                            map(
-                                Fraction,
-                                capacity
-                                if isinstance(capacity, tuple)
-                                else (capacity,),
-                            )
-                        ),
-                    )
+                    else self._capacity(row, tuple(map(Fraction, capacity)))
                 )
                 sides = ((row, wire.a), (row, wire.b))
                 if self.open_r and not wire.external:
