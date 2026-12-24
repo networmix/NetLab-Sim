@@ -699,6 +699,13 @@ same units. These events leave the quiet interval intact. A simultaneous
 routing change still restarts it. Control runs follow the means. Sampled
 runs follow their own draws, including any `redraw` clock.
 
+Within a run, Sim can reuse a placement when every source offers the
+same units again on an unchanged network. For example, a daily profile
+with 48 half-hour steps can reuse the first day's placements on later
+days. Sim keeps at most 64 reports and reduces that number on large
+networks. Eviction only causes a fresh calculation. An outage, repair
+or forwarding update invalidates the stored placements.
+
 ### Maintenance and gates
 
 A `health` policy observes the state of each selected group. Its

@@ -377,3 +377,36 @@ def test_control_reads_means_and_each_run_uses_its_own_redraws():
                 r for r in sample.delivery if r['interval'][0] <= t < r['interval'][1]
             ]
             assert row['offered'] == ceil(timeline.amounts(t)[0])
+
+
+def test_repeated_profile_reuses_only_unchanged_forwarding(monkeypatch):
+    doc = outage_line('drop', 4, 8, 4)
+    doc['demands']['use']['scale'] = {'values': [1, 3], 'every': 1, 'period': 2}
+    model = n.build_model(doc)
+    request = n.ask(model, 'q')
+    original = flows.derive_placement
+    calls = []
+
+    def place(state, *args, **kwargs):
+        calls.append(tuple(d.rate for d in state.demands.values()))
+        return original(state, *args, **kwargs)
+
+    def prepare(calendar):
+        monkeypatch.setattr(flows, 'derive_placement', place)
+
+    inject(monkeypatch, prepare)
+    result = run(request, outputs=Outputs(delivery=True, tables_at=(0, 3, 5, 9)))
+    study = n.attach(model, request, result).studies[0]
+    row = study.runs[0]
+    assert [r['offered'] for r in row.delivery] == [4, 12] * 5
+    assert [r['delivered'] for r in row.delivery] == [4, 10] * 2 + [0] * 4 + [4, 10]
+    assert row.loss[0]['volume'] == 38
+    assert [
+        study.records[c['table']]['offers']['rows'][0]['sources'][0]['units']
+        for c in row.tables_at
+        if 'table' in c
+    ] == [4, 12, 12]
+    assert row.tables_at[2]['reason'] == 'capture_has_delivery_only_drop'
+    # The initial 4 is already placed at baseline. Both the outage and
+    # the repair invalidate reports even though the offers repeat.
+    assert calls == [(12,), (4,), (12,), (4,), (12,)]

@@ -464,3 +464,41 @@ class TestTinyRates:
         )
         hog = r.demands['hog']
         assert hog.delivered + sum(x[2] for x in hog.drops) == pytest.approx(100e6)
+
+
+def test_profile_cache_keeps_individual_offers_and_current_version(monkeypatch):
+    net, _ = build_diamond()
+
+    def offer(rate):
+        net.add_demand('left', 'R1', '10.0.0.3', rate)
+        net.add_demand('right', 'R1', '10.0.0.4', 100 - rate)
+
+    offer(1)
+    net.converge()
+    initial = net.placement
+    net._profile_placements = flows.ProfilePlacements(net.state)
+    calls = []
+    original = flows.derive_placement
+
+    def place(state, *args, **kwargs):
+        calls.append(state.demands['left'].rate)
+        return original(state, *args, **kwargs)
+
+    monkeypatch.setattr(flows, 'derive_placement', place)
+    offer(2)
+    assert net.place().demands['right'].offered == 98
+    offer(1)
+    again = net.place()
+    assert again.demands == initial.demands
+    assert again.version == initial.version + 2
+    assert net.place() is again
+    assert calls == [2]
+    # The first offer must age out even when no network event intervenes.
+    for rate in range(3, 66):
+        offer(rate)
+        net.place()
+    offer(1)
+    assert net.place().demands == initial.demands
+    assert calls == list(range(2, 66)) + [1]
+    # A fork must not carry the run's retained reports.
+    assert net.fork()._profile_placements is None

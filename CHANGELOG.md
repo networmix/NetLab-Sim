@@ -34,6 +34,9 @@
 
 ### Changed
 
+- Runs with demand profiles reuse recent placements for identical offers
+  on unchanged forwarding, with bounded storage per run.
+
 - The time queue and work admission rules can run independently of
   the network and routing agents.
 

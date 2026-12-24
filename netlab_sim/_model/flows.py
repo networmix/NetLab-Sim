@@ -1984,6 +1984,11 @@ def derive_placement(
         float(delivered_total * quantum),
         PMap((reason, float(r * quantum)) for reason, r in sorted(by_reason.items())),
     )
+    return _publish(state, report)
+
+
+def _publish(state: NetworkState, report: PlacementReport) -> NetworkState:
+    previous = state.placement
     if previous is not None and _same_report(previous, report):
         if _same_cache(previous, report):
             return state
@@ -1996,6 +2001,48 @@ def derive_placement(
             ),
         )
     return dataclasses.replace(state, placement=report)
+
+
+class ProfilePlacements:
+    """Reuse complete reports within one run on unchanged forwarding."""
+
+    def __init__(self, state: NetworkState):
+        self._base = state
+        self._reports: dict[tuple[Demand, ...], PlacementReport] = {}
+        # A day of half-hour steps fits on typical networks. Bound both
+        # the report count and total demand and directed-edge rows.
+        rows = len(state.demands) + 2 * len(state.links)
+        self._limit = min(64, 65536 // max(1, rows))
+        if self._limit and state.placement is not None:
+            self._reports[tuple(state.demands.values())] = state.placement
+
+    def place(
+        self, state: NetworkState, admission: Admission, q: Fraction | float | int
+    ) -> NetworkState:
+        if not self._limit:
+            return derive_placement(state, admission, q=q)
+        # The immutable roots cover physical failures, FIB installs,
+        # tunnel changes and device configuration, even at a demand tick.
+        base = self._base
+        if (
+            state.devices is not base.devices
+            or state.links is not base.links
+            or state.traffic_classes is not base.traffic_classes
+            or state.routing_domains is not base.routing_domains
+            or state.srv6_consumers is not base.srv6_consumers
+        ):
+            self._reports.clear()
+            self._base = state
+        key = tuple(state.demands.values())
+        report = self._reports.get(key)
+        if report is not None and report.admission == admission and report.q == q:
+            version = state.placement.version + 1 if state.placement is not None else 1
+            return _publish(state, dataclasses.replace(report, version=version))
+        result = derive_placement(state, admission, q=q)
+        if len(self._reports) == self._limit:
+            self._reports.pop(next(iter(self._reports)))
+        self._reports[key] = result.placement
+        return result
 
 
 def _same_cache(a: PlacementReport, b: PlacementReport) -> bool:

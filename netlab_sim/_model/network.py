@@ -42,7 +42,7 @@ from netlab_sim._model.entities import (
     _Handle,
     _remove_interfaces,
 )
-from netlab_sim._model.flows import Admission
+from netlab_sim._model.flows import Admission, ProfilePlacements
 from netlab_sim._model.interfaces import (
     EthernetConfig,
     EthernetNode,
@@ -367,6 +367,7 @@ class Network:
         the matching ``AgentNode`` (config, state, generation)."""
         self._agent_undo: list[tuple[tuple[str, str], DeviceAgent | None]] = []
         self.admission: Admission = admission
+        self._profile_placements: ProfilePlacements | None = None
         self.q = q
         self.debug_validate = DEBUG_VALIDATE
         self._dispatching = False
@@ -1197,6 +1198,8 @@ class Network:
     def _placement(self, state: NetworkState) -> NetworkState:
         from netlab_sim._model.flows import derive_placement
 
+        if self._profile_placements is not None:
+            return self._profile_placements.place(state, self.admission, self.q)
         return derive_placement(state, self.admission, q=self.q)
 
     def place(self) -> Any:

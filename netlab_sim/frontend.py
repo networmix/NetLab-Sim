@@ -32,6 +32,7 @@ from netlab_sim._model import derive
 from netlab_sim._model.flows import (
     AmbiguousLoopShares,
     ControlledAdmissionBinds,
+    ProfilePlacements,
     SharingDidNotSettle,
 )
 from netlab_sim._operations import CallbackError, Gate, GateRequest, GateStopped
@@ -458,6 +459,7 @@ def _run_one(
     model.require_routing_timers(sim)
     scheduler = model.schedule(sim, timed, state, gate, tunnels, indices)
     if timeline is not None:
+        sim.network._profile_placements = ProfilePlacements(sim.state)
         scheduler.changes.offers(timeline)
     if tunnels is not None:
         tunnels.start()
