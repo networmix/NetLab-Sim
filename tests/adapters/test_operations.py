@@ -442,3 +442,51 @@ def test_unrelated_escalation_after_the_horizon_does_not_block_work():
         (850, 'task_end'),
     ]
     assert [t for t, _ in calls[0].states] == [840, 850]
+
+
+def test_wait_does_not_repeat_a_static_question_until_the_state_changes(monkeypatch):
+    plans = [plan('os', [task('os', 'a', 5)], gate=('safe',))]
+    ops, events = calendar(Counts(), plans, gate=lambda call: ())
+    seen = []
+
+    def verdict(request):
+        seen.append(request.time)
+        if not request.case[0]:
+            return {
+                'kind': 'gate',
+                'checks': ({'question': 'safe', 'at': request.time},),
+            }
+        return None
+
+    monkeypatch.setattr(ops, '_check', verdict)
+    for t in (0, 1, 2, 3):
+        ops.advance(Fraction(t), (Fault('x', 10),) if t == 3 else ())
+    assert seen == [0, 3]
+    assert [(e.instant, e.kind) for e in events] == [
+        (0, 'task_wait'),
+        (3, 'task_start'),
+    ]
+
+
+def test_running_policy_can_recover_when_the_drain_is_released(monkeypatch):
+    plans = [
+        plan('os', [task('os', 'a', 10)], gate=('safe',)),
+        plan('fw', [task('fw', 'b', 3)], (Row(start=3, end=10, period=None),)),
+    ]
+    ops, events = calendar(Counts('l', 1), plans, policy(0, 2), lambda call: ())
+
+    def verdict(request):
+        if request.case[2]:
+            return {
+                'kind': 'gate',
+                'checks': ({'question': 'safe', 'at': request.time},),
+            }
+        return None
+
+    monkeypatch.setattr(ops, '_check', verdict)
+    for t in (0, 1, 2, 3, 4):
+        ops.advance(Fraction(t), (Fault('l', 2),) if t == 1 else ())
+    assert [(e.instant, e.identity[-1]) for e in events if e.kind == 'task_start'] == [
+        (0, 'a'),
+        (4, 'b'),
+    ]

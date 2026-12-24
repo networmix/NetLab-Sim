@@ -107,6 +107,7 @@ class Operations:
         self.running: dict[int, _Running] = {}
         self.ready: dict[int, Fraction] = {}
         self.last_wait: dict[int, nm.RecordValue] = {}
+        self.rejected: dict[int, tuple[tuple, nm.RecordValue]] = {}
         self.wake: Fraction | None = None
         self.forecast = False
         self.changed = False
@@ -132,6 +133,13 @@ class Operations:
             event = Action(self.now, kind, self.identity(key), phase, reason, breaches)
             if kind not in ('task_wait', 'health_wait'):
                 self.history.setdefault(key, []).append(event)
+                self.rejected.clear()
+                if self.blocked and kind in (
+                    'health_end',
+                    'health_phase',
+                    'task_phase',
+                ):
+                    self.changed = True
             self.emit(event)
 
     def _schedule(self, instant: Fraction) -> None:
@@ -360,6 +368,7 @@ class Operations:
 
     def _without(self, key: int, winner: int) -> nm.RecordValue | None:
         trial = copy(self)
+        trial.rejected = {}
         if winner in self.tasks:
             trial.running = self.running.copy()
             del trial.running[winner]
@@ -384,6 +393,7 @@ class Operations:
         queue = self._reactions()
         if not self.forecast:
             if self.changed and not self.alone:
+                self.rejected.clear()
                 self.blocked = self._audit(None) if self.running else None
             self.changed = False
             queue.extend(self._jobs(returned))
@@ -513,7 +523,15 @@ class Operations:
             instant = wake
         if questions:
             assert self.gate is not None
-            return self._check(
+            # A clock tick alone does not change a static question.
+            # Always check again at the actual shutdown boundary.
+            signature = None
+            if key is not None and key in self.pending:
+                signature = tuple((t - self.now, case) for t, case in states)
+                previous = self.rejected.get(key)
+                if previous is not None and previous[0] == signature:
+                    return previous[1]
+            reason = self._check(
                 GateRequest(
                     tuple(sorted(questions, key=nm.address_order)),
                     self.now,
@@ -527,6 +545,9 @@ class Operations:
                     tuple(states),
                 )
             )
+            if key is not None and signature is not None and reason:
+                self.rejected[key] = (signature, reason)
+            return reason
         return None
 
     def _check(self, request: GateRequest) -> nm.RecordValue | None:

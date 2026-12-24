@@ -755,7 +755,10 @@ Each distinct projected case appears with its first instant. It includes
 causes such as a cut rail that leaves forwarding unchanged on its own.
 Return a `GateResult` tuple with the blocking entries, each marked with
 its projected `at`. Return `()` if every check holds. Violations make work
-wait. A refusal sets `gate_refused` and ends coverage before that instant.
+wait. Sim reuses a denial while the network and relative projection stay
+the same. It checks again before shutdown and revisits a block on running
+work when a phase changes or a group returns.
+A refusal sets `gate_refused` and ends coverage before that instant.
 The result keeps the diagnostics and covered measurements. An exception
 from the callback propagates unchanged. The standalone command refuses
 a plan requiring an external callback.
