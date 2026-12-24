@@ -818,7 +818,7 @@ def test_controller_reads_soft_costs_only_after_publication():
     doc['maintenance'] = {
         'work': {
             'select': {'links': 'A0-A8', 'from': 'A0'},
-            'drain': 'soft',
+            'phases': [{'drain': 'soft'}],
             'duration': 4000,
             'order': [],
         }

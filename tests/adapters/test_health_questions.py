@@ -1,0 +1,231 @@
+"""Observations, withdrawals and unfinished work through authored time questions."""
+
+import pytest
+
+nm = pytest.importorskip('netlab_model')
+from netlab_sim.frontend import run  # noqa: E402
+
+
+def answer(doc, gate=None):
+    model = nm.build_model(doc)
+    request = nm.ask(model, 'q')
+    result = run(request, gate=gate)
+    (study,) = nm.attach(model, request, result).studies
+    (row,) = study.runs
+    return study.value('lost', 0), row
+
+
+def network():
+    return {
+        'units': {'resolution': 1},
+        'network': {
+            'nodes': {'a': {}, 'b': {}},
+            'links': {
+                'ab': {
+                    'ends': ['a', 'b'],
+                    'links': {'line': {'count': 2, 'ends': ['a', 'b'], 'capacity': 10}},
+                },
+                'spare': {'ends': ['a', 'b'], 'capacity': 20, 'metric': 10},
+            },
+        },
+        'rules': [
+            {
+                'nodes': '**',
+                'set': {
+                    'detection_time': 0,
+                    'fib_update_time': 0,
+                    'local_repair': True,
+                },
+            }
+        ],
+        'domains': {
+            'net': {
+                'nodes': '**',
+                'spf_delay': 0,
+                'forwarding': {'routing': 'shortest_paths', 'admission': 'none'},
+                'drain': {'soft': {'metric': 100}, 'hard': 'exclude'},
+            }
+        },
+        'health': {
+            'lag': {
+                'links': 'ab',
+                'require': {'min_up': [{'links': '*', 'limit': '100%'}]},
+                'for': 5,
+                'phases': [{'drain': 'soft'}],
+            }
+        },
+        'demands': {'d': {'source': 'a', 'destination': 'b', 'rate': 15}},
+        'failures': {'cut': {'links': 'ab/line[1]'}},
+        'questions': {
+            'q': {
+                'type': 'loss_over_time',
+                'demands': 'd',
+                'outages': [{'failures': 'cut', 'start': 1, 'end': 10}],
+                'horizon': 12,
+            }
+        },
+    }
+
+
+def test_degraded_bundle():
+    doc = network()
+    lost, row = answer(doc)
+    assert lost == 25
+    assert row.health == (
+        {
+            'group': ('lag', 'links', 'ab'),
+            'broken': ((1, 10),),
+            'drained': ((6, 10, 0),),
+        },
+    )
+    assert [e['kind'] for e in row.events] == [
+        'outage_start',
+        'health_broken',
+        'health_phase',
+        'outage_end',
+        'health_restored',
+        'health_end',
+    ]
+    del doc['health']
+    assert answer(doc)[0] == 45
+
+
+def test_down_then_drop_is_one_uninterrupted_failure_to_pass():
+    doc = network()
+    doc['network']['nodes']['r'] = {}
+    links = doc['network']['links']
+    del links['ab']
+    for node in 'ab':
+        links[node + 'r'] = {'ends': [node, 'r'], 'capacity': 20}
+    doc['health'] = {
+        'router': {
+            'nodes': 'r',
+            'require': {'min_passing': '100%'},
+            'for': 300,
+            'phases': [{'drain': 'hard'}],
+        }
+    }
+    doc['failures'] = {
+        'black': {'nodes': 'r'},
+        'gray': {'nodes': 'r', 'effect': 'drop'},
+    }
+    doc['questions']['q'].update(
+        horizon=306,
+        outages=[
+            dict(failures='black', start=0, end=299),
+            dict(failures='gray', start=299, end=305),
+        ],
+    )
+    lost, row = answer(doc)
+    assert lost == 15
+    assert row.health[0]['broken'] == ((0, 305),)
+    assert row.health[0]['drained'] == ((300, 305, 0),)
+    del doc['health']
+    assert answer(doc)[0] == 90
+
+
+def nights():
+    doc = network()
+    del doc['health'], doc['failures']
+    doc['network']['links'] = {
+        name: {'ends': ['a', 'b'], 'capacity': 10, 'attrs': {'i': i}}
+        for i, name in enumerate(('first', 'second'))
+    }
+    doc['demands']['d']['rate'] = 8
+    doc['domains']['pair'] = {'links': '*', 'max_unavailable': {'links': 1}}
+    doc['maintenance'] = {
+        'os': {
+            'select': {'links': '*'},
+            'order': ['attrs.i'],
+            'duration': 3600,
+            'phases': [{'drain': 'hard'}],
+            'windows': [{'start': 0, 'end': 3600, 'period': 86400}],
+        }
+    }
+    question = doc['questions']['q']
+    del question['outages']
+    question.update(maintenance=['os'], horizon=90001)
+    return doc
+
+
+def test_next_whole_window():
+    lost, row = answer(nights())
+    assert lost == 0
+    assert row.tasks == (
+        {'plan': 'os', 'done': 2, 'not_started': 0, 'not_finished': 0, 'end': 90000},
+    )
+    assert [
+        (e['kind'], e['instant']) for e in row.events if e['kind'] != 'task_wait'
+    ] == [
+        ('task_start', 0),
+        ('task_end', 3600),
+        ('task_start', 86400),
+        ('task_end', 90000),
+    ]
+
+
+def test_disputed_order_keeps_prefix_and_counts_both_tasks():
+    doc = nights()
+    plan = doc['maintenance']['os']
+    del plan['order']
+    plan['windows'] = [{'start': 10, 'end': 3610}]
+    _, row = answer(doc)
+    assert row.run['status'] == 'disputed'
+    assert row.covered == (0, 10)
+    assert row.run['reason'] == {
+        'kind': 'order',
+        'instant': 10,
+        'members': (('os', 'links', 'first'), ('os', 'links', 'second')),
+    }
+    assert row.tasks == (
+        {'plan': 'os', 'done': 0, 'not_started': 2, 'not_finished': 0, 'end': None},
+    )
+    assert all(e['instant'] < 10 for e in row.events)
+
+
+def test_two_down_spines_leave_four_of_six_members_up():
+    doc = network()
+    doc['network'] = {
+        'nodes': {
+            'a': {},
+            'b': {},
+            'fa': {'count': 4},
+            'fb': {'count': 4},
+            'plane': {'count': 4, 'nodes': {'spine': {'count': 4}}},
+        },
+        'links': {
+            'af': {'ends': ['a', 'fa'], 'capacity': 1000},
+            'bf': {'ends': ['b', 'fb'], 'capacity': 1000},
+            'ua': {'ends': ['fa[$k]', 'plane[$k]/spine'], 'capacity': 80},
+            'ub': {'ends': ['fb[$k]', 'plane[$k]/spine'], 'capacity': 80},
+        },
+    }
+    doc['domains']['planes'] = {
+        'max_unavailable': {'domains': 1},
+        'domains': {
+            'plane': {
+                'expand': {'vars': [{'k': [1, 2, 3, 4]}]},
+                'nodes': ['fa[$k]', 'fb[$k]', 'plane[$k]/spine'],
+            }
+        },
+    }
+    doc['health'] = {
+        'plane': {
+            'domains': 'planes/plane',
+            'require': {'min_up': [{'nodes': '**', 'limit': '75%'}]},
+            'for': 60,
+            'respect_limits': 'planes',
+            'phases': [{'drain': 'soft'}],
+        }
+    }
+    doc['demands']['d']['rate'] = 960
+    doc['failures'] = {'two': {'nodes': 'plane[1]/spine[1..2]', 'any': 2}}
+    doc['questions']['q'].update(
+        horizon=600, outages=[dict(failures='two', start=0, end=600)]
+    )
+    lost, row = answer(doc)
+    assert lost == 4800
+    assert row.health[0]['broken'] == ((0, 600),)
+    assert row.health[0]['drained'] == ((60, 600, 0),)
+    del doc['health']
+    assert answer(doc)[0] == 48000

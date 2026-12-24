@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+### Changed
+
+- Model time questions use group `health` policies in place of
+  `mitigation_time`. A continuous violation can span several causes.
+  Runs report unhealthy intervals, withdrawals and the first broken bounds.
+- Maintenance uses phases, periodic windows and shared domain limits.
+  Unordered contention stops a run as `disputed`. The result separates
+  pending work from tasks that started but did not finish.
+- A gate can require group health. Static checks now receive the distinct
+  projected cases in `GateRequest.states` and identify each blocking check
+  by its projected time. See [maintenance and gates](docs/reference.md#maintenance-and-gates).
+
 ## 0.3.0 - 2026-12-23
 
 ### Added

@@ -138,8 +138,12 @@ class Operations:
         if instant > self.now and (self.wake is None or instant < self.wake):
             self.wake = instant
 
-    def _work(self):
-        return tuple((self.tasks[k], r.phase) for k, r in self.running.items())
+    def _work(self, exclude: frozenset[int] = frozenset()):
+        return tuple(
+            (self.tasks[k], r.phase)
+            for k, r in self.running.items()
+            if k not in exclude
+        )
 
     def _drains(self):
         return tuple(
@@ -148,9 +152,9 @@ class Operations:
             if c.started is not None
         )
 
-    def case(self) -> nm.EffectiveTimeCase:
+    def case(self, exclude: frozenset[int] = frozenset()) -> nm.EffectiveTimeCase:
         return self.resolver.resolve(
-            self.active, tasks=self._work(), drains=self._drains()
+            self.active, tasks=self._work(exclude), drains=self._drains()
         )
 
     def _health(self) -> None:

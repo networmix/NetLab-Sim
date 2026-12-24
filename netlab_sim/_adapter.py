@@ -3,12 +3,11 @@
 from __future__ import annotations
 
 from collections import defaultdict
-from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
-from dataclasses import dataclass, replace
+from collections.abc import Iterable, Iterator
+from dataclasses import dataclass
 from fractions import Fraction
 from heapq import heapify, heappop, heappush
 from ipaddress import IPv4Address, IPv6Address
-from itertools import takewhile
 from typing import TYPE_CHECKING, NoReturn, cast
 
 import netlab_model as nm  # pyright: ignore[reportMissingImports]
@@ -38,13 +37,8 @@ from netlab_sim._model.igp import oracle_igp
 from netlab_sim._model.network import Network, _View
 from netlab_sim._model.routing import Nexthop
 from netlab_sim._model.state import PMap
-from netlab_sim._runtime.maintenance import (
-    LimitBucket,
-    PlanAdmission,
-    WorkId,
-    WorkSlot,
-    _rank_key,
-)
+from netlab_sim._operations import Action, Gate, Operations
+from netlab_sim._runtime.admission import Contention
 
 if TYPE_CHECKING:
     from netlab_sim._loads import _DirectedEdge
@@ -105,34 +99,6 @@ class Wire:
 
 
 @dataclass(frozen=True, slots=True)
-class GateRequest:
-    """Static questions and bound states for one maintenance decision."""
-
-    questions: tuple[str, ...]
-    time: Fraction
-    case: nm.EffectiveTimeCase
-    admitted: tuple[nm.TimedTask, ...]
-    candidate: nm.TimedTask | None
-    candidate_effect: nm.PlanState | None
-    candidate_case: nm.EffectiveTimeCase
-
-
-Gate = Callable[[GateRequest], nm.GateResult]
-
-
-class CallbackError(Exception):
-    """Keep callback errors out of the run's stop and adapter-refusal paths."""
-
-    def __init__(self, original: Exception) -> None:
-        self.original = original
-
-
-class GateStopped(RuntimeError):
-    def __init__(self, reason: Mapping[str, nm.RecordValue]) -> None:
-        self.reason = reason
-
-
-@dataclass(frozen=True, slots=True)
 class Event:
     instant: Fraction
     position: int
@@ -144,6 +110,8 @@ class Event:
     reason: nm.RecordValue | None = None
     installed: dict[str, nm.RecordValue] | None = None
     """The cycle of the controller, for ``tunnels_installed`` only."""
+    phase: int | None = None
+    breaches: tuple[dict[str, nm.RecordValue], ...] = ()
 
 
 def _shown(value: Fraction) -> str:
@@ -152,14 +120,6 @@ def _shown(value: Fraction) -> str:
         return str(value.numerator)
     number = float(value)
     return repr(number) if Fraction(number) == value else str(value)
-
-
-def _copy_record(value: nm.RecordValue) -> nm.RecordValue:
-    if isinstance(value, Mapping):
-        return {key: _copy_record(item) for key, item in value.items()}
-    if isinstance(value, Sequence) and not isinstance(value, str):
-        return tuple(_copy_record(item) for item in value)
-    return value
 
 
 def _place(model: nm.Model, kind: str, row: int, field: str) -> nm.Place:
@@ -172,7 +132,7 @@ def _place(model: nm.Model, kind: str, row: int, field: str) -> nm.Place:
 
 
 def require_gate(request: nm.Request, gate: Gate | None) -> None:
-    if gate is None and request.time is not None:
+    if gate is None and request.time is not None and not request.time.task_alone:
         model = request.model
         for plan in request.time.maintenance:
             if plan.gate:
@@ -1243,41 +1203,8 @@ class ModelNetwork:
 _AuthoredInterval = tuple[nm.Number, nm.Number] | None
 
 
-def _drop_episodes(
-    groups: Iterable[list[tuple[nm.TimedFault, _AuthoredInterval]]],
-) -> Iterator[tuple[nm.TimedFault, _AuthoredInterval]]:
-    """Merge a bound drop target's intervals before arming its monitor."""
-    for faults in groups:
-        faults.sort(
-            key=lambda item: (
-                item[0].start,
-                item[0].end,
-                nm.address_order(item[0].causes[0][1][0]),
-            )
-        )
-        episode, origin = faults[0]
-        for fault, authored in faults[1:]:
-            if episode.end < fault.start:
-                yield episode, origin
-                episode, origin = fault, authored
-            elif episode.end < fault.end:
-                episode = replace(episode, end=fault.end)
-        yield episode, origin
-
-
-@dataclass(frozen=True, slots=True)
-class _Decision:
-    work: WorkId
-    reason: str | None = None
-    visible: bool = True
-
-    @property
-    def kind(self) -> str:
-        return 'task_start' if self.reason is None else 'task_wait'
-
-
 class _Schedule:
-    """Combine bound faults, mitigation and work on one exact model clock."""
+    """Combine bound faults, group health and work on one exact model clock."""
 
     def __init__(
         self,
@@ -1297,50 +1224,35 @@ class _Schedule:
         self.events: list[Event] = []
         self.changed_at: SimTime | None = None
         self.active: dict[int, nm.TimedFault] = {}
-        self.monitors: dict[int, nm.TimedFault] = {}
         self.changes: dict[
             Fraction, list[tuple[str, int, nm.TimedFault, _AuthoredInterval]]
         ] = defaultdict(list)
         self.queued: set[Fraction] = set()
         self.horizon = Fraction(model.time.horizon)
-        self.tasks: dict[WorkId, nm.TimedTask] = {}
-        self.questions: dict[str, tuple[str, ...]] = {}
-        slots: dict[WorkId, WorkSlot] = {}
-        order = {}
-        alone = model.request.states[state].tasks[0] if model.time.task_alone else None
-        for plan in model.time.maintenance:
-            self.questions[plan.name] = plan.gate
-            windows = plan.windows
-            if windows is not None:
-                for start, _ in windows:
-                    self._queue(Fraction(start))
-            for i, task in enumerate(plan.tasks):
-                if alone is not None and task.identity != alone:
-                    continue
-                key = plan.name, str(i)
-                self.tasks[key] = task
-                slots[key] = WorkSlot(
-                    Fraction(task.duration),
-                    windows,
-                    tuple(
-                        (str(j), groups[i], cap)
-                        for j, (cap, groups) in enumerate(plan.limits)
-                    ),
-                )
-                rank = tuple(takewhile(lambda part: part is not None, task.rank))
-                order[key] = (
-                    not rank,
-                    _rank_key(cast(tuple, rank)),
-                    nm.address_order(plan.name),
-                    i,
-                )
-        self.admission = PlanAdmission(slots, sorted(slots, key=order.__getitem__))
-        self.gated = any(self.questions.values())
-        if self.tasks:
+        self.operations: Operations | None = None
+        self.actions: list[tuple[Action, nm.EffectiveTimeCase | None]] = []
+        self.competition: dict[tuple, tuple[int, frozenset[int]]] = {}
+        if model.time.maintenance or model.time.groups:
+            alone = (
+                model.request.states[state].tasks[0] if model.time.task_alone else None
+            )
+            self.operations = Operations(
+                model.time, self.resolver, alone, gate, self._stage
+            )
+            if not model.time.groups and not any(
+                p.gate or p.gate_policies for p in model.time.maintenance
+            ):
+                for k, task in self.operations.tasks.items():
+                    usage = (
+                        self.resolver.usage((), ((task, 0),), ())
+                        if model.time.limits
+                        else ()
+                    )
+                    self.competition[nm.task_order(task.identity)] = (
+                        k,
+                        frozenset(i for i, count in enumerate(usage) if count),
+                    )
             self._queue(Fraction(0))
-        monitored: dict[
-            tuple[object, ...], list[tuple[nm.TimedFault, _AuthoredInterval]]
-        ] = defaultdict(list)
         faults = (
             run.initial,
             *model.time.outages,
@@ -1357,24 +1269,6 @@ class _Schedule:
             self.changes[start].append(('start', i, fault, authored))
             if end < horizon:
                 self.changes[end].append(('end', i, fault, authored))
-            for pick in fault.causes:
-                effect, (_, kind, target) = pick
-                if effect == 'drop':
-                    # Use the bound target, not the authored failure name.
-                    monitored[kind, target, fault.expand_groups].append(
-                        (replace(fault, causes=(pick,)), authored)
-                    )
-        for i, (episode, authored) in enumerate(_drop_episodes(monitored.values())):
-            delay = self.resolver.mitigation_time(episode, 0)
-            if isinstance(delay, str):
-                continue
-            due = Fraction(episode.start) + Fraction(delay)
-            if due < min(Fraction(episode.end), horizon):
-                self.changes[due].append(('mitigate', i, episode, authored))
-                if episode.end < horizon:
-                    self.changes[Fraction(episode.end)].append(
-                        ('release', i, episode, authored)
-                    )
         for instant in sorted(self.changes):
             self._queue(instant)
 
@@ -1383,30 +1277,7 @@ class _Schedule:
             self.queued.add(instant)
             self.sim.at(self.model.seconds(instant), lambda: self._advance(instant))
 
-    def _resolved(
-        self,
-        extra: tuple[nm.TimedTask, ...] = (),
-        *,
-        unapplied: set[WorkId] | None = None,
-    ) -> nm.EffectiveTimeCase:
-        active = (
-            self.tasks[key]
-            for key in self.admission.running
-            if unapplied is None or key not in unapplied
-        )
-        return self.resolver.resolve(
-            self.active.values(),
-            tasks=(*active, *extra),
-            mitigations=self.monitors.values(),
-        )
-
-    def _transition(
-        self,
-        extra: tuple[nm.TimedTask, ...] = (),
-        *,
-        unapplied: set[WorkId] | None = None,
-    ) -> dict[str, object]:
-        new = self._resolved(extra, unapplied=unapplied)
+    def _transition(self, new: nm.EffectiveTimeCase) -> dict[str, object]:
         diff = self.model.case_change(self.case, new)
         # Cases that differ only in tasks or causes configure the same network.
         if diff:
@@ -1450,15 +1321,7 @@ class _Schedule:
                 self.active[index] = fault
             elif action == 'end':
                 del self.active[index]
-            elif action == 'mitigate':
-                self.monitors[index] = fault
-            else:
-                del self.monitors[index]
-            if action == 'mitigate':
-                kind = 'mitigation_start'
-            elif action == 'release':
-                kind = 'mitigation_end'
-            elif authored is not None:
+            if authored is not None:
                 kind = 'outage_start' if action == 'start' else 'outage_end'
             else:
                 kind = 'failed' if action == 'start' else 'repaired'
@@ -1477,7 +1340,14 @@ class _Schedule:
                 bounds = authored if authored is not None else (fault.start, fault.end)
                 causes.append((element, kind, name, *bounds, cause))
         before = self.case
-        diff = self._transition()
+        active = tuple(self.active.values())
+        if self.operations is None:
+            new = self.resolver.resolve(active)
+        else:
+            self.operations.changed = True
+            self.operations.active = active
+            new = self.operations.case()
+        diff = self._transition(new)
         causes.sort(
             key=lambda item: (
                 tuple(
@@ -1531,73 +1401,30 @@ class _Schedule:
             )
         )
 
-    def _check_gates(
-        self,
-        instant: Fraction,
-        key: WorkId | None,
-        admitted: list[nm.TimedTask],
-    ) -> Mapping[str, nm.RecordValue] | None:
-        questions = {
-            question
-            for plan, _ in self.admission.running
-            for question in self.questions[plan]
-        }
-        if key is not None:
-            questions.update(self.questions[key[0]])
-        if not questions:
-            return None
-        assert self.gate is not None
-        candidate = None if key is None else self.tasks[key]
-        effect = (
-            None
-            if candidate is None
-            else self.resolver.resolve((), tasks=(candidate,)).drains
+    def _stage(self, action: Action) -> None:
+        assert self.operations is not None
+        observed = (
+            bool(self.competition) and action.kind == 'task_start'
+        ) or action.kind in (
+            'health_broken',
+            'health_restored',
+            'task_wait',
+            'health_wait',
         )
-        proposed = self.case if candidate is None else self._resolved((candidate,))
-        names = tuple(sorted(questions, key=nm.address_order))
-        try:
-            checks = self.gate(
-                GateRequest(
-                    names,
-                    instant,
-                    self.case,
-                    tuple(admitted),
-                    candidate,
-                    effect,
-                    proposed,
-                )
-            )
-        except Exception as error:
-            raise CallbackError(error) from error
-        if not isinstance(checks, tuple):
-            raise TypeError(f'gate {names!r} must return a GateResult tuple')
-        if not checks:
-            return None
-        reason = {
-            key: _copy_record(value) for key, value in nm.gate_reason(checks).items()
-        }
-        for check in checks:
-            if check['question'] not in questions:
-                raise ValueError(
-                    f'gate callback reported unrequested question {check["question"]!r}'
-                )
-        if any('kind' in check for check in checks):
-            raise GateStopped(reason)
-        return reason
+        self.actions.append((action, None if observed else self.operations.case()))
 
-    def _event_order(self, key: WorkId, kind: str) -> tuple[object, ...]:
-        plan, *target = nm.task_order(self.tasks[key].identity)
-        return (*target, kind, plan)
-
-    def _ready_order(self, decisions: list[_Decision]) -> Iterator[_Decision]:
-        """Keep each bucket's decisions in trial order, merging ready observations."""
+    def _ready_order(self) -> Iterator[tuple[Action, int, frozenset[int]]]:
+        """Merge independent decisions by target, preserving each limit's trial order."""
+        decisions = [
+            (action, *self.competition[nm.task_order(action.identity)])
+            for action, _ in self.actions
+        ]
         followers: list[list[int]] = [[] for _ in decisions]
         needed: list[int] = []
-        previous: dict[LimitBucket, int] = {}
-        order = [self._event_order(item.work, item.kind) for item in decisions]
-        for i, decision in enumerate(decisions):
-            groups = self.admission.competition[decision.work]
-            parents = {previous[group] for group in groups if group in previous}
+        previous: dict[int, int] = {}
+        order = [_target_order(a.identity, a.kind) for a, _, _ in decisions]
+        for i, (_, _, groups) in enumerate(decisions):
+            parents = {previous[g] for g in groups if g in previous}
             for parent in parents:
                 followers[parent].append(i)
             needed.append(len(parents))
@@ -1613,127 +1440,139 @@ class _Schedule:
                 if needed[follower] == 0:
                     heappush(ready, (order[follower], follower))
 
-    def _wait_row(
-        self, instant: Fraction, key: WorkId, reason: str, details: object = None
-    ) -> None:
-        evidence = (
-            cast(Mapping[str, nm.RecordValue], details)
-            if reason == 'gate'
-            else {'kind': reason}
-        )
-        self.events.append(
-            Event(
-                instant,
-                self._position(instant),
-                {'task': self.tasks[key].identity},
-                'task_wait',
-                key[0],
-                reason=evidence,
+    def _batch_starts(self) -> None:
+        """Resolve the actual case at each independent batch boundary."""
+        assert self.operations is not None
+        ordered = list(self._ready_order())
+        pending = {key for a, key, _ in ordered if a.kind == 'task_start'}
+        self.actions.clear()
+        used: set[int] = set()
+        for i, (a, k, groups) in enumerate(ordered):
+            case = None
+            if a.kind == 'task_start':
+                pending.remove(k)
+                used.update(groups)
+                if (
+                    i + 1 == len(ordered)
+                    or ordered[i + 1][0].kind != 'task_start'
+                    or not used.isdisjoint(ordered[i + 1][2])
+                ):
+                    case = self.operations.case(frozenset(pending))
+                    used.clear()
+            self.actions.append((a, case))
+
+    def _publish(self, instant: Fraction) -> None:
+        """A simultaneous end is one network transition, as are independent starts."""
+        if self.competition:
+            # Phase changes precede the queue. Only the latter may be reordered.
+            split = next(
+                (
+                    i
+                    for i, (a, _) in enumerate(self.actions)
+                    if a.kind in ('task_start', 'task_wait')
+                ),
+                len(self.actions),
             )
-        )
-
-    def _publish_decisions(self, instant: Fraction, decisions: list[_Decision]) -> None:
-        unapplied = {item.work for item in decisions if item.reason is None}
-        starts: list[WorkId] = []
-        groups: set[LimitBucket] = set()
-
-        def flush() -> None:
-            if starts:
-                unapplied.difference_update(starts)
+            if split < len(self.actions):
+                prefix, self.actions = self.actions[:split], self.actions[split:]
+                self._batch_starts()
+                self.actions[:0] = prefix
+        i = 0
+        while i < len(self.actions):
+            action, case = self.actions[i]
+            stop = i + 1
+            if action.kind == 'task_end' or (
+                action.kind == 'task_start' and case is None
+            ):
+                while (
+                    stop < len(self.actions)
+                    and self.actions[stop][0].kind == action.kind
+                ):
+                    stop += 1
+                    if (
+                        action.kind == 'task_start'
+                        and self.actions[stop - 1][1] is not None
+                    ):
+                        break
+                last = self.actions[stop - 1][1]
+                assert last is not None
+                rows = sorted(
+                    (a for a, _ in self.actions[i:stop]),
+                    key=lambda a: _target_order(a.identity, a.kind),
+                )
                 self._change_rows(
                     instant,
-                    (
-                        ({'task': self.tasks[key].identity}, 'task_start', key[0])
-                        for key in starts
-                    ),
-                    self._transition(unapplied=unapplied),
+                    (({'task': a.identity}, a.kind, a.identity[0]) for a in rows),
+                    self._transition(last),
                 )
-                starts.clear()
-                groups.clear()
-
-        for decision in self._ready_order(decisions):
-            key, reason = decision.work, decision.reason
-            if reason is not None:
-                # A suppressed repeat wait is still an admission decision.
-                flush()
-                if decision.visible:
-                    self._wait_row(instant, key, reason)
-            else:
-                competition = self.admission.competition[key]
-                if not groups.isdisjoint(competition):
-                    flush()
-                starts.append(key)
-                groups.update(competition)
-        flush()
+                i = stop
+                continue
+            changes = self._transition(case) if case is not None else None
+            key = 'group' if action.kind.startswith('health_') else 'task'
+            self.events.append(
+                Event(
+                    instant,
+                    self._position(instant),
+                    {key: action.identity},
+                    action.kind,
+                    action.identity[0],
+                    changes,
+                    reason=action.reason,
+                    phase=action.phase,
+                    breaches=action.breaches,
+                )
+            )
+            i = stop
+        self.actions.clear()
 
     def _advance(self, instant: Fraction) -> None:
         self.queued.remove(instant)
-        ended = self.admission.end(instant)
-        if ended:
-            self._change_rows(
-                instant,
-                (
-                    ({'task': self.tasks[key].identity}, 'task_end', key[0])
-                    for key in sorted(
-                        ended, key=lambda key: self._event_order(key, 'task_end')
-                    )
-                ),
-                self._transition(),
-            )
+        ops = self.operations
+        if ops is not None:
+            ops.finish(instant)
+            self._publish(instant)
         if batch := self.changes.pop(instant, None):
             self._faults(batch, instant)
-        if not (self.admission.pending or self.admission.running):
+        if ops is None:
             return
-        admitted: list[nm.TimedTask] = []
-        decisions: list[_Decision] = []
-
-        def start(key: WorkId, end: SimTime) -> None:
-            if self.gated:
-                task = self.tasks[key]
-                admitted.append(task)
-                self._change_rows(
-                    instant,
-                    (({'task': task.identity}, 'task_start', key[0]),),
-                    self._transition((task,)),
+        try:
+            wake = ops.advance(instant, tuple(self.active.values()))
+        except Contention as conflict:
+            raise Disputed(
+                dict(
+                    kind='order',
+                    instant=instant,
+                    members=tuple(ops.identity(k) for k in conflict.keys),
                 )
-            else:
-                decisions.append(_Decision(key))
-            self._queue(Fraction(end))
-
-        def wait(key: WorkId, reason: str, details: object, visible: bool) -> None:
-            if self.gated:
-                if visible:
-                    self._wait_row(instant, key, reason, details)
-            else:
-                decisions.append(_Decision(key, reason, visible))
-
-        self.admission.start(
-            instant,
-            lambda key: self._check_gates(instant, key, admitted),
-            start,
-            wait,
-        )
-        self._publish_decisions(instant, decisions)
+            ) from None
+        self._publish(instant)
+        if wake is not None:
+            self._queue(wake)
 
     def visible_events(self, end: Fraction, *, complete: bool) -> tuple[Event, ...]:
         rows = [event for event in self.events if event.instant < end]
-        if complete:
-            terminal = []
-            for key in self.tasks:
-                status = self.admission.status_at(key, end)
-                if status != 'complete':
-                    kind = (
-                        'task_never_started'
-                        if status == 'never_started'
-                        else 'task_still_running'
-                    )
-                    terminal.append((key, kind))
-            terminal.sort(key=lambda item: self._event_order(*item))
+        if complete and self.operations is not None:
+            terminal = [
+                (task.identity, status)
+                for task, status, _ in self.operations.outcomes(end)
+                if status != 'complete'
+            ]
+            terminal.sort(key=lambda item: _target_order(*item))
             rows.extend(
-                Event(end, position, {'task': self.tasks[key].identity}, kind, key[0])
-                for position, (key, kind) in enumerate(terminal, 1)
+                Event(end, position, {'task': identity}, kind, identity[0])
+                for position, (identity, kind) in enumerate(terminal, 1)
             )
         return tuple(rows)
+
+
+class Disputed(RuntimeError):
+    def __init__(self, reason: dict[str, nm.RecordValue]):
+        self.reason = reason
+
+
+def _target_order(identity: tuple, kind: str) -> tuple:
+    plan, *target = nm.task_order(identity)
+    return (*target, kind, plan)
 
 
 def capture_record(

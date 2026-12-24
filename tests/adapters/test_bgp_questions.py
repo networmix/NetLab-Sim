@@ -90,7 +90,7 @@ def document(net, outages=(), drains=(), *, nodes=(), links=(), copies=1, **sett
         'maintenance': {
             f'work-{name}': {
                 'select': {elements[name]: name},
-                'drain': 'soft',
+                'phases': [{'drain': 'soft'}],
                 'duration': 600,
                 'order': [],
             }

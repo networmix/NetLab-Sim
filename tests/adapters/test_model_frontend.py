@@ -127,11 +127,20 @@ def model_document(
     }
 
 
+def passing(kind, member, delay):
+    return {
+        'silent': {
+            kind: member,
+            'require': {'min_passing': '100%'},
+            'for': delay,
+            'phases': [{'drain': 'hard'}],
+        }
+    }
+
+
 def with_fault(doc, link, effect='down'):
     doc['failures'] = {'cut': {'links': link, 'effect': effect}}
     doc['questions']['time']['failures'] = ['cut']
-    if effect == 'drop':
-        doc['network']['links'][link]['mitigation_time'] = 'never'
     return doc
 
 
@@ -744,7 +753,6 @@ def test_nonzero_spf_and_fib_are_separate_from_detection():
 
 def test_overlapping_outages_apply_one_effective_case_at_each_instant():
     doc = model_document(horizon=0.2, fib=0.01)
-    doc['network']['links']['A-B']['mitigation_time'] = 'never'
     doc['failures'] = {
         'drop': {'links': 'A-B', 'effect': 'drop'},
         'cut': {'links': 'A-B'},
@@ -1075,19 +1083,19 @@ def test_binary_quantum_and_decimal_offers_around_half(tmp_path, rate):
 
 
 @pytest.mark.parametrize(
-    'intervals, loss, downtime, mitigation',
+    'intervals, loss, downtime, withdrawal',
     [
-        ([(0, 4)], 15, 3, ((3, 'mitigation_start'), (4, 'mitigation_end'))),
-        ([(0, 2), (2, 4)], 15, 3, ((3, 'mitigation_start'), (4, 'mitigation_end'))),
-        ([(0, 2), (1, 4)], 15, 3, ((3, 'mitigation_start'), (4, 'mitigation_end'))),
+        ([(0, 4)], 15, 3, ((3, 'health_phase'), (4, 'health_end'))),
+        ([(0, 2), (2, 4)], 15, 3, ((3, 'health_phase'), (4, 'health_end'))),
+        ([(0, 2), (1, 4)], 15, 3, ((3, 'health_phase'), (4, 'health_end'))),
         ([(0, 2), (3, 5)], 20, 4, ()),
     ],
 )
-def test_mitigation_deadline_is_per_continuous_drop(
-    intervals, loss, downtime, mitigation
+def test_withdrawal_deadline_is_per_continuous_drop(
+    intervals, loss, downtime, withdrawal
 ):
     doc = model_document(horizon=6, fib=0)
-    doc['network']['nodes']['B']['mitigation_time'] = 3
+    doc['health'] = passing('nodes', 'B', 3)
     doc['domains']['net']['drain'] = {'hard': 'exclude'}
     # Different authored failure names still target the same originating node.
     doc['failures'] = {
@@ -1108,9 +1116,9 @@ def test_mitigation_deadline_is_per_continuous_drop(
         tuple(
             (event['instant'], event['kind'])
             for event in study.runs[0].events
-            if event['kind'].startswith('mitigat')
+            if event['kind'] in {'health_phase', 'health_end'}
         )
-        == mitigation
+        == withdrawal
     )
 
 
@@ -1776,8 +1784,6 @@ def outage_line(effect, start, end, quiet, *, time='s', horizon=10):
     if effect == 'backup':
         links['backup'] = {**links['wire'], 'metric': 2}
         cut = 'backup'
-    if effect != 'down':
-        links[cut]['mitigation_time'] = 'never'
     question = {
         'type': 'loss_over_time',
         'demands': 'use',
@@ -1943,7 +1949,7 @@ def maintenance_document():
     doc['maintenance'] = {
         'upgrade': {
             'select': {'nodes': ['B', 'C', 'E']},
-            'drain': 'hard',
+            'phases': [{'drain': 'hard'}],
             'duration': 60,
             'order': ['attrs.rank'],
             'gate': 'operating',
@@ -1977,9 +1983,10 @@ def gold_violations(call, surviving, extra_links=()):
     return (
         {
             'question': 'operating/one-more',
+            'at': call.time,
             'violations': tuple(
                 {
-                    'state': call.candidate_case.drains.tasks,
+                    'state': call.states[0][1].drains.tasks,
                     'study': 'any-link',
                     'case': case,
                     'bound': 'max_loss',
@@ -2018,13 +2025,8 @@ def test_bound_plan_gate_sees_candidate_and_effective_state(outages, lost, tmp_p
         current = node_names(call.case.drains.exclude.nodes)
         admitted = tuple(task.identity[-1] for task in call.admitted)
         candidate = None if call.candidate is None else call.candidate.identity[-1]
-        effect = (
-            ()
-            if call.candidate_effect is None
-            else node_names(call.candidate_effect.exclude.nodes)
-        )
-        assert effect == (() if candidate is None else (candidate,))
-        masked = node_names(call.candidate_case.drains.exclude.nodes)
+        effect = () if candidate is None else (candidate,)
+        masked = node_names(call.states[0][1].drains.exclude.nodes)
         assert set(masked) == set(current) | set(effect)
         calls.append((call.time, cut, current, admitted, candidate))
         surviving = tuple(
@@ -2069,6 +2071,7 @@ def test_bound_plan_gate_sees_candidate_and_effective_state(outages, lost, tmp_p
         'checks': (
             {
                 'question': 'operating/one-more',
+                'at': 0,
                 'violations': tuple(
                     {
                         'state': (('upgrade', 'nodes', 'B'), ('upgrade', 'nodes', 'C')),
@@ -2098,7 +2101,7 @@ def test_gate_wait_keeps_evidence_from_each_callback_return():
         returned = []
 
         def gate(call):
-            drained = {task[-1] for task in call.candidate_case.drains.tasks}
+            drained = {task[-1] for task in call.states[0][1].drains.tasks}
             result = gold_violations(call, tuple(sorted(set('BCE') - drained)))
             if not result:
                 return ()
@@ -2115,6 +2118,7 @@ def test_gate_wait_keeps_evidence_from_each_callback_return():
                     shared['violations'], entry['violations'], strict=True
                 ):
                     cached.update(current)
+                shared['at'] = entry['at']
                 return (shared,)
             return result
 
@@ -2182,6 +2186,7 @@ def test_gated_plan_without_callback_refuses_and_refused_gate_keeps_coverage():
         gate=lambda _: (
             {
                 'kind': 'gate_refused',
+                'at': 10,
                 'question': 'operating/one-more',
                 'message': 'unproved',
                 'q': 1,
@@ -2203,6 +2208,7 @@ def test_gated_plan_without_callback_refuses_and_refused_gate_keeps_coverage():
         'checks': (
             {
                 'kind': 'gate_refused',
+                'at': 10,
                 'question': 'operating/one-more',
                 'message': 'unproved',
                 'q': 1,
@@ -2221,6 +2227,7 @@ def test_gated_plan_without_callback_refuses_and_refused_gate_keeps_coverage():
         'checks': [
             {
                 'kind': 'gate_refused',
+                'at': 10,
                 'question': 'operating/one-more',
                 'message': 'unproved',
                 'q': 1,
@@ -2320,7 +2327,7 @@ def test_model_plan_limits_and_window_record_wait_and_terminal_work():
         doc['network']['nodes'][node]['attrs']['site'] = (
             'west' if node != 'E' else 'east'
         )
-    plan['limits'] = [{'group_by': 'attrs.site', 'per_group': 1}]
+    doc['domains']['west'] = {'nodes': ['B', 'C'], 'max_unavailable': {'nodes': 1}}
     plan['windows'] = [{'start': 10, 'end': 150}]
     doc['questions']['time']['horizon'] = 90
     model = n.build_model(doc)
@@ -2330,7 +2337,9 @@ def test_model_plan_limits_and_window_record_wait_and_terminal_work():
     wait = next(
         e for e in row.events if e['instant'] == 10 and e['kind'] == 'task_wait'
     )
-    assert wait['reason'] == {'kind': 'limits'}
+    assert wait['reason'] == dict(
+        kind='limits', of='nodes', domain='west', limit=1, usage=1
+    )
     assert [
         (e['instant'], e['kind'], e['element']['task'][-1]) for e in row.events
     ] == [
@@ -2362,7 +2371,11 @@ def test_effective_metric_is_not_added_to_the_original_cost(alternate, delivered
     }
     doc['domains']['net']['drain'] = {'soft': {'metric': 3}}
     doc['maintenance'] = {
-        'work': {'select': {'links': 'fast'}, 'drain': 'soft', 'duration': 60}
+        'work': {
+            'select': {'links': 'fast'},
+            'phases': [{'drain': 'soft'}],
+            'duration': 60,
+        }
     }
     doc['questions']['time']['maintenance'] = ['work']
     model = n.build_model(doc)
@@ -2386,7 +2399,7 @@ def test_node_drain_uses_bound_named_endpoints(policy):
     doc = maintenance_document()
     plan = doc['maintenance']['upgrade']
     del plan['gate']
-    plan.update(select={'nodes': 'B'}, drain='soft')
+    plan.update(select={'nodes': 'B'}, phases=[{'drain': 'soft'}])
     doc['domains']['net']['drain']['soft'] = policy
     model = n.build_model(doc)
     request = n.ask(model, 'time')
@@ -2420,7 +2433,7 @@ def test_drain_distinguishes_whole_expanded_wires_and_their_directions(direction
     doc['maintenance'] = {
         'work': {
             'select': {'links': 'fan', **({'from': 'A'} if directional else {})},
-            'drain': 'soft',
+            'phases': [{'drain': 'soft'}],
             'duration': 60,
         }
     }
@@ -2469,7 +2482,7 @@ def test_drain_capture_keeps_the_routed_condition_or_refuses_only_the_offset(mod
     doc = maintenance_document()
     plan = doc['maintenance']['upgrade']
     plan.pop('gate')
-    plan.update(select={'links': 'B-D'}, drain=mode)
+    plan.update(select={'links': 'B-D'}, phases=[{'drain': mode}])
     doc['domains']['net']['drain']['soft'] = 'last_resort'
     model = n.build_model(doc)
     request = n.ask(model, 'time')
@@ -2515,7 +2528,7 @@ def test_mixed_gate_stop_keeps_violation_and_refusal(form):
     request = n.ask(model, 'time')
     (task,) = request.time.maintenance[0].tasks
     # The state the gate is asked on at 10: B drained, nothing failed.
-    base = n.TimeCaseResolver(model).resolve((), tasks=(task,))
+    base = n.TimeCaseResolver(model).resolve((), tasks=((task, 0),))
     if form == 'before_measurement':
         with pytest.raises(n.Refused) as refused:
             n.ask(model, 'operating/refused', base=base)
@@ -2556,17 +2569,18 @@ def test_mixed_gate_stop_keeps_violation_and_refusal(form):
                 static,
                 n.Result(static.token, static.network.units.resolution, (failed,)),
             )
-    diagnostic = n.gate_refusal_reason('operating/refused', refused.value)
+    diagnostic = dict(n.gate_refusal_reason('operating/refused', refused.value), at=10)
 
     def gate(call):
         assert call.time == 10 and call.questions == (
             'operating/one-more',
             'operating/refused',
         )
-        assert call.candidate_case == base
+        assert call.states[0][1] == base
         return (
             {
                 'question': 'operating/one-more',
+                'at': 10,
                 'violations': (
                     {
                         'state': (('upgrade', 'nodes', 'B'),),
@@ -2603,6 +2617,7 @@ def test_mixed_gate_stop_keeps_violation_and_refusal(form):
     violation, refused_entry = reason['checks']
     assert violation == {
         'question': 'operating/one-more',
+        'at': 10,
         'violations': [
             {
                 'state': [['upgrade', 'nodes', 'B']],
@@ -2639,6 +2654,7 @@ def test_mixed_gate_stop_keeps_violation_and_refusal(form):
     )
     assert {key: value for key, value in refused_entry.items() if key != 'message'} == {
         'kind': 'gate_refused',
+        'at': 10,
         'question': 'operating/refused',
         **where,
     }
@@ -2652,6 +2668,7 @@ def test_attachment_refuses_invalid_gate_evidence(damaged):
     request = n.ask(model, 'time')
     check = {
         'kind': 'gate_refused',
+        'at': 10,
         'question': 'operating/one-more',
         'message': 'unproved',
         'q': 1,
@@ -2684,6 +2701,7 @@ def test_gate_rejects_an_unasked_question_and_requires_a_tuple():
             gate=lambda _: (
                 {
                     'kind': 'gate_refused',
+                    'at': 10,
                     'question': 'operating/other',
                     'message': 'unproved',
                     'q': 1,
@@ -2757,7 +2775,7 @@ def test_one_slot_plan_does_not_batch_starts_across_the_wait():
         doc['network']['nodes'][node]['attrs']['site'] = (
             'west' if node != 'E' else 'east'
         )
-    plan['limits'] = [{'group_by': 'attrs.site', 'per_group': 1}]
+    doc['domains']['west'] = {'nodes': ['B', 'C'], 'max_unavailable': {'nodes': 1}}
     model = n.build_model(doc)
     request = n.ask(model, 'time')
     (study,) = n.attach(model, request, run(request)).studies
@@ -2797,8 +2815,8 @@ def test_model_maintenance_orders_exact_numeric_ranks(written, exact):
         select={'nodes': ['B', 'C']},
         duration=0.1,
         windows=[{'start': 0.1, 'end': 0.3}],
-        limits=[{'group_by': 'attrs.site', 'per_group': 1}],
     )
+    doc['domains']['west'] = {'nodes': ['B', 'C'], 'max_unavailable': {'nodes': 1}}
     for node, rank in zip('BC', written, strict=True):
         doc['network']['nodes'][node]['attrs'] = {'site': 'west', 'rank': rank}
     doc['questions']['time']['horizon'] = 0.4
@@ -2823,15 +2841,15 @@ def test_model_maintenance_orders_exact_numeric_ranks(written, exact):
     ]
 
 
-def test_gate_admits_from_proposed_failures_and_mitigation():
+def test_gate_admits_from_proposed_failures_and_withdrawal():
     doc = maintenance_document()
     doc['network']['nodes']['X'] = dict(doc['network']['nodes']['D'])
     doc['network']['links']['spur'] = {
         'ends': ['A', 'X'],
         'capacity': 10,
         'metric': 1,
-        'mitigation_time': 0,
     }
+    doc['health'] = passing('links', 'spur', 0)
     doc['failures']['drop-spur'] = {'links': 'spur', 'effect': 'drop'}
     doc['questions']['time']['outages'] = [
         {'failures': 'cd', 'start': 0, 'end': 30},
@@ -2841,7 +2859,7 @@ def test_gate_admits_from_proposed_failures_and_mitigation():
     request = n.ask(model, 'time')
 
     def gate(call):
-        proposed = call.candidate_case
+        proposed = call.states[0][1]
         cut = {model.links.addresses[row] for row in proposed.failures.links}
         drained_links = {
             model.links.addresses[row] for row in proposed.drains.exclude.links
@@ -2946,8 +2964,8 @@ def rail_gate(model, calls):
 
     def gate(call):
         if call.candidate is None:
-            assert call.case == call.candidate_case
-        (study,) = n.ask(model, 'policy/one', base=call.candidate_case).studies
+            assert call.case == call.states[0][1]
+        (study,) = n.ask(model, 'policy/one', base=call.states[0][1]).studies
         cut = tuple(
             i
             for i in range(len(study.cases.causes))
@@ -2958,7 +2976,7 @@ def rail_gate(model, calls):
                 call.time,
                 None if call.candidate is None else call.candidate.identity[-1],
                 causes(call.case),
-                causes(call.candidate_case),
+                causes(call.states[0][1]),
                 cut,
             )
         )
@@ -2967,9 +2985,10 @@ def rail_gate(model, calls):
         return (
             {
                 'question': 'policy/one',
+                'at': call.time,
                 'violations': tuple(
                     {
-                        'state': call.candidate_case.drains.tasks,
+                        'state': call.states[0][1].drains.tasks,
                         'study': 'one-rail',
                         'case': case,
                         'bound': 'max_loss',
@@ -3056,7 +3075,7 @@ def test_running_gate_sees_a_cause_that_leaves_forwarding_unchanged():
                 'work': {
                     'select': {'nodes': 'spare'},
                     'duration': 30,
-                    'drain': 'hard',
+                    'phases': [{'drain': 'hard'}],
                     'gate': 'policy',
                 }
             },
@@ -3068,7 +3087,7 @@ def test_running_gate_sees_a_cause_that_leaves_forwarding_unchanged():
     result = run(request, gate=rail_gate(model, calls), outputs=Outputs(delivery=True))
     # Rail 2 alone leaves l3 up, yet the running gate must see it: one more
     # rail then cuts l3, case 1.
-    rail2 = ((10, 20, 'rail2'),)
+    rail2 = ((10, 40, 'rail2'),)
     assert calls == [
         (0, 'spare', (), (), ()),
         (10, None, rail2, rail2, (1,)),
@@ -3097,7 +3116,7 @@ def test_cases_handed_to_a_gate_carry_the_producing_model():
             'work': {
                 'select': {'nodes': 'spare'},
                 'duration': 30,
-                'drain': 'hard',
+                'phases': [{'drain': 'hard'}],
                 'gate': 'policy',
             }
         },
@@ -3111,7 +3130,7 @@ def test_cases_handed_to_a_gate_carry_the_producing_model():
     seen = []
 
     def gate(call):
-        for case in (call.case, call.candidate_case):
+        for case in (call.case, call.states[0][1]):
             assert case.model == identity
             assert {e.model for e in (*case.causes, *case.tasks)} <= {identity}
             n.ask(model, 'policy/one', base=case)
@@ -3145,14 +3164,14 @@ def test_second_task_on_a_drained_node_leaves_the_network_alone(monkeypatch):
                 'early': {
                     'select': {'nodes': 'spare'},
                     'duration': 25,
-                    'drain': 'hard',
+                    'phases': [{'drain': 'hard'}],
                     'order': ['attrs.first'],
                     'gate': 'policy',
                 },
                 'late': {
                     'select': {'nodes': 'spare'},
                     'duration': 7,
-                    'drain': 'hard',
+                    'phases': [{'drain': 'hard'}],
                     'order': ['attrs.second'],
                     'windows': [{'start': 5, 'end': 20}],
                 },
@@ -3185,7 +3204,7 @@ def test_second_task_on_a_drained_node_leaves_the_network_alone(monkeypatch):
 
 
 def test_window_opens_when_a_cleared_cause_leaves_forwarding_unchanged():
-    ranked = {'drain': 'hard', 'order': ['attrs.rank']}
+    ranked = {'phases': [{'drain': 'hard'}], 'order': ['attrs.rank']}
     model = n.build_model(
         rail_document(
             {'x': {'attrs': {'rank': 1}}, 'y': {'attrs': {'rank': 2}}},
@@ -3219,8 +3238,8 @@ def test_window_opens_when_a_cleared_cause_leaves_forwarding_unchanged():
     (row,) = study.runs
     # Rail 2 ends at 20 while the x-y wire stays down: forwarding is unchanged,
     # the running gate holds again and y starts at the opening of its window.
-    both = ((10, 20, 'rail2'), (10, 38, 'wire'))
-    wire = ((10, 38, 'wire'),)
+    both = ((10, 40, 'rail2'), (10, 40, 'wire'))
+    wire = ((10, 40, 'wire'),)
     assert calls == [
         (0, 'x', (), (), ()),
         (10, None, both, both, (1,)),
@@ -3252,7 +3271,7 @@ def test_simultaneous_task_end_rows_keep_typed_target_order_past_nine():
         'work': {
             'select': {'nodes': [f'work[{i}]' for i in range(1, 13)]},
             'duration': 5,
-            'drain': 'hard',
+            'phases': [{'drain': 'hard'}],
         }
     }
     doc['questions']['time']['maintenance'] = ['work']
@@ -3270,7 +3289,7 @@ def test_two_slot_ranked_starts_preserve_each_competing_transition():
     doc = maintenance_document()
     plan = doc['maintenance']['upgrade']
     plan.pop('gate')
-    plan['limits'] = [{'group_by': 'attrs.site', 'per_group': 2}]
+    doc['domains']['west'] = {'nodes': ['B', 'C', 'E'], 'max_unavailable': {'nodes': 2}}
     for rank, node in enumerate('ECB', 1):
         doc['network']['nodes'][node]['attrs'] = {'rank': rank, 'site': 'west'}
     model = n.build_model(doc)
@@ -3282,7 +3301,9 @@ def test_two_slot_ranked_starts_preserve_each_competing_transition():
     ] == [(1, 'E', 'task_start'), (2, 'C', 'task_start'), (3, 'B', 'task_wait')]
     assert e['change'] == hard_drain('E')
     assert c['change'] == hard_drain('C', 'E')
-    assert b['reason'] == {'kind': 'limits'}
+    assert b['reason'] == dict(
+        kind='limits', of='nodes', domain='west', limit=2, usage=2
+    )
 
 
 @pytest.mark.parametrize('waiting', ['B', 'C'])
@@ -3290,10 +3311,14 @@ def test_independent_start_and_wait_rows_share_typed_target_order(waiting):
     doc = maintenance_document()
     starting = [node for node in 'BCE' if node != waiting]
     doc['maintenance'] = {
-        'early': {'select': {'nodes': starting}, 'drain': 'hard', 'duration': 60},
+        'early': {
+            'select': {'nodes': starting},
+            'phases': [{'drain': 'hard'}],
+            'duration': 60,
+        },
         'later': {
             'select': {'nodes': waiting},
-            'drain': 'hard',
+            'phases': [{'drain': 'hard'}],
             'duration': 60,
             'windows': [{'start': 10, 'end': 100}],
         },
@@ -3325,10 +3350,8 @@ def test_overlapping_limits_keep_the_case_at_the_wait(ranks, case_at_wait):
     doc = maintenance_document()
     plan = doc['maintenance']['upgrade']
     plan.pop('gate')
-    plan['limits'] = [
-        {'group_by': 'attrs.rack', 'per_group': 1},
-        {'group_by': 'attrs.site', 'per_group': 1},
-    ]
+    doc['domains']['west'] = {'nodes': ['B', 'C'], 'max_unavailable': {'nodes': 1}}
+    doc['domains']['red'] = {'nodes': ['C', 'E'], 'max_unavailable': {'nodes': 1}}
     for rank, node in enumerate(ranks, 1):
         doc['network']['nodes'][node]['attrs'] = {
             'rank': rank,
@@ -3344,7 +3367,11 @@ def test_overlapping_limits_keep_the_case_at_the_wait(ranks, case_at_wait):
     changes = {}
     for row in rows:
         if row['kind'] == 'task_wait':
-            assert row['reason'] == {'kind': 'limits'} and active == case_at_wait
+            assert active == case_at_wait
+            assert row['reason'] in [
+                dict(kind='limits', of='nodes', domain=d, limit=1, usage=1)
+                for d in (['west'] if ranks == 'BCE' else ['red', 'west'])
+            ]
         elif 'batch' in row:
             assert changes[row['batch']] == active == ('B', 'E')
         else:
@@ -3366,7 +3393,10 @@ def test_all_ready_observations_sort_by_target_then_kind_then_cause(scenario):
     if scenario == 'four-targets':
         plan = doc['maintenance']['upgrade']
         plan.pop('gate')
-        plan['limits'] = [{'group_by': 'attrs.site', 'per_group': 2}]
+        doc['domains']['west'] = {
+            'nodes': ['B', 'C', 'E'],
+            'max_unavailable': {'nodes': 2},
+        }
         for node in 'BCE':
             doc['network']['nodes'][node]['attrs']['site'] = 'west'
         doc['network']['nodes']['Z'] = dict(doc['network']['nodes']['D'])
@@ -3388,7 +3418,7 @@ def test_all_ready_observations_sort_by_target_then_kind_then_cause(scenario):
         doc['maintenance'] = {
             starting_plan: {
                 'select': {'nodes': 'B'},
-                'drain': 'hard',
+                'phases': [{'drain': 'hard'}],
                 'duration': 60,
             }
         }
@@ -3396,7 +3426,7 @@ def test_all_ready_observations_sort_by_target_then_kind_then_cause(scenario):
         expected = [('B', 'task_start'), ('B', 'task_wait')]
     doc['maintenance'][waiting_plan] = {
         'select': {'nodes': waiting_target},
-        'drain': 'hard',
+        'phases': [{'drain': 'hard'}],
         'duration': 5,
         'windows': [{'start': 100, 'end': 120}],
     }
@@ -3420,18 +3450,16 @@ def test_all_ready_observations_sort_by_target_then_kind_then_cause(scenario):
 
 
 @pytest.mark.parametrize(
-    'outages,delay,mitigations,lost',
+    'outages,delay,withdrawals,lost',
     [
-        ([(1, 5), (7, 10)], 1, [(2, 5, [1, 5]), (8, 10, [7, 10])], 10),
-        ([(1, 3), (3, 5)], 3, [(4, 5, [1, 3])], 15),
+        ([(1, 5), (7, 10)], 1, [(2, 5), (8, 10)], 10),
+        ([(1, 3), (3, 5)], 3, [(4, 5)], 15),
     ],
     ids=['separate-drops', 'continuous-drop'],
 )
-def test_mitigation_keeps_authored_interval_not_the_episode(
-    outages, delay, mitigations, lost
-):
+def test_health_clock_preserves_authored_intervals(outages, delay, withdrawals, lost):
     doc = model_document(horizon=12, fib=0)
-    doc['network']['nodes']['B']['mitigation_time'] = delay
+    doc['health'] = passing('nodes', 'B', delay)
     doc['domains']['net']['drain'] = {'hard': 'exclude'}
     doc['failures'] = {'blackhole': {'nodes': 'B', 'effect': 'drop'}}
     doc['questions']['time']['outages'] = [
@@ -3451,17 +3479,18 @@ def test_mitigation_keeps_authored_interval_not_the_episode(
             'element': {'node': 'B'},
         }
         for event in events
+        if event['kind'].startswith('outage_')
     )
     assert [
-        (event['instant'], event['kind'], event['cause']['interval'])
+        (event['instant'], event['kind'], event['cause'])
         for event in events
-        if event['kind'].startswith('mitigation_')
+        if event['kind'] in {'health_phase', 'health_end'}
     ] == [
         item
-        for start, end, authored in mitigations
+        for start, end in withdrawals
         for item in (
-            (start, 'mitigation_start', authored),
-            (end, 'mitigation_end', authored),
+            (start, 'health_phase', 'silent'),
+            (end, 'health_end', 'silent'),
         )
     ]
     assert [

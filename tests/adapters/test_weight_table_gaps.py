@@ -108,7 +108,11 @@ def drained(entries, delay):
         node['fib_update_time'] = delay
     doc['domains']['net']['drain'] = {'soft': {'metric': 50}}
     doc['maintenance'] = {
-        'work': {'select': {'nodes': ['C']}, 'drain': 'soft', 'duration': 2}
+        'work': {
+            'select': {'nodes': ['C']},
+            'phases': [{'drain': 'soft'}],
+            'duration': 2,
+        }
     }
     doc['questions']['time']['maintenance'] = {'work': {'any': 1}}
     return doc

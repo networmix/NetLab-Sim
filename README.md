@@ -139,10 +139,11 @@ Use `-r -` to write the answer to stdout. [Standalone command options](https://g
   `Outputs` for both directions of DC1–PoP2. Each run gives intervals for
   traffic carried, capacity available and loss by cause and priority.
   [Direction load series](https://github.com/networmix/NetLab-Sim/blob/v0.3.0/docs/reference.md#direction-load-series)
-- **Study outages or maintenance.** Schedule a cut and its repair, or
-  check whether a proposed maintenance step can start. Install `netlab[sim]`
-  and use `netlab run` to evaluate static questions before a step starts.
-  [Maintenance and gates](https://github.com/networmix/NetLab-Sim/blob/v0.3.0/docs/reference.md#maintenance-and-gates) ·
+- **Study outages and maintenance.** Measure how long a group is unhealthy,
+  withdraw it after a delay and roll out phased work in recurring windows.
+  Domain limits can cover several plans. A gate can check group health
+  or ask a caller to test static questions throughout a proposed task.
+  [Maintenance and gates](docs/reference.md#maintenance-and-gates) ·
   [Run and build models from the command line](https://github.com/networmix/NetLab/blob/v0.9.0/README.md#run-and-build-models-from-the-command-line)
 
 The public interface is `netlab_sim.frontend` (`run`, `Outputs`, `GateRequest`

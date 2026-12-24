@@ -12,11 +12,8 @@ from typing import Literal, cast
 import netlab_model as nm  # pyright: ignore[reportMissingImports]
 
 from netlab_sim._adapter import (
-    CallbackError,
+    Disputed,
     Event,
-    Gate,
-    GateRequest,
-    GateStopped,
     ModelNetwork,
     capture_record,
     require_controller,
@@ -37,6 +34,7 @@ from netlab_sim._model.flows import (
     ControlledAdmissionBinds,
     SharingDidNotSettle,
 )
+from netlab_sim._operations import CallbackError, Gate, GateRequest, GateStopped
 from netlab_sim._runtime import Simulation
 from netlab_sim._runtime.simulation import BudgetExceeded
 from netlab_sim._runtime.timeline import FibEvent
@@ -81,6 +79,7 @@ _Status = Literal[
     'incomplete_baseline',
     'budget_exceeded',
     'gate_refused',
+    'disputed',
 ]
 _Direction = tuple[str, str, str]
 
@@ -322,6 +321,10 @@ def _event_rows(events: tuple[Event, ...]) -> tuple[dict[str, nm.RecordValue], .
         else:
             read = cast(Fraction, event.installed['read'])
             row.update(event.installed, read=_number(read))
+        if event.phase is not None:
+            row['phase'] = event.phase
+        if event.breaches:
+            row['breaches'] = event.breaches
         if event.batch is not None:
             row['batch'] = event.batch
         elif event.change is not None:
@@ -351,6 +354,7 @@ def _run_one(
     collector: LoadCollector | None,
 ) -> tuple[nm.TimeRunResult, tuple[tuple[_Direction, nm.RecordValue], ...]]:
     """Return one run's time tables and the last covered interval's loads."""
+    scheduler = None
     stop_reason: nm.RecordValue | None = None
     taken: dict[Fraction, tuple[dict[str, object] | None, str | None]] = {}
 
@@ -391,7 +395,14 @@ def _run_one(
                     key = f'{name}-table-{i}'
                     records[key] = cast(nm.RecordValue, record)
                     tables.append({'instant': _number(instant), 'table': key})
+        health, tasks = (
+            scheduler.operations.summary(covered)
+            if scheduler is not None and scheduler.operations is not None
+            else ((), ())
+        )
         return nm.TimeRunResult(
+            health=health,
+            tasks=tasks,
             context=context,
             run=coverage,
             loss=loss,
@@ -551,6 +562,8 @@ def _run_one(
                         last_fib = instant
         except BudgetExceeded:
             stopped = 'budget_exceeded'
+        except Disputed as error:
+            stopped, stop_reason = 'disputed', error.reason
         except GateStopped as error:
             stopped, stop_reason = 'gate_refused', error.reason
         if stopped is not None:

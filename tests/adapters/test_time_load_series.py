@@ -270,7 +270,7 @@ def test_drop_and_directional_hard_drain_keep_capacity(effect):
         doc['maintenance'] = {
             'work': {
                 'select': {'links': 'A-B', 'from': 'A'},
-                'drain': 'hard',
+                'phases': [{'drain': 'hard'}],
                 'duration': 60,
             }
         }

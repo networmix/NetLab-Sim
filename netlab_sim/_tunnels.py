@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING
 
 import netlab_model as nm  # pyright: ignore[reportMissingImports]
 
-from netlab_sim._adapter import MAX_MESHES, CallbackError
+from netlab_sim._adapter import MAX_MESHES
 from netlab_sim._agents.open_r import OpenRState, Publication, adjacencies
 from netlab_sim._core import SimTime
 from netlab_sim._model import srv6 as sr
@@ -19,6 +19,7 @@ from netlab_sim._model.contracts import STATIC
 from netlab_sim._model.forwarding import SRV6_LOCAL
 from netlab_sim._model.igp import learned_links
 from netlab_sim._model.state import PMap
+from netlab_sim._operations import CallbackError
 
 if TYPE_CHECKING:
     from netlab_sim._adapter import ModelNetwork

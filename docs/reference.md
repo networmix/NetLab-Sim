@@ -204,9 +204,10 @@ before a new table is installed, all three links appear in the forwarding
 capture again, but none carries traffic.
 
 NetLab-Model resolves the effects of active causes.
-A carrier-up drop keeps routing up until its monitor triggers mitigation.
-Adjoining or overlapping drops of the same target keep one monitor deadline.
-A gap ends the episode and releases its mitigation. Shortest-path
+A carrier-up drop keeps routing up. Use a `health` policy with
+`min_passing` to withdraw a target that cannot pass traffic. A continuous
+violation keeps one deadline even across a change from down to drop.
+Shortest-path
 calculation uses the routing domain's timer regardless of failure groups
 on the same routers. Sim uses the offer that NetLab-Model allocates to
 each leaf (a single source–destination pair in a demand expansion).
@@ -319,7 +320,7 @@ failures:
   L1-S1: {links: {link: up, from: L1, to: S1}, effect: down}
   S1: {nodes: S1, effect: down}
 maintenance:
-  work: {select: {nodes: S1}, drain: soft, duration: 600, order: []}
+  work: {select: {nodes: S1}, phases: [{drain: soft}], duration: 600}
 questions:
   cut: {type: loss_over_time, demands: web, failures: L1-S1, horizon: 1000}
   drained:
@@ -472,8 +473,9 @@ interval. For an outage `cut` of link `B-D` from 20 to 90, both
 `{cause: {failure: cut, effect: down, element: {link: B-D}}, interval: [20, 90]}`.
 An outage active at zero is an event at zero, and NetLab-Model also lists
 its causes in the source case of every run, the control's included. A
-mitigation event keeps the cause that armed the monitor, even when adjacent
-or overlapping outages form a longer continuous drop.
+`health_broken` event names the affected group and the first violated
+bounds. The outage events keep their own intervals even when one health
+violation spans several outages.
 
 `Result.native` holds the last covered interval's carried loads, in study
 and run order, as `((link, from, to), load)` pairs for every direction.
@@ -683,55 +685,73 @@ and demand.
 
 ### Maintenance and gates
 
-List-form maintenance runs the bound plans together. At each change, work
-ends and scheduled faults take effect before pending work is tried.
-Decisions competing for a limit keep their causal order. A wait refers to the
-effective case reached at its turn. Among observations with no outstanding
-predecessor, the journal orders rows by typed target, event kind and cause.
-Consecutive independent starts share an effective change. A wait separates
-the starts on either side of it. Terminal rows use the same ordering.
-Duration, windows, limits and order come from the bound request. Numeric
-task ranks are compared exactly. Map-form maintenance runs one task per
-study without using its plan's gate, windows, limits or order. A work item
-whose scheduled end equals the horizon fits the window and is not reported
-as still running. Its end event, like other events at the horizon, is outside
-coverage.
+A `health` policy observes each selected group separately. For example,
+the following monitor drains a router after five seconds of continuous
+packet loss due to a down or dropping router. It keeps the drain until
+the router has been healthy for two seconds.
 
-Pass a callable as `run(request, gate=gate)` for a gated plan. It receives a
-`GateRequest` with the distinct bound static question names, exact offset in model
-units, and the effective failures and drains before the candidate. It also
-receives the work admitted earlier at that instant, the candidate and its
-resolved action, and the effective case if the candidate is admitted.
-When checking the policy of running work without a candidate, the candidate
-and its action are absent and both cases agree. Each case carries its active
-faults as `causes`, also those that leave forwarding unchanged, such as one
-rail of a two-rail link: a gate resolves its own failures together with them.
-NetLab-Model's resolver makes every case, so each names the model it came
-from; ask on that model, as NetLab-Model refuses a nonempty case as the base
-of another model.
+```yaml
+health:
+  silent:
+    nodes: '**'
+    require: {min_passing: 100%}
+    for: 5
+    hold: 2
+    phases: [{drain: hard}]
+```
 
-The callback returns NetLab-Model's `GateResult`, a tuple with one entry
-per blocking question. Return `()` if every question holds. Ask each question
-on the proposed state with
-`netlab_model.ask(model, name, base=call.candidate_case)`. Use
-`netlab_model.gate_violations(answer)` for a violated bound and
-`netlab_model.gate_refusal_reason(name, error)` for a refused ask or bound.
-After measurement, a refusal records the quantum and failed cases.
-Before measurement, it records the source location in the model.
-A violation makes the candidate wait.
+With a fault on [1, 10), the group is unhealthy on [1, 10) and drained
+on [6, 12). Repair at 6 prevents the drain. A policy without phases only
+observes. Each row of `TimeRunResult.health` identifies the group, its
+`broken` intervals and its `drained` intervals with zero-based phase numbers.
+The end of coverage closes any open intervals.
 
-If an active policy is violated, running work finishes but no new work starts
-while the violation persists. A refusal sets `gate_refused` and ends coverage
-before that instant. The result keeps all blocking entries with the covered
-measurements and captures.
-An exception raised by the callback propagates unchanged. A budget failure
-inside the callback does not set the simulator's run status. A time question
-has no authored loss or utilization bound.
+List-form maintenance runs the bound plans together. Each task must fit
+in one window. A `period` repeats the window. Each phase replaces the
+previous one at its `after` offset from the start. Map-form maintenance
+runs one task per study from zero, bypassing admission and windows.
+Group monitors remain active.
 
-Without a callback, Sim refuses a gated time question at the plan's gate
-field. For gated or static questions, install `netlab[sim]` and use
-`netlab run MODEL --output-dir OUT`. To select only ungated time questions,
-use `netlab-sim run MODEL --question NAME`.
+Pending tasks and automatic withdrawals share a queue. Work becomes ready
+at its first fitting window and a withdrawal when its timer expires.
+Earlier readiness wins, then `order` breaks ties. Tasks respect domain
+`max_unavailable` limits throughout the work. A monitor respects the
+limits it names in `respect_limits`. A start can leave an existing excess
+unchanged. If simultaneous eligible actions compete and their ranks
+cannot settle the order, `disputed` ends coverage before that instant.
+The run reason gives `instant` and the competing `members`.
+
+The event log gives phase changes and wait reasons. A wait separates
+independent batches of starts. A task may return to the queue before
+its first down phase. Once down, it finishes its remaining phases.
+Each plan in `TimeRunResult.tasks` has counts of `done`, `not_started`
+and `not_finished` tasks, and an `end` when all have finished. Completion
+at the horizon counts even though its event is outside coverage.
+
+A plan's `gate` can name health policies and static questions. For a
+policy, every group where the task takes a previously available member
+must satisfy its bounds throughout the projection. The policy's `counts`
+selects whether failures, work or both affect its reading. Sim checks
+the bounds immediately, without waiting for the withdrawal timer.
+
+For static questions pass a callable as `run(request, gate=gate)`.
+Its `GateRequest` gives the question names, exact `time`, current `case`,
+work already `admitted` at this instant, and the `candidate`. The latter
+is `None` when checking running work after a change. The projection
+includes the proposed start, all known phases, reactions and returns.
+Active faults persist to the horizon in the projection. A check cannot
+use a sampled repair time. Consequences beyond the horizon prevent admission.
+
+For each `(at, case)` in `call.states`, ask each question using
+`netlab_model.ask(model, name, base=case)` on the producing model.
+Each distinct projected case appears with its first instant. It includes
+causes such as a cut rail that leaves forwarding unchanged on its own.
+Return a `GateResult` tuple with the blocking entries, each marked with
+its projected `at`. Return `()` if every check holds. Violations make work
+wait. A refusal sets `gate_refused` and ends coverage before that instant.
+The result keeps the diagnostics and covered measurements. An exception
+from the callback propagates unchanged. The standalone command refuses
+a plan requiring an external callback.
 
 ### Standalone command
 
