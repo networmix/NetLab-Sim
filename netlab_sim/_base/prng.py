@@ -1,4 +1,4 @@
-"""Deterministic simulation PRNG, version 1 (not cryptographic).
+"""Deterministic simulation PRNG, version 2 (not cryptographic).
 
 Every stream is SplitMix64 (Steele, Lea and Flood, 2014,
 https://doi.org/10.1145/2714064.2660195; reference code at
@@ -16,7 +16,8 @@ of (stream id, draw count) pairs, one per stream that has drawn. The key is
 set once when the family is created, so a restored family continues its
 sequence even if the seeds it came from have changed.
 
-Version 1 fixes the hash encoding, the constants and every distribution below.
+Version 2 fixes the hash encoding, the constants and every distribution below.
+A state of version 1 is refused, because its stream ids were hashed differently.
 It does not reproduce ``random.Random`` sequences, and generation uses no
 stdlib random code, ``hash()`` or mutable globals. Code that persists state
 outside NetLab-Sim must record ``Prng.VERSION`` with it and pass it back on restore.
@@ -49,8 +50,10 @@ def _splitmix64(stream: int, counter: int) -> int:
 
 
 def _check_version(version: object) -> None:
-    if type(version) is not int or version != 1:
-        raise ValueError('unsupported PRNG version')
+    if type(version) is not int or version != Prng.VERSION:
+        raise ValueError(
+            f'PRNG state of version {version!r}, and only version {Prng.VERSION} is read'
+        )
 
 
 def _check_key(key: object) -> int:
@@ -60,13 +63,13 @@ def _check_key(key: object) -> int:
 
 
 def _check_counters(counters: object) -> PrngCounters:
-    """Accept only the exact v1 shape: sorted exact-int pairs in 64-bit range."""
+    """Accept only the exact shape: sorted exact-int pairs in 64-bit range."""
     if type(counters) is not tuple:
-        raise ValueError('invalid v1 PRNG state')
+        raise ValueError('invalid PRNG state')
     previous = -1
     for pair in counters:
         if type(pair) is not tuple or len(pair) != 2:
-            raise ValueError('invalid v1 PRNG stream entry')
+            raise ValueError('invalid PRNG stream entry')
         stream, counter = pair
         if (
             type(stream) is not int
@@ -74,7 +77,7 @@ def _check_counters(counters: object) -> PrngCounters:
             or not previous < stream <= _MASK
             or not 0 <= counter <= _MASK
         ):
-            raise ValueError('invalid v1 PRNG stream id/counter')
+            raise ValueError('invalid PRNG stream id/counter')
         previous = stream
     return counters
 
@@ -124,11 +127,11 @@ class Prng:
     provided. A k-bit draw advances only its own stream, by ceil(k/64) words.
     """
 
-    VERSION = 1
+    VERSION = 2
     __slots__ = ('_key', '_path', '_bank', '_id', '_children')
 
     def __init__(
-        self, key: int, counters: PrngCounters = (), *, version: int = 1
+        self, key: int, counters: PrngCounters = (), *, version: int = VERSION
     ) -> None:
         _check_version(version)
         key = _check_key(index(key))
@@ -142,11 +145,11 @@ class Prng:
         self._children: dict[str, Prng] | None = None
 
     @classmethod
-    def restore(cls, state: PrngState, *, version: int = 1) -> Prng:
+    def restore(cls, state: PrngState, *, version: int = VERSION) -> Prng:
         """Resume a committed family under the key stored in ``state``."""
         _check_version(version)
         if type(state) is not tuple or len(state) != 2:
-            raise ValueError('invalid v1 PRNG state')
+            raise ValueError('invalid PRNG state')
         key, counters = state
         _check_key(key)
         _check_counters(counters)
@@ -185,14 +188,14 @@ class Prng:
         return self._bank.word(self._id)
 
     def getstate(self) -> PrngState:
-        """Return the family's immutable v1 state, by identity when unchanged."""
+        """Return the family's immutable state, by identity when unchanged."""
         return self._bank.getstate()
 
     def getrandbits(self, k: int) -> int:
         """Return k random bits; zero consumes nothing, negatives are invalid.
 
         Full words occupy low bits first; the last partial word uses its high
-        bits. The word order and truncation are fixed by version 1.
+        bits. The word order and truncation are fixed by the version.
         """
         k = index(k)
         if k < 0:

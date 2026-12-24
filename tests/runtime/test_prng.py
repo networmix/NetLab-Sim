@@ -1,4 +1,4 @@
-"""The v1 sequence and API do not depend on stdlib random or interpreter state."""
+"""The sequence and API do not depend on stdlib random or interpreter state."""
 
 import json
 import os
@@ -27,9 +27,9 @@ def test_splitmix64_reference_known_answers():
     assert _splitmix64(0, 1 << 64) == _splitmix64(0, 0) == 0
 
 
-def test_v1_seed_encoding_and_public_known_answers():
+def test_seed_encoding_and_public_known_answers():
     rng = agent_prng(1, -2, 'a:β', 3)
-    assert rng.VERSION == 1
+    assert rng.VERSION == 2
     assert [rng.getrandbits(64) for _ in range(4)] == [
         16931752166601461273,
         7617335871786857048,
@@ -302,10 +302,17 @@ def test_invalid_key_or_version():
             Prng(key)
     with pytest.raises(TypeError):
         Prng(1.0)
-    with pytest.raises(ValueError, match='version'):
-        Prng(0, version=2)
-    with pytest.raises(ValueError, match='version'):
-        Prng.restore((0, ()), version=2)
+    for version in (1, 3, True):
+        with pytest.raises(ValueError, match='version'):
+            Prng(0, version=version)
+
+
+def test_a_state_stored_by_the_earlier_generator_is_refused():
+    """It has a valid shape, but its draw counts belong to other stream ids."""
+    streams = ((421038677193261501, 2), (14654109039582837514, 1))
+    stored = {'version': 1, 'state': (505095377167063926, streams)}
+    with pytest.raises(ValueError, match='version 1, and only version 2 is read'):
+        Prng.restore(stored['state'], version=stored['version'])
 
 
 def test_restore_resumes_by_key_alone():
