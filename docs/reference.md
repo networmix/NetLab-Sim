@@ -686,9 +686,13 @@ and demand.
 
 ### Maintenance and gates
 
-A `health` policy observes each selected group separately. For example,
-the following monitor drains a router after five seconds of continuous
-packet loss due to a down or dropping router. It keeps the drain until
+A `health` policy observes the state of each selected group. Its
+`require` accepts two bounds. `min_up` counts members outside the
+`down` state. `min_passing` also excludes members in the `drop` state.
+A drain leaves both counts unchanged. Neither bound needs traffic.
+
+The following monitor drains a router after five continuous seconds
+in `down`, `drop` or a succession of the two. It keeps the drain until
 the router has been healthy for two seconds.
 
 ```yaml
