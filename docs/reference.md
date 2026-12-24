@@ -751,6 +751,11 @@ The run reason gives `instant` and the competing `members`. A dispute
 seen only in a forecast makes the candidate wait. A later repair may
 prevent the projected conflict altogether.
 
+If a later action starts after an earlier refusal, Sim retries the waiting
+actions in the same order at that instant. For example, another shutdown
+can move traffic onto a spare path and clear a loss check. Retries stop
+when no further action starts.
+
 The event log gives phase changes and wait reasons. A wait separates
 independent batches of starts. A task may return to the queue before
 its first down phase. If it stays in the queue until coverage ends,

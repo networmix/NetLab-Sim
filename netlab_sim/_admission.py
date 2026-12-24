@@ -97,6 +97,7 @@ def admit(
     wait: Callable[[int, _Reason], None],
     *,
     without: Callable[[int, frozenset[int]], _Reason | None],
+    retry: bool = False,
 ) -> None:
     """Only eligible actions whose relative order matters can be in dispute.
 
@@ -105,14 +106,28 @@ def admit(
     """
     ranks = {t.key: (t.ready, rank_key(t.rank), t.campaign) for t in tickets}
     queue = sorted(ranks, key=ranks.__getitem__)
-    winners: list[int] = []
-    for key in queue:
-        reason = denied(key)
-        if reason:
-            peers = tuple(w for w in winners if not _decided(ranks[w], ranks[key]))
-            if peers and not without(key, frozenset(peers)):
-                raise Contention((*peers, key))
-            wait(key, reason)
-            continue
-        start(key)
-        winners.append(key)
+    first = True
+    while queue:
+        winners: list[int] = []
+        waiting: list[int] = []
+        changed = False
+        for key in queue:
+            reason = denied(key)
+            if reason:
+                peers = tuple(w for w in winners if not _decided(ranks[w], ranks[key]))
+                if peers and not without(key, frozenset(peers)):
+                    raise Contention((*peers, key))
+                # Keep the reason and network at the original wait.
+                if first:
+                    wait(key, reason)
+                waiting.append(key)
+                continue
+            start(key)
+            winners.append(key)
+            changed |= bool(waiting)
+        # A later start can clear an earlier refusal. Each extra pass
+        # removes at least one winner and keeps the original ticket order.
+        if not retry or not changed:
+            break
+        queue = waiting
+        first = False

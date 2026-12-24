@@ -602,7 +602,14 @@ class Operations:
             self.changed = False
             queue.extend(self._jobs(returned))
         if queue:
-            admit(queue, self._denied, self._start, self._wait, without=self._without)
+            admit(
+                queue,
+                self._denied,
+                self._start,
+                self._wait,
+                without=self._without,
+                retry=True,
+            )
         if queue or self.recovering:
             # A first phase can take a member down immediately. A drain
             # never changes the reading, so this second pass suffices.

@@ -18,6 +18,8 @@
 
 ### Fixed
 
+- A task can start as soon as another start at the same instant clears
+  its gate, even if its window closes before the next demand change.
 - A maintenance gate now checks a later phase that takes another rail
   down even when the link stays up. An additional cut in that phase can
   block the work.

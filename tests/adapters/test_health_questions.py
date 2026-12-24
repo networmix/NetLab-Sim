@@ -654,3 +654,64 @@ def test_gate_retries_at_the_peak_end_minus_the_third_health_phase(monkeypatch):
         for e in row.events
         if e['kind'] in ('task_start', 'task_end')
     ] == [(2, 'task_start'), (16, 'task_end')]
+
+
+@pytest.mark.parametrize(('profile', 'end'), [(False, 20), (True, 20), (True, 4.5)])
+def test_start_reopens_an_earlier_gate_at_the_same_instant(profile, end):
+    solve = pytest.importorskip('ngraph.frontend').run
+    doc = network()
+    doc['network']['links']['spare']['capacity'] = 14
+    doc['domains']['net']['drain']['soft']['metric'] = 5
+    doc['health']['lag'].update({'for': 0, 'phases': [{'drain': 'hard'}]})
+    doc['demands']['d']['rate'] = 9
+    scale = {'values': [1.4, 0.5, 1], 'every': 2, 'period': 6} if profile else 1.4
+    doc['demands']['g'] = {**doc['demands']['d'], 'rate': 10, 'scale': scale}
+    doc['maintenance'] = {
+        'os': {
+            'select': {'links': 'ab/line[1]'},
+            'duration': 3,
+            'phases': [{'drain': 'soft'}, {'after': 2, 'effect': 'down'}],
+            'gate': ['safe'],
+            'windows': [{'start': 0, 'end': end}],
+        },
+        'fw': {
+            'select': {'links': 'ab/line[2]'},
+            'duration': 4,
+            'phases': [{'effect': 'down'}],
+            'gate': ['safe'],
+        },
+    }
+    doc['questions']['safe'] = {
+        'questions': {'load': {'type': 'placement', 'demands': 'g', 'max_loss': 3}}
+    }
+    doc['questions']['q'].update(outages=[], horizon=20, maintenance=['os', 'fw'])
+    model = nm.build_model(doc)
+
+    def gate(call):
+        for at, case in call.states:
+            clock = {'at': at} if profile else {}
+            q = nm.ask(model, 'safe/load', base=case, **clock)
+            result = nm.attach(model, q, solve(q, workers=1))
+            if result.verdict == 'violated':
+                return (
+                    {**nm.gate_violations(result), 'question': 'safe/load', 'at': at},
+                )
+        return ()
+
+    request = nm.ask(model, 'q')
+    row = nm.attach(model, request, run(request, gate=gate)).studies[0].runs[0]
+    # The first cable alone loses 14 - 10 > 3. Taking the second one
+    # down immediately withdraws the bundle and the spare carries all 14.
+    assert [
+        (e['instant'], e['kind'], e['element']['task'][0])
+        for e in row.events
+        if 'task' in e['element']
+    ] == [
+        (0, 'task_wait', 'os'),
+        (0, 'task_start', 'fw'),
+        (0, 'task_start', 'os'),
+        (2, 'task_phase', 'os'),
+        (3, 'task_end', 'os'),
+        (4, 'task_end', 'fw'),
+    ]
+    assert row.loss[0]['volume'] == 0
