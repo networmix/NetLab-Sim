@@ -1468,7 +1468,6 @@ def _integral(walk: ClassResult | SourceResult, units: int) -> bool:
 def derive_placement(
     state: NetworkState,
     admission: Admission = 'none',
-    views: Any = None,
     *,
     q: Fraction | float | int = 1,
 ) -> NetworkState:
@@ -1534,13 +1533,6 @@ def derive_placement(
         active.append(d)
         if d.mode == FLUID:
             groups[class_key(d)].append(d)
-    if views is None:
-        from netlab_sim._model.network import _View
-
-        def _default_views(d: str) -> Any:
-            return _View(state, d)
-
-        views = _default_views
 
     geometry: dict[tuple, dict[_Vertex, _Decision]] = {}
     supports: dict[tuple, dict[str, SourceResult]] = {}
@@ -1640,15 +1632,13 @@ def derive_placement(
             if caps is not None:
                 for e, entries in limits.items():
                     caps[e] = sum(entries.values())
-            hash_views = views
-            if scoped:
-                from netlab_sim._model.network import _View
+            from netlab_sim._model.network import _View
 
-                hash_views = partial(_View, state, endpoints=d.endpoints)
+            endpoints = d.endpoints if scoped else None
             o, c, dv, dr = walk_hash(
                 state,
                 d,
-                hash_views,
+                partial(_View, state, endpoints=endpoints),
                 residual=caps,
                 wire=wire,
                 policy_outcomes=outcomes,

@@ -56,7 +56,8 @@ def test_hash_accounts_the_transmitted_stack(monkeypatch):
     net, edges = _chain()
     net.add_demand('d', 'R1', '10.0.0.4', 100e6, mode=flows.HASH)
 
-    def step(device, packet, *args, **_context):
+    def step(view, packet, *args, **_context):
+        device = view.name
         if device == 'R4':
             return fw.StepResult(fw.DELIVER, packet=packet)
         i = int(device[1:]) - 1
@@ -74,7 +75,7 @@ def test_hash_accounts_the_transmitted_stack(monkeypatch):
     monkeypatch.setattr(
         fw, 'receive_frame', lambda d, _i, f, **_context: step(d, f.payload)
     )
-    report = flows.derive_placement(net.state, views=lambda d: d).placement
+    report = flows.derive_placement(net.state).placement
     assert [report.wire_offered[e] for e in edges] == pytest.approx(
         [107.4e6, 109.8e6, 103.4e6]
     )
