@@ -178,7 +178,7 @@ class Prng:
                 blake2b(
                     self._key.to_bytes(8, 'big') + self._path,
                     digest_size=8,
-                    person=b'ngraph_sim.strm1',
+                    person=b'netlab_sim.strm1',
                 ).digest(),
                 'big',
             )

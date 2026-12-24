@@ -194,7 +194,7 @@ def agent_prng(
         + length_prefixed(agent_name.encode('utf-8'))
         + _integer(generation)
     )
-    digest = blake2b(encoded, digest_size=8, person=b'ngraph_sim.prng1').digest()
+    digest = blake2b(encoded, digest_size=8, person=b'netlab_sim.prng1').digest()
     return Prng(int.from_bytes(digest, 'big'))
 
 
