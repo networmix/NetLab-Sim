@@ -1573,9 +1573,10 @@ class _Schedule:
         if wake is not None:
             self._queue(wake)
 
-    def visible_events(self, end: Fraction, *, complete: bool) -> tuple[Event, ...]:
+    def visible_events(self, end: Fraction) -> tuple[Event, ...]:
+        """Events inside coverage, then a report at its end for each task not done."""
         rows = [event for event in self.events if event.instant < end]
-        if complete and self.operations is not None:
+        if self.operations is not None:
             terminal = [
                 (task.identity, status)
                 for task, status, _ in self.operations.outcomes(end)

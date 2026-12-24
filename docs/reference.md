@@ -740,11 +740,15 @@ A shutdown that breaks an installed tunnel records `tunnel_down` with
 the first failed link on the tunnel.
 Each plan in `TimeRunResult.tasks` has counts of `done`, `not_started`
 and `not_finished` tasks, and an `end` when all have finished. Completion
-at the horizon counts even though its event is outside coverage.
+at the end of coverage counts even though its event is outside. Every task
+not done there has a report, `task_still_running` or `task_never_started`,
+also in a run that stopped early.
 
 A plan's `gate` can name health policies and static questions. For a
 policy, every group where the task takes a previously available member
-must satisfy its bounds throughout the projection. The policy's `counts`
+must satisfy its bounds throughout the projection. The task also answers
+for a member that it takes only with other work that is down at the same
+time, such as a link whose two cables are under repair together. The policy's `counts`
 selects whether failures, work or both affect its reading. Sim checks
 the bounds immediately, without waiting for the withdrawal timer.
 

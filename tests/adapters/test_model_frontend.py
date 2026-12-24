@@ -2604,7 +2604,8 @@ def test_mixed_gate_stop_keeps_violation_and_refusal(form):
     assert (row['run']['status'], row['run']['covered']) == ('gate_refused', [0, 10])
     assert [entry['volume'] for entry in row['loss']] == [0]
     assert [e['kind'] for e in row['events']] == [
-        'task_wait'
+        'task_wait',
+        'task_never_started',
     ]  # wait for the window at zero
     reason = row['run']['reason']
     assert row['convergence']['reason'] == reason

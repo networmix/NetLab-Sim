@@ -56,10 +56,9 @@ class Counts:
             else (),
         )
 
-    def touched(self, t, active):
-        return (
-            (0,) if t.identity[2] in self.members - {a.member for a in active} else ()
-        )
+    def touched(self, t, active, tasks=()):
+        taken = {a.member for a in active} | {x.identity[2] for x, _ in tasks}
+        return (0,) if t.identity[2] in self.members - taken else ()
 
     def resolve(self, active, *, tasks, drains):
         return (

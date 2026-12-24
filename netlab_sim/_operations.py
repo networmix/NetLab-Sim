@@ -6,7 +6,7 @@ the live calendar. It freezes current faults and cannot start another job.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from copy import copy
 from dataclasses import dataclass, replace
 from fractions import Fraction
@@ -495,22 +495,35 @@ class Operations:
                 deadlines.append(Fraction(due))
         return min(deadlines, default=None)
 
+    def _touched(
+        self, key: int, policies: Collection[int], others: tuple[int, ...]
+    ) -> frozenset[int]:
+        """The gated groups in which the task takes a member the others have not."""
+        return frozenset(
+            i
+            for i in self.resolver.touched(
+                self.tasks[key], self.active, [(self.tasks[k], 0) for k in others]
+            )
+            if self.time.groups[i].policy in policies
+        )
+
     def _audit(
         self, key: int | None, skip: frozenset[int] = frozenset()
     ) -> nm.RecordValue | None:
         works = self.running.keys() - skip
-        watched = set()
+        policies: Collection[int] = ()
+        watched: frozenset[int] = frozenset()
+        others = False
         if key is not None:
+            others = bool(works - {key})
             works.add(key)
             policies = self.plans[key].gate_policies
             if policies:
-                watched.update(
-                    i
-                    for i in self.resolver.touched(self.tasks[key], self.active)
-                    if self.time.groups[i].policy in policies
-                )
+                watched = self._touched(key, policies, ())
         questions = {q for k in works for q in self.plans[k].gate}
-        if not questions and not watched:
+        # Beside other work a task can take a member that it does not take alone.
+        concerned = bool(questions or watched)
+        if not concerned and not (policies and others):
             return None
 
         horizon = Fraction(self.time.horizon)
@@ -522,9 +535,10 @@ class Operations:
             trial._start(key)
         instant: Fraction | None = self.now
         states = []
+        joint: dict[tuple[int, ...], frozenset[int]] = {(): watched}
         while instant is not None:
             if instant > horizon:
-                if key is not None:
+                if key is not None and concerned:
                     until = self._overrun(trial, key, skip, horizon)
                     if until is not None:
                         return {'kind': 'horizon', 'at': until}
@@ -532,10 +546,25 @@ class Operations:
             try:
                 wake = trial.advance(instant, trial.active)
             except Contention as conflict:
+                if not concerned:
+                    return None
                 return dict(kind='order', at=instant, members=trial.members(conflict))
-            if watched:
+            taken = watched
+            if policies and others and key in trial.running:
+                # Only work that is down now shares the blame: the group may be
+                # out already, and stay out for this task when the others end.
+                down = tuple(
+                    k
+                    for k, run in trial.running.items()
+                    if k != key and self.tasks[k].phases[run.phase].down
+                )
+                if down not in joint:
+                    joint[down] = self._touched(key, policies, down)
+                taken |= joint[down]
+                concerned = concerned or bool(taken)
+            if taken:
                 broken = self.resolver.broken(trial.active, trial._work())
-                for i in sorted(watched):
+                for i in sorted(taken):
                     if broken[i]:
                         group = self.time.groups[i]
                         return dict(

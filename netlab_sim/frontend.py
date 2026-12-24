@@ -672,6 +672,6 @@ def _run_one(
         else (),
         peak=peak_row,
         convergence=convergence,
-        events=scheduler.visible_events(covered, complete=stopped is None),
+        events=scheduler.visible_events(covered),
         delivery=tuple(deliveries),
     ), loads

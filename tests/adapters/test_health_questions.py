@@ -180,7 +180,11 @@ def test_disputed_order_keeps_prefix_and_counts_both_tasks():
     assert row.tasks == (
         {'plan': 'os', 'done': 0, 'not_started': 2, 'not_finished': 0, 'end': None},
     )
-    assert all(e['instant'] < 10 for e in row.events)
+    # Neither task started before the dispute, and both are reported where coverage ends.
+    assert [(e['instant'], e['kind']) for e in row.events] == [
+        *[(0, 'task_wait')] * 2,
+        *[(10, 'task_never_started')] * 2,
+    ]
 
 
 def test_two_down_spines_leave_four_of_six_members_up():
@@ -444,3 +448,141 @@ def test_work_at_the_previous_repair_keeps_the_bundle_clock(first_outage):
     assert lost == 12 * (15 - 10)
     assert row.health[0]['broken'] == ((0, 18),)
     assert row.health[0]['drained'] == ((12, 18, 0),)
+
+
+def cables(**plans):
+    """A link with one circuit on each of two cables, work on them and a spare link."""
+    doc = network()
+    doc['physical'] = {
+        'x': {},
+        'y': {},
+        **{
+            f'c{i}': {'ends': ['x', 'y'], 'length': 1, 'attrs': {'turn': i}}
+            for i in (1, 2)
+        },
+    }
+    doc['network']['nodes'] = {'a': {'location': 'x'}, 'b': {'location': 'y'}}
+    doc['network']['links']['ab'] = {
+        'ends': ['a', 'b'],
+        'capacity': 20,
+        'via': {'c1': 1, 'c2': 1},
+    }
+    doc['health'] = {'alive': {'links': 'ab', 'require': {'min_up': '100%'}}}
+    doc['demands']['d']['rate'] = 10
+    doc['maintenance'] = plans
+    del doc['failures'], doc['questions']['q']['outages']
+    doc['questions']['q'].update(maintenance=list(plans), horizon=100)
+    return doc
+
+
+def starts(row):
+    return [
+        (e['element']['task'][2], e['instant'])
+        for e in row.events
+        if e['kind'] == 'task_start'
+    ]
+
+
+DOWN = [{'effect': 'down'}]
+
+
+@pytest.mark.parametrize(
+    'phases, at', [(DOWN, 0), ([{'drain': 'soft'}, {'after': 2, 'effect': 'down'}], 2)]
+)
+def test_gate_refuses_the_work_that_breaks_a_group_only_with_another(phases, at):
+    dig = {
+        'select': {'physical': ['c1', 'c2']},
+        'order': ['attrs.turn'],
+        'duration': 10,
+        'phases': phases,
+        'gate': ['alive'],
+    }
+    _, row = answer(cables(dig=dig))
+    # Either cable alone leaves the link a circuit, so c2 waits for c1 only.
+    assert starts(row) == [('c1', 0), ('c2', 10)]
+    assert row.health[0]['broken'] == ()
+    wait = next(e for e in row.events if e['kind'] == 'task_wait')
+    assert wait['reason'] == dict(
+        kind='health',
+        policy='alive',
+        group=('alive', 'links', 'ab'),
+        at=at,
+        bound='min_up',
+        index=0,
+        value=0,
+        limit=1,
+    )
+    del dig['gate']
+    _, row = answer(cables(dig=dig))
+    assert starts(row) == [('c1', 0), ('c2', 0)]
+    assert row.health[0]['broken'] == ((at, 10),)
+
+
+def test_gate_refuses_work_that_would_keep_a_group_broken_after_the_others():
+    def dig(cable, duration, **plan):
+        return {
+            'select': {'physical': cable},
+            'duration': duration,
+            'phases': DOWN,
+            **plan,
+        }
+
+    late = {'windows': [{'start': 5, 'end': 90}], 'gate': ['alive']}
+    _, row = answer(
+        cables(first=dig('c1', 40), second=dig('c2', 10), third=dig('c2', 20, **late))
+    )
+    # At 5 the link is down already, for c1 and c2. It returns at 10 unless c2 stays.
+    assert starts(row) == [('c1', 0), ('c2', 0), ('c2', 40)]
+    assert row.health[0]['broken'] == ((0, 10),)
+
+
+def test_work_beside_the_gated_group_is_not_held_by_its_failure():
+    dig = {
+        'select': {'physical': 'c1'},
+        'duration': 20,
+        'phases': DOWN,
+        'gate': ['alive'],
+    }
+    side = {'select': {'physical': 'c3'}, 'duration': 95, 'phases': DOWN}
+    doc = cables(side=side, dig=dig)
+    doc['physical']['c3'] = {'ends': ['x', 'y'], 'length': 1}
+    doc['health']['alive'] = {'links': '*', 'require': {'min_up': '100%'}}
+    doc['network']['links']['spare']['via'] = 'c3'
+    _, row = answer(doc)
+    assert starts(row) == [('c1', 0), ('c3', 0)]
+
+
+def test_stopped_run_reports_the_work_still_under_way():
+    doc = nights()
+    doc['network']['links'] = {
+        name: {'ends': ['a', 'b'], 'capacity': 10}
+        for name in ('long', 'short', 'one', 'two', 'spare')
+    }
+    doc['domains']['pair']['max_unavailable'] = {'links': 2}
+    drain = [{'drain': 'hard'}]
+    doc['maintenance'] = {
+        'long': {'select': {'links': 'long'}, 'duration': 50, 'phases': drain},
+        'short': {'select': {'links': 'short'}, 'duration': 10, 'phases': drain},
+        'rivals': {
+            'select': {'links': ['one', 'two']},
+            'duration': 5,
+            'phases': drain,
+            'windows': [{'start': 10, 'end': 90}],
+        },
+    }
+    doc['questions']['q'].update(maintenance=['long', 'short', 'rivals'], horizon=100)
+    _, row = answer(doc)
+    assert (row.run['status'], row.covered) == ('disputed', (0, 10))
+    # The work of [0, 10) is done where coverage ends, which no event can say.
+    assert {
+        e['element']['task'][2]: e['kind'] for e in row.events if e['instant'] == 10
+    } == {
+        'long': 'task_still_running',
+        'one': 'task_never_started',
+        'two': 'task_never_started',
+    }
+    assert [(t['plan'], t['done'], t['end']) for t in row.tasks] == [
+        ('long', 0, None),
+        ('rivals', 0, None),
+        ('short', 1, 10),
+    ]
