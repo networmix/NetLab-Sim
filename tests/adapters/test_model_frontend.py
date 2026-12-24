@@ -3132,7 +3132,8 @@ def test_cases_handed_to_a_gate_carry_the_producing_model():
     def gate(call):
         for case in (call.case, call.states[0][1]):
             assert case.model == identity
-            assert {e.model for e in (*case.causes, *case.tasks)} <= {identity}
+            assert {e.model for e in case.causes} <= {identity}
+            assert {e.model for e, _ in (*case.tasks, *case.reactions)} <= {identity}
             n.ask(model, 'policy/one', base=case)
             if case.causes or case.tasks:
                 with pytest.raises(n.Refused, match='not resolved on this model'):
