@@ -787,6 +787,7 @@ class ModelNetwork:
     def _flows(self, totals: tuple[int, ...] | None = None) -> Iterator[Flow]:
         columns = self.request.demands
         pairs = self.request.pairs
+        nominal = totals is None
         if totals is None:
             totals = pairs.demand_units(self.q)
         total = 0
@@ -812,7 +813,7 @@ class ModelNetwork:
                     name,
                     rule='range',
                 )
-        counts = pairs.split(totals)
+        counts = pairs.units(self.q) if nominal else pairs.split(totals)
         for pos in pairs.leaf_order:
             row = int(pairs.demand[pos])
             i = demand_indices[row]
