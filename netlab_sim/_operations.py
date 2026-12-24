@@ -182,6 +182,12 @@ class Operations:
     def _policy(self, i: int):
         return self.time.health[self.time.groups[i].policy]
 
+    def _deadline(self, i: int):
+        clock, policy = self.clocks[i], self._policy(i)
+        index = clock.phase + 1
+        offset = policy.phases[index].after if index < len(policy.phases) else None
+        return clock.deadline(policy.for_time, policy.hold, offset)
+
     def _reactions(self) -> list[Ticket]:
         tickets = []
         for i, clock in enumerate(self.clocks):
@@ -190,12 +196,7 @@ class Operations:
             if not phases:
                 continue
             while True:
-                offset = (
-                    phases[clock.phase + 1].after
-                    if clock.phase + 1 < len(phases)
-                    else None
-                )
-                due = clock.deadline(policy.for_time, policy.hold, offset)
+                due = self._deadline(i)
                 if due is None:
                     break
                 if due > self.now:
@@ -368,14 +369,8 @@ class Operations:
             clock.release()
         return trial._denied(key)
 
-    def dispute(
-        self, instant: Fraction, conflict: Contention
-    ) -> dict[str, nm.RecordValue]:
-        return dict(
-            kind='order',
-            instant=instant,
-            members=tuple(self.identity(k) for k in conflict.keys),
-        )
+    def members(self, conflict: Contention) -> tuple[tuple, ...]:
+        return tuple(self.identity(k) for k in conflict.keys)
 
     def advance(
         self, now: Fraction, active: tuple[nm.TimedFault, ...]
@@ -416,6 +411,51 @@ class Operations:
             )
         return self.wake
 
+    def _projection(self, horizon: Fraction) -> Operations:
+        trial = copy(self)
+        trial.forecast = True
+        trial.running = self.running.copy()
+        trial.pending = self.pending.copy()
+        trial.last_wait = self.last_wait.copy()
+        trial.clocks = [copy(c) for c in self.clocks]
+        trial.active = tuple(replace(f, end=horizon) for f in self.active)
+        return trial
+
+    def _overrun(
+        self, trial: Operations, key: int, skip: frozenset[int], horizon: Fraction
+    ) -> Fraction | None:
+        """Is any deadline past the horizon a consequence of this candidate?
+
+        Other work and failures have timers of their own. Replay without the
+        candidate only when the projected calendar actually crosses the edge.
+        """
+        if key in trial.running:
+            run = trial.running[key]
+            return run.start + Fraction(self.tasks[key].duration)
+        if not self.clocks:
+            return None
+        baseline = self._projection(horizon)
+        for k in skip | {key}:
+            baseline.running.pop(k, None)
+        t: Fraction | None = self.now
+        while t is not None and t <= horizon:
+            try:
+                t = baseline.advance(t, baseline.active)
+            except Contention:
+                # The candidate prevented a dispute. A changed schedule
+                # beyond the visible prefix cannot be certified.
+                return trial.wake
+        deadlines = []
+        for i, (clock, other) in enumerate(
+            zip(trial.clocks, baseline.clocks, strict=True)
+        ):
+            if clock == other:
+                continue
+            due = trial._deadline(i)
+            if due is not None and due > horizon and due != baseline._deadline(i):
+                deadlines.append(Fraction(due))
+        return min(deadlines, default=None)
+
     def _audit(
         self, key: int | None, skip: frozenset[int] = frozenset()
     ) -> nm.RecordValue | None:
@@ -434,14 +474,8 @@ class Operations:
         if not questions and not watched:
             return None
 
-        trial = copy(self)
-        trial.forecast = True
-        trial.running = self.running.copy()
-        trial.pending = self.pending.copy()
-        trial.last_wait = self.last_wait.copy()
-        trial.clocks = [copy(c) for c in self.clocks]
         horizon = Fraction(self.time.horizon)
-        trial.active = tuple(replace(f, end=horizon) for f in self.active)
+        trial = self._projection(horizon)
         before = trial.case()
         for k in skip:
             del trial.running[k]
@@ -451,11 +485,15 @@ class Operations:
         states = []
         while instant is not None:
             if instant > horizon:
-                return {'kind': 'horizon', 'at': instant}
+                if key is not None:
+                    until = self._overrun(trial, key, skip, horizon)
+                    if until is not None:
+                        return {'kind': 'horizon', 'at': until}
+                break
             try:
                 wake = trial.advance(instant, trial.active)
             except Contention as conflict:
-                return trial.dispute(instant, conflict)
+                return dict(kind='order', at=instant, members=trial.members(conflict))
             if watched:
                 broken = self.resolver.broken(trial.active, trial._work())
                 for i in sorted(watched):

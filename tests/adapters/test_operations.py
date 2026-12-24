@@ -349,7 +349,7 @@ def test_forecast_contention_blocks_candidate_only():
     waits = [e for e in events if e.kind == 'task_wait']
     assert waits[-1].instant == 10 and waits[-1].reason == dict(
         kind='order',
-        instant=61,
+        at=61,
         members=(('auto', 'nodes', 'g'), ('auto', 'nodes', 'h')),
     )
     assert [(e.instant, e.kind) for e in events[-2:]] == [
@@ -421,3 +421,24 @@ def test_two_slots_one_ranked_and_one_unranked_winner():
     ops, _ = calendar(Counts(limits=[(set('abc'), 2)]), [plan('os', jobs)])
     with pytest.raises(Contention):
         ops.advance(Fraction(0), ())
+
+
+def test_unrelated_escalation_after_the_horizon_does_not_block_work():
+    job = task('os', 'z', 10)
+    windows = (Row(start=840, end=990, period=None),)
+    calls = []
+    ops, events = calendar(
+        Counts('l', 1),
+        [plan('os', [job], windows, gate=('safe',))],
+        policy(30, phases=(phase(), phase(270))),
+        lambda call: calls.append(call) or (),
+        horizon=1000,
+    )
+    for t in (0, 800, 830, 840, 850):
+        ops.advance(Fraction(t), (Fault('l', 1500),) if t else ())
+    assert [(e.instant, e.kind) for e in events if e.kind.startswith('task_')] == [
+        (0, 'task_wait'),
+        (840, 'task_start'),
+        (850, 'task_end'),
+    ]
+    assert [t for t, _ in calls[0].states] == [840, 850]

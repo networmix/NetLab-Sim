@@ -743,7 +743,9 @@ work already `admitted` at this instant, and the `candidate`. The latter
 is `None` when checking running work after a change. The projection
 includes the proposed start, all known phases, reactions and returns.
 Active faults persist to the horizon in the projection. A check cannot
-use a sampled repair time. Consequences beyond the horizon prevent admission.
+use a sampled repair time. A task that cannot finish or leaves a new
+reaction deadline beyond the horizon waits. Unrelated deadlines beyond
+the horizon do not prevent admission.
 
 For each `(at, case)` in `call.states`, ask each question using
 `netlab_model.ask(model, name, base=case)` on the producing model.
