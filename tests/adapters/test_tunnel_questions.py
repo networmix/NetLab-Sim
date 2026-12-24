@@ -19,10 +19,6 @@ else:
 from netlab_sim import _tunnels, frontend  # noqa: E402
 from tests.adapters.test_time_loss_series import balance_errors, located  # noqa: E402
 
-pytestmark = pytest.mark.skipif(
-    not hasattr(n, 'TunnelController'), reason='NetLab-Model does not read controllers'
-)
-
 
 @pytest.fixture(autouse=True)
 def balance(monkeypatch):

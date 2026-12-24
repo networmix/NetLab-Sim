@@ -397,7 +397,14 @@ class ResolutionPolicy:
 class ResolutionContext(Protocol):
     """What the resolver may ask about the device (implemented by ``Device``)."""
 
+    @property
+    def srv6_policies(self) -> Any:
+        """The device's ``srv6.Srv6Policies``, or ``None``."""
+        ...
+
     def interface_exists(self, name: str) -> bool: ...
+
+    def interface_generation(self, name: str) -> int | None: ...
 
     def l3_usable(self, name: str, af: int) -> bool: ...
 
@@ -454,11 +461,7 @@ class _Resolver:
     def __init__(self, ctx: ResolutionContext, policy: ResolutionPolicy) -> None:
         self.ctx = ctx
         self.policy = policy
-        dev = getattr(ctx, 'dev', None)
-        # Detached contexts carry only the local table, without a device handle.
-        table = getattr(ctx, 'srv6_policies', None)
-        if table is None:
-            table = getattr(dev, 'srv6_policies', None)
+        table = ctx.srv6_policies
         self.programs = policy_programs(table)
         self.bsids = table.bsids if table else PMap()
         # When rebuilding a forwarding table with the cache enabled, an acyclic
@@ -1023,8 +1026,7 @@ def resolve_fib(
             if prev == entry:
                 entry = prev
         table.insert(prefix[0], prefix[1], entry)
-    dev = getattr(ctx, 'dev', None)
-    policies = getattr(dev, 'srv6_policies', None)
+    policies = ctx.srv6_policies
     fib = Fib(
         rib.af,
         version,

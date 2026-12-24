@@ -24,10 +24,6 @@ from tests.adapters.test_model_frontend import (  # noqa: E402
 from tests.adapters.test_time_loss_series import balance_errors, located  # noqa: E402
 from tests.agents.test_bgp import BACKBONE, FABRIC, SITES, UNEQUAL, Net  # noqa: E402
 
-pytestmark = pytest.mark.skipif(
-    not hasattr(n, 'BgpPlan'), reason='NetLab-Model does not read BGP domains'
-)
-
 # Behind E2 the way to X is two ASes longer.
 FAR = BACKBONE.but(
     {'Y': 65200, 'D': 65300}, dict.fromkeys(('E2-Y', 'Y-D', 'D-X')), without=['E2-X']

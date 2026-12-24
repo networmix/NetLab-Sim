@@ -356,16 +356,11 @@ class ModelNetwork:
 
     def _add_open_r(self, native: Network) -> None:
         assert self.domain is not None
-        read_timers = getattr(self.time, 'open_r_timers', None)
-        if read_timers is None:
-            _refuse(
-                'Use a NetLab-Model version with Open/R support',
-                self.place('domains', self.domain, 'forwarding'),
-                self.request.model.domains.addresses[self.domain],
-            )
         timers = {
             key: self.seconds(value)
-            for key, value in read_timers(self.request.model, self.domain).items()
+            for key, value in self.time.open_r_timers(
+                self.request.model, self.domain
+            ).items()
         }
         ports: dict[int, list[str]] = defaultdict(list)
         for wire in self.wires.values():

@@ -935,8 +935,6 @@ class AgentContext(Protocol):
 
     def rib_view(self, af: int) -> tuple[RouteView, ...]: ...
 
-    def lookup(self, af: int, address: int, scope: str | None = None) -> LookupView: ...
-
     def resolve(
         self, key: NhtKey, *, exclude_rows: frozenset[Any] = frozenset()
     ) -> NhtResult:

@@ -613,15 +613,13 @@ the respective inputs. A loop is recorded on the input where traffic returned.
 Loss rows come with any enabled `loads` selection, including with
 `delivery=False`. `out` and `in_` cover the selected directions and
 `at` covers all routers. Within coverage, an absent row or interval for one
-of those places means zero. Older `netlab-answers/3` load series have no
-loss readings. Unselected directions have unknown loss.
+of those places means zero. Unselected directions have unknown loss.
 
 If the question's combined roster, load and loss series exceed the collection limit of
 16 MiB in estimated compact JSON bytes, all its studies omit `scopes` and
 `loads`. The live answer's
 `load_size_limit` gives the limit and the context in which it was exceeded.
 Loss, downtime, peak, requested delivery and captures remain available.
-This Python API requires NetLab-Model with support for `LoadSeries.loss`.
 
 ### Supported routing
 

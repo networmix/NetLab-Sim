@@ -138,6 +138,8 @@ def test_routing_matches_pre_index_fingerprints(kind, expected):
 class _Ctx:
     """Stub resolution context: interfaces with L3 usability, neighbors and peer MACs."""
 
+    srv6_policies = None
+
     def __init__(self, ribs, usable=(), neighbors=None, peers=None):
         self._ribs = ribs
         self._usable = set(usable)
@@ -150,6 +152,9 @@ class _Ctx:
             or name in self._peers
             or any(k[0] == name for k in self._neighbors)
         )
+
+    def interface_generation(self, name):
+        return 1 if self.interface_exists(name) else None
 
     def l3_usable(self, name, af):
         return name in self._usable

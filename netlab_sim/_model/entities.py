@@ -522,10 +522,6 @@ class PolicyClient(_DeviceClient):
             'set_steering',
         )
 
-    add_policy = add
-    replace_policy = replace
-    delete_policy = delete
-
 
 def _remove_interfaces(state: NetworkState, keys: set[tuple[str, str]]) -> NetworkState:
     """Detach physical links and delete bound SIDs, retaining allocator cursors."""

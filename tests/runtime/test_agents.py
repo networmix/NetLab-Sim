@@ -356,11 +356,12 @@ def test_context_is_detached_read_only_and_immutable_projections():
     )
     sim.network.device('r').add_loopback('lo', ipv4=('10.0.0.1/32',))
     sim.settle()
-    assert contexts[0].lookup(4, 0x0A000001).status == 'PENDING'
+    key = c.NhtKey(contexts[0].client, 4, 0x0A000001)
+    assert contexts[0].installed(key).status == 'PENDING'
     ctx = contexts[-1]
     assert ctx.router_id == 0x0A000001
     assert ctx.interfaces['lo'].l3_usable_v4
-    assert ctx.lookup(4, 0x0A000001).prefix == (0x0A000001, 32)
+    assert ctx.installed(key).prefix == (0x0A000001, 32)
     assert any(row.selected for row in ctx.rib_view(4))
     with pytest.raises(dataclasses.FrozenInstanceError):
         ctx.device = 'elsewhere'
@@ -846,7 +847,7 @@ def test_link_neighbor_and_connection_projections(monkeypatch):
         # side a of connection 1 sees its own sending direction.
         lambda cid: ({'messages': 2, 'size': 50}, {'messages': 9, 'size': 99})
         if cid == 1
-        else ({}, {}),
+        else ({'messages': 0, 'size': 0},) * 2,
         raising=False,
     )
     sim.settle()
@@ -857,7 +858,8 @@ def test_link_neighbor_and_connection_projections(monkeypatch):
     assert interface.link_local == MacAddress(interface.mac).link_local_int()
     assert interface.l3_usable_v4 and interface.l3_usable_v6
     assert {n.interface for n in ctx.neighbors} == {'eth'}
-    assert ctx.lookup(4, 0x0A000001, scope='nope').adjacencies == ()
+    key = c.NhtKey(ctx.client, 4, 0x0A000001, interface='nope')
+    assert ctx.installed(key).adjacencies == ()
     assert set(ctx.connections) == {1, 3}
     assert (
         ctx.connections[1].queued_messages == 2 and ctx.connections[1].queued_size == 50

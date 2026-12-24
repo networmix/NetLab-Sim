@@ -13,7 +13,6 @@ call refresh before publication. A purge removes the client's registrations.
 from __future__ import annotations
 
 from dataclasses import replace
-from typing import overload
 
 from netlab_sim._model.addressing import AddressFamily, is_link_local_v6, mask_for
 from netlab_sim._model.contracts import (
@@ -168,7 +167,7 @@ def resolve(
     """
     _validate_key(key)
     if key.interface_generation is not None:
-        generation = getattr(ctx, 'interface_generation', lambda _: None)(key.interface)
+        generation = ctx.interface_generation(key.interface) if key.interface else None
         if generation != key.interface_generation:
             return NhtResult(
                 False,
@@ -263,7 +262,7 @@ def registration_key(dev: DeviceState, key: NhtKey) -> NhtKey:
 
 
 def register(state: NetworkState, device: str, key: NhtKey) -> NetworkState:
-    """Store a generation-bound key; preserve the state-returning mutation API.
+    """Store a key bound to the generation of its interface.
 
     Recreating an interface never retargets a stored registration. Explicitly
     unregister the old key and register again to replace its scope incarnation.
@@ -369,28 +368,8 @@ def refresh(state: NetworkState, device: str, af: int | None = None) -> NetworkS
     )
 
 
-@overload
-def installed(state: LocalContext, device: NhtKey) -> LookupView: ...
-
-
-@overload
-def installed(state: NetworkState, device: str, key: NhtKey) -> LookupView: ...
-
-
-def installed(
-    state: LocalContext | NetworkState, device: NhtKey | str, key: NhtKey | None = None
-) -> LookupView:
-    """Installed forwarding and its processed epoch; never a prospective proof.
-
-    Prefer ``installed(local_context(dev), key)`` for detached queries. The
-    original ``installed(state, device, key)`` form remains supported.
-    """
-    if isinstance(state, NetworkState):
-        assert isinstance(device, str) and key is not None
-        dev = local_context(state.devices[device])
-    else:
-        assert isinstance(device, NhtKey) and key is None
-        dev, key = state, device
+def installed(dev: LocalContext, key: NhtKey) -> LookupView:
+    """Installed forwarding and its processed epoch; never a prospective proof."""
     _validate_key(key)
     fib = dev.fibs.get(key.af)
     outcome = dev.resolver_outcomes.get(key.af)

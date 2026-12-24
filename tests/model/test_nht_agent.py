@@ -45,7 +45,7 @@ class Tracker:
         sample = (
             tuple(cause.kind for cause in ctx.causes),
             ctx.nht[self.key],
-            ctx.lookup(4, self.address),
+            ctx.installed(self.key),
         )
         return c.AgentOutput(state=ctx.agent_state + (sample,))
 

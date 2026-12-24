@@ -80,7 +80,6 @@ def test_detached_query_and_installed_match_device_context(af, address):
     assert nht.resolve(local, ResolutionPolicy(), key, input_epoch=epoch) == expected
     assert dev.nht_client().resolve(key) == expected
     assert nht.installed(local, key) == dev.nht_client().installed(key)
-    assert nht.installed(local, key) == nht.installed(net.state, dev.name, key)
     assert local.interface_generation('absent') is None
     assert not local.interface_exists('absent') and not local.l3_usable('absent', af)
 

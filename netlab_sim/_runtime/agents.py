@@ -114,9 +114,6 @@ class Context:
     rng: Prng
     stats: c.AgentStats
     _rows: PMap[int, tuple[c.RouteView, ...]]
-    _fibs: PMap[int, Any]
-    _epochs: PMap[int, int]
-    _processed: PMap[int, int]
     _resolver: nht.LocalContext
 
     def resolve(
@@ -127,7 +124,7 @@ class Context:
             self.config.resolution_policy or routing.ResolutionPolicy(),
             key,
             exclude_rows=exclude_rows,
-            input_epoch=self._epochs.get(key.af, 0),
+            input_epoch=self._resolver.resolver_input_epoch.get(key.af, 0),
         )
 
     def installed(self, key: c.NhtKey) -> c.LookupView:
@@ -135,27 +132,6 @@ class Context:
 
     def rib_view(self, af: int) -> tuple[c.RouteView, ...]:
         return self._rows.get(af, ())
-
-    def lookup(self, af: int, address: int, scope: str | None = None) -> c.LookupView:
-        fib = self._fibs.get(af)
-        entry = fib.lookup(address) if fib else None
-        group = fib.group(entry) if fib and entry else None
-        legs = group.adjacencies if group else ()
-        if scope is not None:
-            legs = tuple(leg for leg in legs if leg.interface == scope)
-        processed = self._processed.get(af, 0)
-        return c.LookupView(
-            af,
-            address,
-            entry.prefix if entry else None,
-            legs,
-            entry.action if entry else None,
-            fib.version if fib else 0,
-            processed,
-            'PENDING'
-            if af not in self._processed or self._epochs.get(af, 0) != processed
-            else 'INSTALLED',
-        )
 
 
 @dataclass(slots=True)
@@ -600,10 +576,7 @@ class AgentRuntime:
                     continue
                 if remote is not None and remote.scope is not None:
                     remote = replace(remote, scope=local.scope)
-                directions = self.sim.transport.connection_counters(cid)
-                counters: dict[str, int] = {}
-                if isinstance(directions, tuple) and len(directions) == 2:
-                    counters = directions[0] if a else directions[1]
+                counters = self.sim.transport.connection_counters(cid)[0 if a else 1]
                 connections[cid] = c.ConnectionView(
                     cid,
                     conn.state,
@@ -612,8 +585,8 @@ class AgentRuntime:
                     conn.initiator_a if a else not conn.initiator_a,
                     conn.reason,
                     node.generation,
-                    counters.get('messages', 0),
-                    counters.get('size', 0),
+                    counters['messages'],
+                    counters['size'],
                 )
         # A generation's PRNG family is keyed from the seeds once, at its first
         # publication; later seed edits take effect at reset_agent/restart_all.
@@ -655,14 +628,6 @@ class AgentRuntime:
             rng,
             c.AgentStats(),
             PMap(rows),
-            dev.fibs,
-            dev.resolver_input_epoch,
-            PMap(
-                {
-                    af: outcome.processed_epoch
-                    for af, outcome in dev.resolver_outcomes.items()
-                }
-            ),
             nht.local_context(dev),
         )
 

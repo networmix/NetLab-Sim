@@ -806,6 +806,10 @@ class DeviceContext:
         self.dev = state.devices[device]
         self.ready_interfaces = self.dev.l3_interfaces if programming else None
 
+    @property
+    def srv6_policies(self) -> srv6.Srv6Policies | None:
+        return self.dev.srv6_policies
+
     def interface_exists(self, name: str) -> bool:
         return self.interface_generation(name) is not None
 

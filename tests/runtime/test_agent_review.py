@@ -223,16 +223,17 @@ def test_prospective_nht_is_detached_and_excludes_the_candidate():
     sim = Simulation(Environment(), net)
     sim.settle()
     ctx = contexts[-1]
-    assert ctx.installed(key) == nht.installed(sim.state, 'R1', key)
+    local = nht.local_context(sim.state.devices['R1'])
+    assert ctx.installed(key) == nht.installed(local, key)
     connected = replace(
         key,
         address=A('10.1.12.1'),
         interface='Po1',
         interface_generation=ctx.interfaces['Po1'].generation,
     )
-    assert ctx.installed(connected) == nht.installed(sim.state, 'R1', connected)
+    assert ctx.installed(connected) == nht.installed(local, connected)
     stale = replace(connected, interface_generation=connected.interface_generation + 1)
-    assert ctx.installed(stale) == nht.installed(sim.state, 'R1', stale)
+    assert ctx.installed(stale) == nht.installed(local, stale)
     assert ctx.installed(stale).prefix is None
     # Traverse slots AND bound-method closures, including the query service.
     seen, stack = set(), [ctx]

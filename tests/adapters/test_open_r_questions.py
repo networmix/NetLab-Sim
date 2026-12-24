@@ -4,10 +4,6 @@ import pytest
 
 from tests.adapters.test_bgp_questions import BACKBONE, Net, document, losses, n, solve
 
-pytestmark = pytest.mark.skipif(
-    not hasattr(n.TimeRequest, 'open_r_timers'), reason='requires Model with Open/R'
-)
-
 
 def standalone(net, outages, *, drains=(), horizon=3000, **timers):
     doc = document(net, outages, drains=drains, horizon=horizon)
