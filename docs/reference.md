@@ -818,8 +818,8 @@ projected instant. A gate checks the states where the work makes a
 difference. A second identical soft drain only starts to matter when
 the first one ends. A peak starting at 6 cannot block work from 4 to 6
 if the network would be the same at 6 without that work. For a live
-installation (`phases: []`), the gate applies throughout the task,
-including its start and excluding its end.
+installation (`phases: []`), the gate normally applies throughout
+the task, including its start and excluding its end.
 
 Both forecasts follow health timers and announced outages. Different
 timers alone do not trigger questions. They can still lead to different
@@ -831,12 +831,21 @@ in time to avoid withdrawal. Work from 15 to 17 on the same target
 makes the group withdraw at 19. Even with no timer running at 19,
 the gate checks the repair at 21 and the hold up to, but excluding, 24.
 
-A target with `effect: drop` still attracts traffic. Withdrawing it
-can overload a neighbor. If failures or other shutdowns already take
-the entire target down, even a live installation contributes no
-questions there. A known repair can bring its questions back into scope. If only the
-task's own installation clears a matching failure, its target would
-still be down without that task. Other tasks see the repair.
+If failures or other shutdowns already take the entire target down,
+even a live installation contributes no questions there. An earlier
+automatic withdrawal of a down link only matters if it affects other
+working elements or still differs after the link returns. A known
+repair can bring the task's questions back into scope. If only the
+installation clears a matching `down` failure, the target would stay
+down without that installation. Other tasks see the repair.
+
+A target with `effect: drop` still attracts traffic. A gate checks a
+drain that can overload a neighbor. A live repair that clears a drop
+tied to the installed value can start while the fault persists.
+Both forecasts include that repair and any resulting release of a
+group withdrawal. The gate still checks additional effects of the
+work, such as a temporary drain or a change in link capacity. A
+timed fault that survives the installation gives no such exemption.
 
 While the candidate affects the network, Sim also asks the questions
 of running tasks that still affect it. When checking running work

@@ -150,8 +150,10 @@ Use `-r -` to write the answer to stdout. [Standalone command options](https://g
   including cuts that matter only if another component fails.
   A start, a group withdrawal or a recovery can let a waiting task
   start at the same instant. Gates check a withdrawal even when the
-  target drops traffic, since its neighbors may take the load. A peak
-  starting just as the network returns to normal cannot block the work.
+  target drops traffic, since its neighbors may take the load.
+  A live repair can clear the drop without waiting for traffic to
+  recover first. A peak starting just as the network returns to
+  normal cannot block the work.
   Schedule demand changes and check work against a separate forecast.
   Give a scheduled outage a `notice` period so the gate can plan around
   the cut and its repair. With `notice: 0` the repair becomes known
