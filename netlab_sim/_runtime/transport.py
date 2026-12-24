@@ -302,7 +302,7 @@ class TransportRuntime:
 
     def _later(self, target: SimTime, action: Callable[[], None]) -> core.Call:
         future(self.sim.env.now, target - self.sim.env.now)
-        return self.sim.env.call_at(target, lambda _: action())
+        return self.sim.env.call_at(target, action)
 
     def _cancel(self, pending: core.Call | None) -> None:
         if pending is not None:

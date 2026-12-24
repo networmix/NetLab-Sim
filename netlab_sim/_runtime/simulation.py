@@ -164,7 +164,7 @@ class Simulation:
     def run_until(self, time: core.SimTime) -> None:
         if time > self.env.now:
             # The urgent horizon marker also advances an otherwise idle clock.
-            self.env.call_at(time, lambda _: None, core.URGENT)
+            self.env.call_at(time, lambda: None, core.URGENT)
             while self.env.peek() < time:
                 self._step()
             self._step()  # horizon marker, before NORMAL/DEFERRED work at time
@@ -176,7 +176,7 @@ class Simulation:
 
     def at(self, time: core.SimTime, fn: Callable[[], Any]) -> core.Call:
         """Schedule an operation at *time* (a NORMAL event)."""
-        return self.env.call_at(time, lambda _: fn())
+        return self.env.call_at(time, fn)
 
     def dirty_all(self) -> None:
         dirty_everything(self.pipeline, self.network, self.env.now)

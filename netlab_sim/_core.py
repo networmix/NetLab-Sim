@@ -221,24 +221,24 @@ class Timeout(Event):
         return f'Timeout({self._delay})'
 
 
-class Call(Event):
-    """A callback at an exact time, made by :meth:`Environment.call_at`."""
+class Call:
+    """A handle to cancel a callback made by :meth:`Environment.call_at`.
 
-    __slots__ = ()
+    It is not an event, so nothing can wait for it: a cancelled call never
+    happens and has no outcome to report.
+    """
 
-    def __init__(self, env: Environment, callback: EventCallback) -> None:
-        self.env = env
-        self.callbacks: list[EventCallback] | None = [callback]
-        self._triggered = True
-        self._value = None
-        self._ok = True
-        self._defused = False
+    __slots__ = ('_event',)
+
+    def __init__(self, event: Event) -> None:
+        self._event = event
 
     def cancel(self) -> None:
         """Drop the callback. No effect on a call that ran or was cancelled."""
-        if self.callbacks is not None:
-            self.callbacks = None
-            self.env._drop_call()
+        event = self._event
+        if event.callbacks is not None:
+            event.callbacks = None
+            event.env._drop_call()
 
 
 # ---------------------------------------------------------------------------
@@ -624,7 +624,7 @@ class Environment:
     def call_at(
         self,
         time: SimTime,
-        callback: EventCallback,
+        callback: Callable[[], Any],
         priority: EventPriority = NORMAL,
     ) -> Call:
         """Run *callback* at *time*, exactly, unless the call is cancelled.
@@ -635,9 +635,12 @@ class Environment:
         # ``not now <= time`` also rejects NaN, which would corrupt heap order.
         if not self._now <= time < Infinity:
             raise ValueError(f'cannot schedule a call in the past or at {time!r}')
-        call = Call(self, callback)
-        heappush(self._queue, (time, priority, next(self._eid), call))
-        return call
+        event = Event(self)
+        event._triggered = True
+        event._ok = True
+        event.callbacks = [lambda _: callback()]
+        heappush(self._queue, (time, priority, next(self._eid), event))
+        return Call(event)
 
     def _drop_call(self) -> None:
         self._cancelled += 1

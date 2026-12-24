@@ -985,7 +985,7 @@ class AgentRuntime:
             # Create the call before changing the armed timer, so a failure
             # here cannot leave an unserviceable armed entry.
             call = self.sim.env.call_at(
-                target, lambda _, k=key, n=timer.name: self._fire(k, n)
+                target, lambda k=key, n=timer.name: self._fire(k, n)
             )
             old = armed.get(timer.name)
             if old is not None:

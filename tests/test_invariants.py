@@ -85,7 +85,6 @@ def _build_event_instances():
     return [
         Event(env),
         Timeout(env, 1),
-        env.call_at(1, lambda _: None),
         proc,
         fresh._target,
         interruption,
