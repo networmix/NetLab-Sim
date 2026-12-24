@@ -591,8 +591,11 @@ def _run_one(
                     if leaves
                     else sim.network._placement(interval_state).placement
                 )
+            # A new offer can change delivery on unchanged paths. Actual
+            # table updates still restart quiet time at the same instant.
             if last_fib == instant or (
                 placement_changed
+                and previous.demands is sim.state.demands
                 and (
                     previous.placement is None
                     or amounts(previous.placement) != amounts(current_report)

@@ -160,6 +160,11 @@ including what a partial circuit cut leaves of a link, is refused at that
 link's `capacity` with the rule `range`. Sim schedules timers in rational
 seconds and converts back to model units.
 
+When work finishes and another fault starts at the same instant, the
+calendar records both events. It applies their combined effect to the
+network before checking health and admitting more work. For example, if
+a circuit fails just as its maintenance ends, it stays down throughout.
+
 Set `detection_time` on reporting nodes, `spf_delay` on the routing domain
 and `fib_update_time` on routers that install new forwarding tables.
 Changes learned while a shortest-path calculation is pending join that

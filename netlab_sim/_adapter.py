@@ -6,11 +6,12 @@ from collections import defaultdict
 from collections.abc import Iterable, Iterator
 from copy import copy
 from dataclasses import dataclass
+from dataclasses import field as data_field
 from fractions import Fraction
 from heapq import heapify, heappop, heappush
 from ipaddress import IPv4Address, IPv6Address
 from math import ceil
-from typing import TYPE_CHECKING, NoReturn, cast
+from typing import TYPE_CHECKING, NoReturn, Protocol, cast
 
 import netlab_model as nm  # pyright: ignore[reportMissingImports]
 
@@ -318,7 +319,7 @@ class ModelNetwork:
                     tuple(max(1, metric) for metric in metrics),
                 )
                 self.ports[interface] = wires[row]
-            self._install_flows(native)
+            self.install_flows(native, self.flows)
         self.wires = wires
         if self.open_r:
             self._add_open_r(native)
@@ -759,8 +760,8 @@ class ModelNetwork:
             rule='rule-refused',
         )
 
-    def _install_flows(self, native: Network) -> None:
-        for flow in self.flows:
+    def install_flows(self, native: Network, flows: tuple[Flow, ...]) -> None:
+        for flow in flows:
             native.add_demand(
                 flow.id,
                 self.device_names[flow.source],
@@ -771,17 +772,20 @@ class ModelNetwork:
                 claim=flow.id.split('/')[0],
             )
 
+    def split_amounts(self, amounts: tuple[nm.Number, ...]) -> tuple[Flow, ...]:
+        totals = tuple(ceil(Fraction(amount) / self.q) for amount in amounts)
+        return tuple(self._flows(totals))
+
     def with_amounts(self, amounts: tuple[nm.Number, ...]) -> ModelNetwork:
         """Split one run's offer over the original leaves and fork only its demand."""
-        totals = tuple(ceil(Fraction(amount) / self.q) for amount in amounts)
-        flows = tuple(self._flows(totals))
+        flows = self.split_amounts(amounts)
         if flows == self.flows:
             return self
         bound = copy(self)
         bound.network = self.network.fork()
         bound.flows = flows
         with bound.network.batch():
-            bound._install_flows(bound.network)
+            bound.install_flows(bound.network, flows)
         return bound
 
     def _flows(self, totals: tuple[int, ...] | None = None) -> Iterator[Flow]:
@@ -1122,7 +1126,12 @@ class ModelNetwork:
                 if tunnels is not None:
                     tunnels.forget(node)
 
-    def apply(self, case: nm.EffectiveTimeCase, network: Network) -> None:
+    def apply(
+        self,
+        case: nm.EffectiveTimeCase,
+        network: Network,
+        flows: tuple[Flow, ...] | None = None,
+    ) -> None:
         failures, drains = case.failures, case.drains
         if any(row in self.wires for row, _ in failures.edges):
             row, _ = next(pair for pair in failures.edges if pair[0] in self.wires)
@@ -1152,6 +1161,8 @@ class ModelNetwork:
         metrics = {(row, node): metric for row, node, metric in drains.metric}
         remaining = nm.case_capacities(self.request, failures.circuits)
         with network.batch():
+            if flows is not None:
+                self.install_flows(network, flows)
             for node in self.router_rows:
                 device = network.device(self.device_names[node])
                 device.configure(
@@ -1224,6 +1235,23 @@ class ModelNetwork:
 _AuthoredInterval = tuple[nm.Number, nm.Number] | None
 
 
+class _Timeline(Protocol):
+    def next_change(self, after: Fraction) -> nm.Number | None: ...
+
+    def amounts(self, at: Fraction) -> tuple[nm.Number, ...]: ...
+
+
+@dataclass(slots=True)
+class _Changes:
+    """Inputs at one instant. Only faults and work timers wake Operations."""
+
+    faults: list[tuple[str, int, nm.TimedFault, _AuthoredInterval]] = data_field(
+        default_factory=list
+    )
+    work: bool = False
+    offers: _Timeline | None = None
+
+
 class _Schedule:
     """Combine bound faults, group health and work on one exact model clock."""
 
@@ -1245,10 +1273,9 @@ class _Schedule:
         self.events: list[Event] = []
         self.changed_at: SimTime | None = None
         self.active: dict[int, nm.TimedFault] = {}
-        self.changes: dict[
-            Fraction, list[tuple[str, int, nm.TimedFault, _AuthoredInterval]]
-        ] = defaultdict(list)
-        self.queued: set[Fraction] = set()
+        self.changes: dict[Fraction, _Changes] = {}
+        self._fault_id = 0
+        self._flows = model.flows
         self.horizon = Fraction(model.time.horizon)
         self.operations: Operations | None = None
         self.actions: list[tuple[Action, nm.EffectiveTimeCase | None]] = []
@@ -1273,44 +1300,67 @@ class _Schedule:
                         k,
                         frozenset(i for i, count in enumerate(usage) if count),
                     )
-            self._queue(Fraction(0))
+            self._queue(Fraction(0)).work = True
         faults = (
             run.initial,
             *model.time.outages,
             *run.process_faults(model.request.model, model.time),
         )
-        horizon = self.horizon
         for i, fault in enumerate(faults):
-            start, end = Fraction(fault.start), Fraction(fault.end)
-            if not fault.causes or start == end or start >= horizon:
-                continue
-            authored = (
-                (fault.start, fault.end) if 0 < i <= len(model.time.outages) else None
-            )
-            self.changes[start].append(('start', i, fault, authored))
-            if end < horizon:
-                self.changes[end].append(('end', i, fault, authored))
-        for instant in sorted(self.changes):
-            self._queue(instant)
+            authored = 0 < i <= len(model.time.outages)
+            self.add_fault(fault, authored=authored)
 
-    def _queue(self, instant: Fraction) -> None:
-        if instant < self.horizon and instant not in self.queued:
-            self.queued.add(instant)
+    def _queue(self, instant: Fraction) -> _Changes:
+        if instant not in self.changes:
             self.sim.at(self.model.seconds(instant), lambda: self._advance(instant))
+            self.changes[instant] = _Changes()
+        return self.changes[instant]
 
-    def _transition(self, new: nm.EffectiveTimeCase) -> dict[str, object]:
-        diff = self.model.case_change(self.case, new)
-        # Cases that differ only in tasks or causes configure the same network.
+    def add_fault(self, fault: nm.TimedFault, *, authored: bool = False) -> None:
+        """A fault can begin now, including at the completion of a job."""
+        start, end = Fraction(fault.start), Fraction(fault.end)
+        if not fault.causes or start == end or start >= self.horizon:
+            return
+        self._fault_id += 1
+        interval = (fault.start, fault.end) if authored else None
+        self._queue(start).faults.append(('start', self._fault_id, fault, interval))
+        if end < self.horizon:
+            self._queue(end).faults.append(('end', self._fault_id, fault, interval))
+
+    def offers(self, timeline: _Timeline, after: Fraction = Fraction(0)) -> None:
+        """Queue just the next boundary, even when rounded units stay equal."""
+        at = timeline.next_change(after)
+        if at is None or at >= self.horizon:
+            return
+        if at <= after:
+            raise ValueError('offer instants must be strictly increasing')
+        self._queue(Fraction(at)).offers = timeline
+
+    def _apply(
+        self,
+        before: nm.EffectiveTimeCase,
+        diff: dict[str, object],
+        flows: tuple[Flow, ...] | None = None,
+    ) -> None:
         if diff:
             self.model.forget(
-                set(self.case.failures.nodes).difference(new.failures.nodes),
+                set(before.failures.nodes).difference(self.case.failures.nodes),
                 self.sim,
                 self.tunnels,
             )
-            self.model.apply(new, self.sim.network)
+            self.model.apply(self.case, self.sim.network, flows)
             self.changed_at = self.sim.env.now
-        # A gate resolves its failures with the causes, so keep the current ones.
-        self.case = new
+        elif flows is not None:
+            with self.sim.network.batch():
+                self.model.install_flows(self.sim.network, flows)
+
+    def _transition(
+        self, new: nm.EffectiveTimeCase, *, defer: bool = False
+    ) -> dict[str, object]:
+        before, self.case = self.case, new
+        diff = self.model.case_change(before, new)
+        if not defer:
+            self._apply(before, diff)
         return diff
 
     def _change_rows(self, instant, subjects, diff) -> None:
@@ -1335,7 +1385,7 @@ class _Schedule:
             else 1
         )
 
-    def _faults(self, batch, instant) -> None:
+    def _faults(self, batch, instant) -> dict[str, object]:
         causes = []
         for action, index, fault, authored in batch:
             if action == 'start':
@@ -1368,7 +1418,7 @@ class _Schedule:
             self.operations.changed = True
             self.operations.active = active
             new = self.operations.case()
-        diff = self._transition(new)
+        diff = self._transition(new, defer=True)
         causes.sort(
             key=lambda item: (
                 tuple(
@@ -1389,6 +1439,7 @@ class _Schedule:
             diff,
         )
         self._broken_tunnels(instant, before)
+        return diff
 
     def _broken_tunnels(self, instant: Fraction, before: nm.EffectiveTimeCase) -> None:
         if self.tunnels is not None:
@@ -1530,7 +1581,7 @@ class _Schedule:
                 self._change_rows(
                     instant,
                     (({'task': a.identity}, a.kind, a.identity[0]) for a in rows),
-                    self._transition(last),
+                    self._transition(last, defer=action.kind == 'task_end'),
                 )
                 i = stop
                 continue
@@ -1554,14 +1605,28 @@ class _Schedule:
         self._broken_tunnels(instant, before)
 
     def _advance(self, instant: Fraction) -> None:
-        self.queued.remove(instant)
+        batch = self.changes[instant]
         ops = self.operations
-        if ops is not None:
+        before = self.case
+        if ops is not None and (batch.work or batch.faults):
+            # Keep the batch open: a completion can add a fault at this instant.
             ops.finish(instant)
             self._publish(instant)
-        if batch := self.changes.pop(instant, None):
-            self._faults(batch, instant)
-        if ops is None:
+        flows = None
+        if batch.offers is not None:
+            current = self.model.split_amounts(batch.offers.amounts(instant))
+            if current != self._flows:
+                flows = self._flows = current
+        del self.changes[instant]
+        finished = before is not self.case
+        diff = self._faults(batch.faults, instant) if batch.faults else {}
+        # Keep individual observations but commit the final inputs together.
+        if finished:
+            diff = self.model.case_change(before, self.case)
+        self._apply(before, diff, flows)
+        if batch.offers is not None:
+            self.offers(batch.offers, instant)
+        if ops is None or not (batch.work or batch.faults):
             return
         try:
             wake = ops.advance(instant, tuple(self.active.values()))
@@ -1570,8 +1635,8 @@ class _Schedule:
                 dict(kind='order', instant=instant, members=ops.members(conflict))
             ) from None
         self._publish(instant)
-        if wake is not None:
-            self._queue(wake)
+        if wake is not None and wake < self.horizon:
+            self._queue(wake).work = True
 
     def visible_events(self, end: Fraction) -> tuple[Event, ...]:
         """Events inside coverage, then a report at its end for each task not done."""
@@ -1683,7 +1748,12 @@ def capture_record(
         {
             'demand': flow.demand,
             'expansion': flow.expansion,
-            'sources': [{'node': model.nodes[flow.source], 'units': flow.units}],
+            'sources': [
+                {
+                    'node': model.nodes[flow.source],
+                    'units': int(state.demands[flow.id].rate),
+                }
+            ],
         }
         for flow in model.flows
     ]

@@ -3196,9 +3196,10 @@ def test_second_task_on_a_drained_node_leaves_the_network_alone(monkeypatch):
     applied = []
     apply = ModelNetwork.apply
 
-    def record(self, case, network):
+    def record(self, case, network, flows=None):
+        assert flows is None
         applied.append(tuple(task[0] for task in case.drains.tasks))
-        apply(self, case, network)
+        apply(self, case, network, flows)
 
     monkeypatch.setattr(ModelNetwork, 'apply', record)
     model = n.build_model(

@@ -1,6 +1,6 @@
 """Calendar tests use a counting resolver, independent of topology and forwarding."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from fractions import Fraction
 from types import SimpleNamespace as Row
 
@@ -530,3 +530,111 @@ def test_health_at_the_handover_keeps_the_original_deadline(delay):
         (8, 'health_restored'),
         (8, 'health_end'),
     ]
+
+
+def test_forecast_uses_mean_boundaries_and_retries_only_the_relevant_gate(monkeypatch):
+    plans = [plan('os', [task('os', 'a', 5)], gate=('safe',))]
+    ops, events = calendar(Counts(), plans, gate=lambda call: ())
+    ops.next_gate_change = (
+        lambda questions, at: 3 if 'safe' in questions and at < 3 else None
+    )
+    seen = []
+
+    def verdict(request):
+        seen.append([t for t, case in request.states])
+        return {'kind': 'gate'} if request.time < 3 else None
+
+    monkeypatch.setattr(ops, '_check', verdict)
+    assert ops.advance(Fraction(0), ()) == 3
+    assert ops.advance(Fraction(3), ()) == 8
+    assert seen == [[0, 3, 5], [3, 8]]
+    assert [(e.instant, e.kind) for e in events] == [
+        (0, 'task_wait'),
+        (3, 'task_start'),
+    ]
+
+
+def test_forecast_applies_only_the_trials_pending_installations():
+    ops, _ = calendar(Counts(), [plan('os', [task('os', 'a', 5)])])
+    ops.advance(Fraction(0), ())
+    ops.values[0, 0] = 1
+    ops.running[0] = replace(ops.running[0], assignments=(((0, 0), 2),))
+    trial = ops._projection(Fraction(20))
+    trial.advance(Fraction(5), ())
+    assert trial.values[0, 0] == 2
+    assert ops.values[0, 0] == 1
+    ops.advance(Fraction(5), ())
+    assert ops.values == trial.values
+
+
+def test_shifted_forecast_boundary_is_the_only_feasible_start(monkeypatch):
+    work = task('os', 'a', 2, phases=(phase(), phase(1, True)))
+    window = Row(start=20, end=23, period=None)
+    ops, events = calendar(
+        Counts(), [plan('os', [work], (window,), gate=('safe',))], gate=lambda call: ()
+    )
+    ops.next_gate_change = lambda names, at: 22 if at < 22 else None
+    seen = []
+
+    def verdict(request):
+        seen.append([t for t, _ in request.states])
+        if any(t < 22 and ('a', 1) in case[1] for t, case in request.states):
+            return {'kind': 'gate'}
+        return None
+
+    monkeypatch.setattr(ops, '_check', verdict)
+    assert ops.advance(Fraction(0), ()) == 20
+    assert ops.advance(Fraction(20), ()) == 21
+    assert ops.advance(Fraction(21), ()) == 22
+    assert seen == [[20, 21, 22], [21, 22, 23]]
+    assert [e.instant for e in events if e.kind == 'task_start'] == [21]
+
+
+def test_gate_reads_mean_during_health_hold_after_work_only():
+    work = task('os', 'a', 2, phases=(phase(down=True),))
+    calls = []
+    ops, _ = calendar(
+        Counts('a', 1),
+        [plan('os', [work], gate=('safe',))],
+        policy(0, hold=3),
+        lambda call: calls.append(call) or (),
+    )
+    ops.next_gate_change = lambda names, at: next((b for b in (3, 6) if b > at), None)
+    assert ops.advance(Fraction(0), ()) == 2
+    (request,) = calls
+    assert [(t, bool(case[2])) for t, case in request.states] == [
+        (0, True),
+        (2, True),
+        (3, True),
+        (5, False),
+    ]
+
+
+def test_another_jobs_end_is_fixed_when_retrying_a_later_start(monkeypatch):
+    plans = [
+        plan('os', [task('os', 'a', 10)]),
+        plan(
+            'fw',
+            [task('fw', 'b', 2)],
+            (Row(start=1, end=20, period=None),),
+            gate=('safe',),
+        ),
+    ]
+    ops, _ = calendar(Counts(), plans, gate=lambda call: ())
+    change = Fraction(10001, 1000)
+    ops.next_gate_change = lambda names, at: change if at < change else None
+    monkeypatch.setattr(ops, '_check', lambda request: {'kind': 'gate'})
+    assert ops.advance(Fraction(0), ()) == 1
+    # Only the two-unit candidate shifts. Moving the running job's end
+    # would repeat the same rejection every 0.001 until the boundary.
+    assert ops.advance(Fraction(1), ()) == change - 2
+
+
+def test_retry_shift_includes_a_health_timer_started_by_the_candidate(monkeypatch):
+    work = task('os', 'a', 5, phases=(phase(down=True),))
+    ops, _ = calendar(
+        Counts('a', 1), [plan('os', [work], gate=('safe',))], policy(2), lambda call: ()
+    )
+    ops.next_gate_change = lambda names, at: 4 if at < 4 else None
+    monkeypatch.setattr(ops, '_check', lambda request: {'kind': 'gate'})
+    assert ops.advance(Fraction(0), ()) == 2

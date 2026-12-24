@@ -10,6 +10,8 @@
 
 ### Changed
 
+- The time calendar applies simultaneous work completions, repairs and
+  new faults together before health and admission decisions.
 - Fluid placement now records the first traffic share directly and sums
   subsequent shares where paths meet.
 - Each time run uses its own demand draw throughout the run. The same

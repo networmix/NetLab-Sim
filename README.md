@@ -143,6 +143,7 @@ Use `-r -` to write the answer to stdout. [Standalone command options](https://g
   [Direction load series](https://github.com/networmix/NetLab-Sim/blob/v0.3.0/docs/reference.md#direction-load-series)
 - **Study outages and maintenance.** Measure how long a group is unhealthy,
   withdraw it after a delay and roll out phased work in recurring windows.
+  A fault starting when work ends takes effect before the next admission.
   Shutdown events identify affected tunnels. Domain limits can cover
   several plans. A gate can check group health
   or ask a caller to test static questions throughout a proposed task,

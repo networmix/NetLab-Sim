@@ -19,7 +19,7 @@ from netlab_sim._runtime.health import HealthClock
 
 @dataclass(frozen=True, slots=True)
 class GateRequest:
-    """Distinct projected cases with their first instant in model units."""
+    """Projected cases at relevant instants in model units."""
 
     questions: tuple[str, ...]
     time: Fraction
@@ -59,6 +59,8 @@ class _Running:
     start: Fraction
     phase: int
     committed: bool
+    # Frozen at admission. Each entry sets a (target, field) to a value index.
+    assignments: tuple[tuple[tuple[int, int], int], ...] = ()
 
 
 def _reading(breach: nm.Breach) -> dict[str, nm.RecordValue]:
@@ -90,6 +92,10 @@ class Operations:
         self.resolver = resolver
         self.alone = alone is not None
         self.gate = gate
+        self.next_gate_change: (
+            Callable[[tuple[str, ...], Fraction], nm.Number | None] | None
+        ) = None
+        self.values: dict[tuple[int, int], int] = {}
         self.emit = emit
         self.history: dict[int, list[Action]] = {}
         self.now = Fraction(0)
@@ -345,6 +351,8 @@ class Operations:
         for k, run in tuple(self.running.items()):
             if run.start + self.tasks[k].duration <= self.now:
                 del self.running[k]
+                if run.assignments:
+                    self.values.update(run.assignments)
                 self.changed = True
                 self._record(k, 'task_end')
 
@@ -356,7 +364,9 @@ class Operations:
             run = self.running[k]
             index = run.phase + 1
             down = self.tasks[k].phases[index].down
-            self.running[k] = _Running(run.start, index, run.committed or down)
+            self.running[k] = _Running(
+                run.start, index, run.committed or down, run.assignments
+            )
             self._record(k, 'task_phase', phase=index)
             review.discard(k)
 
@@ -420,7 +430,7 @@ class Operations:
         self._health(before_admission=not self.forecast)
         queue = self._reactions()
         if not self.forecast:
-            if self.changed and not self.alone:
+            if (self.changed or self.next_gate_change is not None) and not self.alone:
                 self.rejected.clear()
                 self.blocked = self._audit(None) if self.running else None
             self.changed = False
@@ -453,6 +463,7 @@ class Operations:
     def _projection(self, horizon: Fraction) -> Operations:
         trial = copy(self)
         trial.forecast = True
+        trial.values = self.values.copy()
         trial.running = self.running.copy()
         trial.pending = self.pending.copy()
         trial.last_wait = self.last_wait.copy()
@@ -507,6 +518,15 @@ class Operations:
             if self.time.groups[i].policy in policies
         )
 
+    def _boundary(self, questions: tuple[str, ...], after: Fraction) -> Fraction | None:
+        assert self.next_gate_change is not None
+        at = self.next_gate_change(questions, after)
+        if at is None or at >= self.time.horizon:
+            return None
+        if at <= after:
+            raise ValueError('gate boundaries must advance time')
+        return Fraction(at)
+
     def _audit(
         self, key: int | None, skip: frozenset[int] = frozenset()
     ) -> nm.RecordValue | None:
@@ -525,6 +545,7 @@ class Operations:
         concerned = bool(questions or watched)
         if not concerned and not (policies and others):
             return None
+        names = tuple(sorted(questions, key=nm.address_order))
 
         horizon = Fraction(self.time.horizon)
         trial = self._projection(horizon)
@@ -536,6 +557,15 @@ class Operations:
         instant: Fraction | None = self.now
         states = []
         projected = []
+        # Only the candidate and timers it sets move with the start.
+        # An already admitted job keeps its absolute deadlines.
+        moving: set[Fraction] = set()
+        if names and self.next_gate_change is not None:
+            moving.add(self.now)
+            if key is not None:
+                task = self.tasks[key]
+                moving.update(self.now + Fraction(p.after) for p in task.phases)
+                moving.add(self.now + Fraction(task.duration))
         joint: dict[tuple[int, ...], frozenset[int]] = {(): watched}
         while instant is not None:
             if instant > horizon:
@@ -577,24 +607,46 @@ class Operations:
                         )
             if questions:
                 case = trial.case()
-                # Equal forwarding can hide different cuts. Model combines
-                # each extra failure with the active faults and tasks down.
-                down_tasks = tuple(
-                    k
-                    for k, run in trial.running.items()
-                    if self.tasks[k].phases[run.phase].down
-                )
-                state = case, trial.active, down_tasks
-                if state not in projected:
-                    projected.append(state)
+                if self.next_gate_change is not None:
+                    # Between two projected transitions only the known inputs
+                    # to the check can change. Do not advance any health clocks.
+                    if instant in moving and key is not None:
+                        for i, clock in enumerate(trial.clocks):
+                            if instant in (clock.since, clock.started, clock.recovered):
+                                due = trial._deadline(i)
+                                if due is not None:
+                                    moving.add(Fraction(due))
                     states.append((instant, case))
+                    cursor = instant
+                    while wake is not None:
+                        at = self._boundary(names, cursor)
+                        if at is None or at >= wake:
+                            break
+                        states.append((at, case))
+                        cursor = at
+                else:
+                    # Equal forwarding can hide different cuts. Model combines
+                    # each extra failure with the active faults and tasks down.
+                    down_tasks = tuple(
+                        k
+                        for k, run in trial.running.items()
+                        if self.tasks[k].phases[run.phase].down
+                    )
+                    state = case, trial.active, down_tasks, tuple(trial.values.items())
+                    if state not in projected:
+                        projected.append(state)
+                        states.append((instant, case))
             instant = wake
         if questions:
             assert self.gate is not None
             # A clock tick alone does not change a static question.
             # Always check again at the actual shutdown boundary.
             signature = None
-            if key is not None and key in self.pending:
+            if (
+                self.next_gate_change is None
+                and key is not None
+                and key in self.pending
+            ):
                 signature = tuple(
                     (t - self.now, state)
                     for (t, _), state in zip(states, projected, strict=True)
@@ -604,7 +656,7 @@ class Operations:
                     return previous[1]
             reason = self._check(
                 GateRequest(
-                    tuple(sorted(questions, key=nm.address_order)),
+                    names,
                     self.now,
                     before,
                     tuple(
@@ -616,6 +668,13 @@ class Operations:
                     tuple(states),
                 )
             )
+            if reason and moving:
+                # A start can first fit when its phase at offset Δ reaches
+                # a boundary B, even when nothing else happens at B - Δ.
+                for at in sorted(moving):
+                    change = self._boundary(names, at)
+                    if change is not None:
+                        self._schedule(self.now + (change - at))
             if key is not None and signature is not None and reason:
                 self.rejected[key] = (signature, reason)
             return reason
