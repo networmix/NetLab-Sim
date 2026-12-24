@@ -145,7 +145,8 @@ Use `-r -` to write the answer to stdout. [Standalone command options](https://g
   withdraw it after a delay and roll out phased work in recurring windows.
   Shutdown events identify affected tunnels. Domain limits can cover
   several plans. A gate can check group health
-  or ask a caller to test static questions throughout a proposed task.
+  or ask a caller to test static questions throughout a proposed task,
+  including cuts that matter only if another component fails.
   [Maintenance and gates](docs/reference.md#maintenance-and-gates) ·
   [Run and build models from the command line](https://github.com/networmix/NetLab/blob/v0.9.0/README.md#run-and-build-models-from-the-command-line)
 

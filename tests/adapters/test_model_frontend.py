@@ -3004,6 +3004,50 @@ def rail_gate(model, calls):
     return gate
 
 
+def test_a_second_rail_down_in_a_later_phase_changes_the_gate():
+    # One working rail still carries all 5. Only at 300 would a third cut
+    # take the last rail, even though l3 looks the same at 150 and 300.
+    first = {
+        'select': {'physical': 'path-a/rail[1]'},
+        'duration': 400,
+        'phases': [
+            {'effect': 'down'},
+            {'after': 100, 'drain': 'soft'},
+            {'after': 300, 'effect': 'down'},
+        ],
+        'gate': ['policy'],
+    }
+    second = {
+        'select': {'physical': 'path-a/rail[2]'},
+        'duration': 300,
+        'phases': [{'effect': 'down'}],
+        'windows': [{'start': 150, 'end': 1000}],
+        'gate': ['policy'],
+    }
+    doc = rail_document({}, {}, {}, {'a': first, 'x': second}, [])
+    doc['physical']['path-a']['physical']['rail']['count'] = 3
+    doc['failures']['one-rail']['physical'].append('path-a/rail[3]')
+    doc['domains']['net']['drain']['soft'] = {'metric': 100}
+    doc['questions']['t']['horizon'] = 1000
+    model = n.build_model(doc)
+    request = n.ask(model, 't')
+    check = rail_gate(model, [])
+
+    def gate(call):
+        for at, case in call.states:
+            if result := check(replace(call, time=at, case=case, states=((at, case),))):
+                return result
+        return ()
+
+    (study,) = n.attach(model, request, run(request, gate=gate)).studies
+    events = study.runs[0].events
+    assert [e['instant'] for e in events if e['kind'] == 'task_start'] == [0, 400]
+    wait = next(e for e in events if e['instant'] == 150)
+    (check_row,) = wait['reason']['checks']
+    assert check_row['at'] == 300
+    assert [v['value'] for v in check_row['violations']] == [5]
+
+
 def test_outage_at_zero_joins_each_run_case_as_in_the_static_case():
     """Either rail alone leaves l3 up; both together take it down.
 

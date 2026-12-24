@@ -535,6 +535,7 @@ class Operations:
             trial._start(key)
         instant: Fraction | None = self.now
         states = []
+        projected = []
         joint: dict[tuple[int, ...], frozenset[int]] = {(): watched}
         while instant is not None:
             if instant > horizon:
@@ -576,7 +577,16 @@ class Operations:
                         )
             if questions:
                 case = trial.case()
-                if not any(prev == case for _, prev in states):
+                # Equal forwarding can hide different cuts. Model combines
+                # each extra failure with the active faults and tasks down.
+                down_tasks = tuple(
+                    k
+                    for k, run in trial.running.items()
+                    if self.tasks[k].phases[run.phase].down
+                )
+                state = case, trial.active, down_tasks
+                if state not in projected:
+                    projected.append(state)
                     states.append((instant, case))
             instant = wake
         if questions:
@@ -585,7 +595,10 @@ class Operations:
             # Always check again at the actual shutdown boundary.
             signature = None
             if key is not None and key in self.pending:
-                signature = tuple((t - self.now, case) for t, case in states)
+                signature = tuple(
+                    (t - self.now, state)
+                    for (t, _), state in zip(states, projected, strict=True)
+                )
                 previous = self.rejected.get(key)
                 if previous is not None and previous[0] == signature:
                     return previous[1]

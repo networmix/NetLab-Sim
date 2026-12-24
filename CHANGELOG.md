@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### Fixed
+
+- A maintenance gate now checks a later phase that takes another rail
+  down even when the link stays up. An additional cut in that phase can
+  block the work.
+
 ### Changed
 
 - Fluid placement now records the first traffic share directly and sums

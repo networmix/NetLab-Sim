@@ -765,7 +765,9 @@ the horizon do not prevent admission.
 For each `(at, case)` in `call.states`, ask each question using
 `netlab_model.ask(model, name, base=case)` on the producing model.
 Each distinct projected case appears with its first instant. It includes
-causes such as a cut rail that leaves forwarding unchanged on its own.
+active faults and the tasks that are down. For example, on a three-rail
+route, a second rail taken down by work can leave forwarding unchanged
+while making one more cut fatal. The gate sees both states.
 Return a `GateResult` tuple with the blocking entries, each marked with
 its projected `at`. Return `()` if every check holds. Violations make work
 wait. Sim reuses a denial while the network and relative projection stay
