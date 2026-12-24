@@ -340,13 +340,12 @@ class Operations:
             self.last_wait[k] = reason
             self._record(k, 'task_return', reason=reason)
 
-        def check(k: int, without: int | None = None) -> nm.RecordValue | None:
+        def check(
+            k: int, without: frozenset[int] = frozenset()
+        ) -> nm.RecordValue | None:
             # At simultaneous shutdowns, only earlier winners can take
             # capacity away from the candidate. Keep the candidate's clock.
-            skip = review - {k}
-            if without is not None:
-                skip.add(without)
-            return self._audit(k, frozenset(skip))
+            return self._audit(k, frozenset(review - {k}) | without)
 
         for k, run in tuple(self.running.items()):
             phases = self.tasks[k].phases
@@ -366,16 +365,17 @@ class Operations:
             self.changed |= bool(returned)
         return returned
 
-    def _without(self, key: int, winner: int) -> nm.RecordValue | None:
+    def _without(self, key: int, winners: frozenset[int]) -> nm.RecordValue | None:
         trial = copy(self)
         trial.rejected = {}
-        if winner in self.tasks:
-            trial.running = self.running.copy()
-            del trial.running[winner]
-        else:
-            trial.clocks = self.clocks.copy()
-            clock = trial.clocks[winner] = copy(self.clocks[winner])
-            clock.release()
+        trial.running = self.running.copy()
+        trial.clocks = self.clocks.copy()
+        for winner in winners:
+            if winner in self.tasks:
+                del trial.running[winner]
+            else:
+                clock = trial.clocks[winner] = copy(self.clocks[winner])
+                clock.release()
         return trial._denied(key)
 
     def members(self, conflict: Contention) -> tuple[tuple, ...]:

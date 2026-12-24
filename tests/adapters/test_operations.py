@@ -490,3 +490,14 @@ def test_running_policy_can_recover_when_the_drain_is_released(monkeypatch):
         (0, 'a'),
         (4, 'b'),
     ]
+
+
+def test_a_denied_task_can_need_two_unranked_winners_to_step_aside():
+    from netlab_sim._runtime.admission import Contention
+
+    jobs = [task('os', node, 10) for node in 'abc']
+    limits = [(set('ac'), 1), (set('bc'), 1)]
+    ops, _ = calendar(Counts(limits=limits), [plan('os', jobs)])
+    with pytest.raises(Contention) as e:
+        ops.advance(Fraction(0), ())
+    assert e.value.keys == (0, 1, 2)

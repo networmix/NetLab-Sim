@@ -63,12 +63,12 @@ def admit(
     start: Callable[[int], None],
     wait: Callable[[int, _Reason], None],
     *,
-    without: Callable[[int, int], _Reason | None],
+    without: Callable[[int, frozenset[int]], _Reason | None],
 ) -> None:
     """Only eligible actions whose relative order matters can be in dispute.
 
-    The calendar can also remove an earlier winner from a trial. That
-    detects ties across a ranked start when a limit has several slots.
+    Test a denied action before all tied winners at once. Two independent
+    winners can each fill a different limit that the action would need.
     """
     ranks = {t.key: (t.ready, _rank_key(t.rank)) for t in tickets}
     queue = sorted(ranks, key=ranks.__getitem__)
@@ -80,11 +80,9 @@ def admit(
             peers = tuple(
                 w
                 for w in winners
-                if ranks[w][0] == ready
-                and not _ordered(rank, ranks[w][1])
-                and not without(key, w)
+                if ranks[w][0] == ready and not _ordered(rank, ranks[w][1])
             )
-            if peers:
+            if peers and not without(key, frozenset(peers)):
                 raise Contention((*peers, key))
             wait(key, reason)
             continue

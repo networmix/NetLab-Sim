@@ -25,7 +25,7 @@ def test_no_arbitrary_winner_at_a_shared_limit_or_gate():
             lambda i: len(running) >= 2,
             running.append,
             pytest.fail,
-            without=lambda i, w: len(set(running) - {w}) >= 2,
+            without=lambda i, w: len(set(running) - w) >= 2,
         )
     assert e.value.keys == (0, 1, 2)
 
@@ -78,6 +78,6 @@ def test_unranked_independent_start_does_not_make_ordered_contention_a_dispute()
         lambda k: 'busy' if k == 2 and 1 in running else None,
         running.append,
         waiting.__setitem__,
-        without=lambda k, w: 'busy' if k == 2 and 1 in set(running) - {w} else None,
+        without=lambda k, w: 'busy' if k == 2 and 1 in set(running) - w else None,
     )
     assert running == [0, 1] and waiting == {2: 'busy'}
