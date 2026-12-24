@@ -79,6 +79,11 @@
 
 ### Changed
 
+- A question that Sim does not answer is refused under the rule
+  `not-implemented`. It was `release-1`.
+- A forwarding may write `tie_break: fewer_hops`, the default. Sim refused it.
+- `netlab-sim run` writes the one version of the answers document that
+  NetLab-Model reads and writes. Recompute documents of an older version.
 - `run` and `netlab-sim run` refuse an installed NetLab-Model that this
   NetLab-Sim does not take. The message gives both versions and the install
   command. `pip install -U netlab-model` keeps an earlier NetLab-Sim, and such
@@ -116,14 +121,6 @@
   Runs that stay within the budget give the same answers.
 - The internal study executor (`netlab_sim._study`) and its own failure
   and maintenance types are gone. Time questions never used them.
-
-### Changed
-
-- A question that Sim does not answer is refused under the rule
-  `not-implemented`. It was `release-1`.
-- A forwarding may write `tie_break: fewer_hops`, the default. Sim refused it.
-- `netlab-sim run` writes the one version of the answers document that
-  NetLab-Model reads and writes. Recompute documents of an older version.
 
 ### Removed
 
