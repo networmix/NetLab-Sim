@@ -84,6 +84,10 @@
   several works at once. Static checks now receive the distinct
   projected cases in `GateRequest.states` and identify each blocking check
   by its projected time. See [maintenance and gates](docs/reference.md#maintenance-and-gates).
+- `GateRequest` no longer has `candidate_case` and `candidate_effect`. Ask
+  each question on every case in `states` in place of `candidate_case`,
+  passing its instant as `at`. The proposed task and its phases remain in
+  `candidate`. A gate callback written for 0.3.0 needs this change.
 - `event_budget` no longer counts timers and deliveries that were cancelled
   before their time. A run under a budget can cover more of its horizon.
   Runs that stay within the budget give the same answers.
