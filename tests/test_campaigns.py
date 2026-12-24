@@ -54,9 +54,10 @@ def test_bad_leaf_switch_keeps_rollback_deadline():
     assert c.patches == {(1, 0): (((0, 0), 0),), (1, 1): (((1, 0), 0),)}
     assert events == [
         (0, 0, 'stage', {'stage': 0}),
-        (1, 0, 'affected', {'affected': 1}),
-        (1, 0, 'sick', {'ill': 1, 'of': 2}),
-        (2, 0, 'affected', {'affected': 2}),
+        (1, 0, 'affected', {'affected': 1, 'targets': (0,)}),
+        (1, 0, 'sick', {'ill': 1, 'of': 2, 'targets': (0,)}),
+        (2, 0, 'affected', {'affected': 2, 'targets': (1,)}),
+        (2, 0, 'sick', {'ill': 1, 'of': 2, 'targets': (1,)}),
         (4, 0, 'closed', {'stage': 0}),
     ]
 
@@ -155,7 +156,7 @@ def test_changed_ill_count_does_not_restart_the_sickness_clock():
     v[0, 0] = v[1, 0] = 1
     assert advance(1, 0) == 4
     assert advance(2, 0, 1) == 4
-    assert events[-1] == (2, 0, 'sick', {'ill': 2, 'of': 2})
+    assert events[-1] == (2, 0, 'sick', {'ill': 2, 'of': 2, 'targets': (0, 1)})
 
 
 def test_restoration_restarts_the_hold_even_when_the_original_value_is_back():
@@ -229,9 +230,9 @@ def test_affected_counts_distinct_installed_targets_even_below_the_sick_threshol
         for t, _, kind, data in events
         if kind not in ('stage', 'finished')
     ] == [
-        (1, 'affected', {'affected': 1}),
-        (4, 'affected', {'affected': 2}),
-        (4, 'sick', {'ill': 2, 'of': 2}),
+        (1, 'affected', {'affected': 1, 'targets': (0,)}),
+        (4, 'affected', {'affected': 2, 'targets': (1,)}),
+        (4, 'sick', {'ill': 2, 'of': 2, 'targets': (0, 1)}),
         (5, 'closed', {'stage': 0}),
     ]
 

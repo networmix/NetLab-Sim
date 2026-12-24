@@ -14,7 +14,7 @@ class _Clock:
     finished: bool = False
     good: Fraction | None = None
     sick: Fraction | None = None
-    reported: tuple[int, int] | None = None
+    reported: tuple[frozenset[int], int] | None = None
     lost: set[int] = field(default_factory=set)
     affected: set[int] = field(default_factory=set)
 
@@ -100,27 +100,28 @@ class Campaigns:
         if clock.displaced and targets:
             clock.displaced = False
             emit(k, 'restored')
-        previous = len(clock.affected)
-        # Completions and faults precede a simultaneous takeover. A target
-        # first lost while unhealthy still belongs in the cumulative count.
-        clock.affected.update(unhealthy, clock.lost)
-        if len(clock.affected) > previous:
-            emit(k, 'affected', affected=len(clock.affected))
-        ill = len(unhealthy)
+        # Completions and faults precede a simultaneous takeover.
+        affected = frozenset(unhealthy | clock.lost)
+        new = affected - clock.affected
+        if new:
+            clock.affected.update(new)
+            emit(
+                k, 'affected', affected=len(clock.affected), targets=tuple(sorted(new))
+            )
+        ill = len(affected)
         total = len(targets) + len(clock.lost)
-        healthy = len(active) - ill
-        ill += len(clock.lost)
+        healthy = len(active) - len(unhealthy)
         if not targets and not clock.displaced:
             clock.displaced = True
             clock.finished = False
             clock.good = None
             emit(k, 'displaced')
         sick = ill > (1 - stage.done) * total
-        if sick and clock.reported != (ill, total):
+        if sick and clock.reported != (affected, total):
             if clock.sick is None:
                 clock.sick = now
-            clock.reported = ill, total
-            emit(k, 'sick', ill=ill, of=total)
+            clock.reported = affected, total
+            emit(k, 'sick', ill=ill, of=total, targets=tuple(sorted(affected)))
         elif not sick and clock.sick is not None:
             clock.sick = None
             clock.reported = None

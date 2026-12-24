@@ -65,6 +65,7 @@ def test_campaign_withdraws_only_the_waiter_after_suspension():
     affected, sick = [
         e for e in row.events if e['instant'] == 2 and e['kind'].startswith('campaign_')
     ]
+    assert affected['targets'] == sick['targets'] == (('links', 'ab/l1'),)
     assert affected['affected'] == sick['ill'] == 1 and sick['of'] == 2
     assert [r['done'] for r in row.tasks] == [1, 1]
     assert all(r['not_started'] == r['not_finished'] == 0 for r in row.tasks)
@@ -207,3 +208,20 @@ def test_equal_starts_do_not_use_the_campaign_name_to_fill_a_single_place():
     doc['campaigns']['second'] = {**first, 'select': {'links': 'ab/l2'}}
     doc['questions']['q']['campaigns'] = ['second', 'pilot']
     assert solve(doc).run['status'] == 'disputed'
+
+
+def test_sick_targets_change_without_restarting_rollback_or_splitting_the_interval():
+    doc = rollout(2)
+    doc['failures'] = {'left': {'links': 'ab/l1'}, 'right': {'links': 'ab/l2'}}
+    doc['questions']['q']['outages'] = [
+        {'failures': 'left', 'start': 3, 'end': 4},
+        {'failures': 'right', 'start': 4, 'end': 8},
+    ]
+    doc['health']['lag'].update(links=['ab/l1', 'ab/l2'], require={'min_up': '100%'})
+    row = solve(doc)
+    for kind in ('campaign_affected', 'campaign_sick'):
+        assert [
+            (e['instant'], e['targets']) for e in row.events if e['kind'] == kind
+        ] == [(3, (('links', 'ab/l1'),)), (4, (('links', 'ab/l2'),))]
+    assert list(map(tuple, row.campaigns[0]['sick'])) == [(3, 5, 1, 2)]
+    assert row.campaigns[0]['end'] == 5

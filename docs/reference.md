@@ -846,7 +846,11 @@ that clears a matching failure can satisfy `min_up` for the group.
 Gate projections freeze campaign decisions and introduce no new failures.
 
 The event log records values in `task_start` and `task_end`, interruptions,
-withdrawn waits and changes in campaign health. The same target may finish
+withdrawn waits and changes in campaign health. The `targets` of
+`campaign_affected` name only targets affected for the first time.
+In `campaign_sick` they name every target currently counted as sick.
+A change of targets at the same count produces another event and keeps
+the original rollback deadline. The same target may finish
 several jobs. After `netlab_model.attach`, the run's `campaigns` give stage
 and health histories. Its `values` give counts by field over time, the
 peak number of distinct values (`most`) and its total duration (`most_time`).

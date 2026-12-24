@@ -11,6 +11,7 @@
 - Time questions can roll out attribute changes in stages, pause on
   unhealthy targets and roll back through a maintenance plan. Runs record
   installations, interruptions and failures tied to installed values.
+  Health events name newly affected targets and those counted as sick.
   See [campaigns](docs/reference.md#campaigns).
 - Plans can limit simultaneous jobs with `max_parallel`, check `require`
   before starting and use `phases: []` for work that leaves traffic up.

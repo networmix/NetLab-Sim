@@ -1583,6 +1583,13 @@ class _Schedule:
                 i = stop
                 continue
             if action.kind.startswith('campaign_'):
+                details = action.details
+                if details and 'targets' in details:
+                    targets = self.model.time.targets
+                    names = tuple(
+                        (targets[i].kind, targets[i].name) for i in details['targets']
+                    )
+                    details = {**details, 'targets': names}
                 self.events.append(
                     Event(
                         instant,
@@ -1590,7 +1597,7 @@ class _Schedule:
                         {'campaign': action.identity[0]},
                         action.kind,
                         None,
-                        details=action.details,
+                        details=details,
                     )
                 )
                 i = stop
