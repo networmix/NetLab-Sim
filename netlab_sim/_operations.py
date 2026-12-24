@@ -68,6 +68,12 @@ class _Running:
     history: tuple[tuple[tuple[int, int], tuple[int, ...]], ...] = ()
     order: tuple = ()
 
+    def phase_end(self, task: nm.TimedTask) -> Fraction:
+        index = self.phase + 1
+        return self.start + Fraction(
+            task.phases[index].after if index < len(task.phases) else task.duration
+        )
+
 
 def _reading(breach: nm.Breach) -> dict[str, nm.RecordValue]:
     return dict(
@@ -246,18 +252,22 @@ class Operations:
             if f == index and value != field.initial[t]
         )
 
-    def _reduces_capacity(self, key: int | None) -> bool:
+    def _capacity_changes(self) -> dict[int, tuple[Fraction, bool]]:
+        """Installation time and whether the rate stays lower afterwards."""
         index = self.capacity_field
         if index is None:
-            return False
+            return {}
         rates = self.time.fields[index].values
-        jobs = self.running.values() if key is None else (self.running[key],)
-        return any(
-            cast(nm.Number, rates[value]) < cast(nm.Number, rates[self.values[pair]])
-            for job in jobs
-            for pair, value in job.assignments
-            if pair[1] == index
-        )
+        changes = {}
+        for k, job in self.running.items():
+            for pair, value in job.assignments:
+                if pair[1] == index and value != self.values[pair]:
+                    changes[k] = (
+                        job.start + Fraction(self.tasks[k].duration),
+                        cast(nm.Number, rates[value])
+                        < cast(nm.Number, rates[self.values[pair]]),
+                    )
+        return changes
 
     def case(self, exclude: frozenset[int] = frozenset()) -> nm.EffectiveTimeCase:
         return self.resolver.resolve(
@@ -267,10 +277,11 @@ class Operations:
             capacities=self._capacities(),
         )
 
-    def _health(self, *, before_admission: bool = False) -> None:
+    def _health(self, *, before_admission: bool = False) -> bool:
         self.recovering = set()
+        restored = False
         if not self.clocks:
-            return
+            return False
         # A first phase can immediately replace the last cause of a
         # violation. Defer recording that recovery until admissions finish.
         can_replace = before_admission and any(
@@ -286,6 +297,7 @@ class Operations:
                 self.recovering.add(i)
                 continue
             if bool(broken) != bool(clock.broken):
+                restored |= not broken
                 self._record(
                     i,
                     'health_broken' if broken else 'health_restored',
@@ -302,6 +314,8 @@ class Operations:
             ):
                 c.release()
                 self._record(i, 'health_end')
+                restored = True
+        return restored
 
     def _release_due(self, i: int) -> bool:
         recovered = self.clocks[i].recovered
@@ -456,6 +470,31 @@ class Operations:
             source, range(len(self.time.fields)), values
         )
 
+    def _down(self, key: int, faults: tuple[nm.TimedFault, ...]) -> bool:
+        """A dropping target still attracts traffic. Only down causes mask work."""
+        if not faults:
+            return False
+        down = tuple(
+            f if len(causes) == len(f.causes) else replace(f, causes=causes)
+            for f in faults
+            if (causes := tuple(c for c in f.causes if c[0] == 'down'))
+        )
+        return bool(down) and self.resolver.failed(self.tasks[key], down)
+
+    def _shutdowns(self) -> dict[int, nm.TimedFault]:
+        """Include other jobs' down causes only in the target availability test."""
+        shutdowns = {}
+        for k, run in self.running.items():
+            task = self.tasks[k]
+            if task.phases and task.phases[run.phase].down and task.cause is not None:
+                shutdowns[k] = nm.TimedFault(
+                    run.start + Fraction(task.phases[run.phase].after),
+                    run.phase_end(task),
+                    (('down', task.cause),),
+                    model=task.model,
+                )
+        return shutdowns
+
     def _stays_failed(self, key: int) -> bool:
         """Can failures with no announced repair alone keep the target down?"""
         if not self.active:
@@ -464,7 +503,7 @@ class Operations:
         if self.announced:
             repairs = {id(f) for f in self.announced if f.end < self.time.horizon}
             active = tuple(f for f in active if id(f) not in repairs)
-        return bool(active) and self.resolver.failed(self.tasks[key], active)
+        return self._down(key, active)
 
     def _denied(self, k: int) -> nm.RecordValue | None:
         if k in self.pairs:
@@ -684,35 +723,32 @@ class Operations:
             # A shutdown can immediately withdraw a whole group. A waiting
             # job on another member then takes no additional place. Keep
             # its original ticket and wait reason through all retries.
-            self._health()
+            restored = self._health()
             added = self._reactions()
-            if not added:
+            if added:
+                admit(
+                    added,
+                    self._limit,
+                    self._start,
+                    self._wait,
+                    without=self._without,
+                    retry=True,
+                )
+                self._reactions()
+            if not restored and not any(
+                self.clocks[t.key].started is not None for t in added
+            ):
                 break
-            admit(
-                added,
-                self._limit,
-                self._start,
-                self._wait,
-                without=self._without,
-                retry=True,
-            )
-            self._reactions()
-            if not any(self.clocks[t.key].started is not None for t in added):
-                break
-            # Each further pass has started at least one new drain.
+            # A final recovery can also clear a refusal. Retrying now
+            # starts a fresh observation clock at this same instant.
+            if restored and not self.forecast:
+                self.rejected.clear()
+                if self.blocked:
+                    self.blocked = self._audit(None) if self.running else None
             queue = [t for t in queue if t.key in self.pending]
             first = False
         for k, run in self.running.items():
-            task = self.tasks[k]
-            index = run.phase + 1
-            self._schedule(
-                run.start
-                + Fraction(
-                    task.phases[index].after
-                    if index < len(task.phases)
-                    else task.duration
-                )
-            )
+            self._schedule(run.phase_end(self.tasks[k]))
         return self.wake
 
     def _projection(self, horizon: Fraction) -> Operations:
@@ -782,38 +818,6 @@ class Operations:
                 return False
         return True
 
-    def _reaction_end(
-        self, baseline: Operations, wake: Fraction | None, horizon: Fraction
-    ) -> Fraction:
-        """Find the last return to equal withdrawals, including that instant.
-
-        Different timers can still produce identical drains if a repair
-        cancels both escalations. Look ahead before asking about demand.
-        """
-        end = self.now
-        baseline._follow(end)
-        if self._same_reactions(baseline):
-            return end
-        probe = self._projection(horizon)
-        while True:
-            at = min((t for t in (wake, baseline.wake) if t is not None), default=None)
-            if (
-                probe._drains() != baseline._drains()
-                and probe.case() != baseline.case()
-            ):
-                end = horizon if at is None else min(at, horizon)
-            if at is None or at > horizon:
-                return probe._overrun(baseline, horizon) or end
-            baseline._follow(at)
-            if wake == at:
-                try:
-                    wake = probe._forecast_step(at)
-                except Contention:
-                    # Let the regular forecast report the disputed order.
-                    return at
-            if probe._same_reactions(baseline):
-                return end
-
     def _overrun(self, baseline: Operations, horizon: Fraction) -> Fraction | None:
         """Only a new deadline beyond the horizon blocks admission."""
         deadlines = []
@@ -871,31 +875,33 @@ class Operations:
                 if change is not None:
                     self._schedule(self.now + (change - at))
 
-    def _questions(
-        self, works: set[int], trial: Operations | None = None
-    ) -> tuple[str, ...]:
-        def failed(k: int) -> bool:
-            # Restore only the faults removed by this job, and only for
-            # deciding whether its own question applies. Other jobs and
-            # the gate itself see the repaired network.
-            faults = self.active if trial is None else trial.active
-            if trial is not None and self.matches and k in self.pairs:
-                target = self.pairs[k][1]
-                faults += tuple(
-                    f
-                    for f in self.active
-                    if self._releases(f, trial.values)
-                    and self.matches[id(f)].target == target
-                )
-            return bool(faults) and self.resolver.failed(self.tasks[k], faults)
+    def _affects(
+        self,
+        key: int,
+        baseline: Operations | None,
+        exclude: frozenset[int],
+    ) -> bool:
+        """Does work still affect the network, apart from installed rates?"""
+        if key in self.running:
+            task, run = self.tasks[key], self.running[key]
+            # A live installation requires a healthy network throughout.
+            # A shutdown also changes the causes available to a gate's
+            # extra cuts, even if a redundant rail hides the loss.
+            if not task.phases or task.phases[run.phase].down:
+                return True
+        elif baseline is None or self._drains() == baseline._drains():
+            return False
+        # A drain may be masked by a stronger one. Compare resolved
+        # actions without the list of jobs that requested them.
+        without = baseline.case() if baseline is not None else self.case(exclude)
+        return replace(self.case().drains, tasks=without.drains.tasks) != without.drains
 
-        questions = {
-            q
-            for k in works
-            if self.plans[k].gate and not failed(k)
-            for q in self.plans[k].gate
-        }
-        return tuple(sorted(questions, key=nm.address_order))
+    def _questions(self, keys: set[int], reviewed: set[int]) -> tuple[str, ...]:
+        if keys.isdisjoint(reviewed):
+            return ()
+        return tuple(
+            sorted({q for k in keys for q in self.plans[k].gate}, key=nm.address_order)
+        )
 
     def _audit(
         self, key: int | None, skip: frozenset[int] = frozenset()
@@ -910,13 +916,10 @@ class Operations:
             policies = self.plans[key].gate_policies
             if policies:
                 watched = self._touched(key, policies, ())
-        names = self._questions(works)
-        concerned = bool(names or watched)
-        if not concerned and not (policies and others):
-            if not self.announced or not (
-                policies or any(self.plans[k].gate for k in works)
-            ):
-                return None
+        gated = {k for k in works if self.plans[k].gate}
+        concerned = bool(gated or watched)
+        if not concerned and not (policies and (others or self.announced)):
+            return None
 
         horizon = Fraction(self.time.horizon)
         trial = self._projection(horizon)
@@ -925,8 +928,21 @@ class Operations:
             del trial.running[k]
         if key is not None and key not in trial.running:
             trial._start(key)
-        reduced = trial._reduces_capacity(key)
-        end = None
+        changes = trial._capacity_changes()
+        reviewed = {key} if key is not None else works
+        reduced = any(k in reviewed and lower for k, (_, lower) in changes.items())
+        # Recheck running jobs together. At admission, compare without
+        # the candidate and keep the questions of other affected jobs.
+        tracked = gated | reviewed
+        excluded = {k: frozenset(reviewed if key is None else {k}) for k in tracked}
+        baselines: dict[frozenset[int], Operations] = {}
+        if any(self._policy(i).phases for i in range(len(self.clocks))):
+            for keys in set(excluded.values()):
+                baseline = trial._projection(horizon)
+                for k in keys:
+                    del baseline.running[k]
+                baseline.wake = self.now
+                baselines[keys] = baseline
         instant: Fraction | None = self.now
         groups: list[
             tuple[tuple[str, ...], list[tuple[Fraction, nm.EffectiveTimeCase]]]
@@ -957,35 +973,58 @@ class Operations:
                 if not concerned:
                     return None
                 return dict(kind='order', at=instant, members=trial.members(conflict))
-            finished = (
-                key not in trial.running if key is not None else not trial.running
-            )
-            if finished and end is None:
-                end = instant
-                if trial.clocks:
-                    baseline = self._projection(horizon)
-                    for k in skip | ({key} if key is not None else works):
-                        baseline.running.pop(k, None)
-                    baseline.wake = self.now
-                    try:
-                        end = trial._reaction_end(baseline, wake, horizon)
-                    except Contention:
-                        # Without an agreed order, follow the work's own timers.
-                        end = None if trial.wake is not None else instant
-                if reduced and end is not None:
-                    # A smaller nominal outlasts the installation.
-                    end = max(end, horizon)
-            if end is not None:
-                if instant == end:
+            for keys, baseline in tuple(baselines.items()):
+                try:
+                    baseline._follow(instant)
+                except Contention:
+                    # No unambiguous counterfactual order at this instant.
+                    del baselines[keys]
+                    continue
+                if keys.isdisjoint(trial.running) and baseline.wake is not None:
+                    if wake is None or baseline.wake < wake:
+                        wake = baseline.wake
+
+            continuing = set()
+            installed = set()
+            shutdowns = trial._shutdowns() if key is not None and others else {}
+            for k, keys in excluded.items():
+                other = baselines.get(keys)
+                # A version fault cleared only by the installation still
+                # masks its own question in the branch without the job.
+                faults = other.active if other is not None else trial.active
+                if shutdowns:
+                    faults += tuple(f for j, f in shutdowns.items() if j not in keys)
+                if trial._down(k, faults):
+                    continue
+                if trial._affects(k, other, keys):
+                    continuing.add(k)
+                elif k in changes and k not in trial.running:
+                    at, lower = changes[k]
+                    if lower:
+                        continuing.add(k)
+                    elif at == instant:
+                        installed.add(k)
+            affected = continuing | installed
+            names = self._questions(affected, reviewed)
+            relevant = not affected.isdisjoint(reviewed)
+            if reviewed.isdisjoint(trial.running):
+                # Timers in either forecast can still change withdrawals.
+                # A timer difference alone never creates a gate question.
+                other = baselines.get(frozenset(reviewed))
+                if not reduced and (other is None or trial._same_reactions(other)):
                     wake = None
-                elif wake is None or wake > horizon or end < wake:
-                    wake = end
-            if self.announced:
-                names = self._questions(works, trial)
-                if policies and key is not None:
-                    watched = trial._touched(key, policies, ())
-                    joint = {(): watched}
-                concerned |= bool(names or watched)
+                elif wake is None or wake > horizon:
+                    wake = None
+                    if instant < horizon and (
+                        reduced or not continuing.isdisjoint(reviewed)
+                    ):
+                        wake = horizon
+                    elif key is not None and other is not None:
+                        wake = trial._overrun(other, horizon)
+            if self.announced and policies and key is not None:
+                watched = trial._touched(key, policies, ())
+                joint = {(): watched}
+                concerned |= bool(watched)
             taken = watched
             if policies and others and key in trial.running:
                 # Only work that is down now shares the blame: the group may be
@@ -1001,7 +1040,7 @@ class Operations:
                     joint[down] = trial._touched(key, policies, down)
                 taken |= joint[down]
                 concerned = concerned or bool(taken)
-            if taken:
+            if taken and relevant:
                 broken = self.resolver.broken(trial.active, trial._work())
                 for i in sorted(taken):
                     if broken[i]:
@@ -1035,11 +1074,19 @@ class Operations:
                     # Between two projected transitions only the known inputs
                     # to the check can change. Do not advance any health clocks.
                     states.append((instant, case))
+                    # A rate increase contributes only at installation.
+                    if installed:
+                        names = self._questions(continuing, reviewed)
                     cursor = instant
-                    while wake is not None and self.next_gate_change is not None:
+                    while (
+                        names and wake is not None and self.next_gate_change is not None
+                    ):
                         at = self._boundary(names, cursor)
                         if at is None or at >= wake:
                             break
+                        if groups[-1][0] != names:
+                            groups.append((names, []))
+                            states = groups[-1][1]
                         states.append((at, case))
                         cursor = at
                 else:
@@ -1050,7 +1097,13 @@ class Operations:
                         for k, run in trial.running.items()
                         if self.tasks[k].phases and self.tasks[k].phases[run.phase].down
                     )
-                    state = case, trial.active, down_tasks, tuple(trial.values.items())
+                    state = (
+                        names,
+                        case,
+                        trial.active,
+                        down_tasks,
+                        tuple(trial.values.items()),
+                    )
                     if state not in projected:
                         projected.append(state)
                         states.append((instant, case))
@@ -1060,7 +1113,14 @@ class Operations:
             # A clock tick alone does not change a static question.
             # Always check again at the actual shutdown boundary.
             signature = None
-            if not changing and key is not None and key in self.pending:
+            if not states:
+                continue
+            if (
+                not changing
+                and len(groups) == 1
+                and key is not None
+                and key in self.pending
+            ):
                 signature = tuple(
                     (t - self.now, state)
                     for (t, _), state in zip(states, projected, strict=True)

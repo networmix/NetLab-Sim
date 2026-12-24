@@ -775,8 +775,10 @@ actions in the same order at that instant. For example, another shutdown
 can move traffic onto a spare path and clear a loss check. With `for: 0`,
 that shutdown can also withdraw a whole group. Another member of the
 group can then start work without using another place under the limit.
-Sim repeats admission after each such withdrawal, keeping the original
-ticket order and wait reason, until no further action starts.
+A final health check can also restore a group or end its withdrawal.
+Sim retries waiting actions after each such change, keeping the original
+ticket order and wait reason. If a new shutdown breaks the group again,
+its observation clock starts afresh at that instant.
 
 The event log gives phase changes and wait reasons. A wait separates
 independent batches of starts. A task may return to the queue before
@@ -810,26 +812,35 @@ repair times stay hidden. A notice during preparation leaves the task
 running until its check before shutdown. A task that cannot finish or leaves a new
 reaction deadline beyond the horizon waits.
 
-Sim compares withdrawals with a replay without the work under review.
-It follows both sets of timers and announced outages. The gate checks
-through the end of the work and includes the instant when the last
-difference in the network disappears. Different timers alone do not
-extend the check. For example, work from 4 to 6 that leaves another
-group's withdrawal at 26 unchanged has its final check at 6.
+Sim compares the network with and without the proposed task at each
+projected instant. A gate checks the states where the work makes a
+difference. A second identical soft drain only starts to matter when
+the first one ends. A peak starting at 6 cannot block work from 4 to 6
+if the network would be the same at 6 without that work. For a live
+installation (`phases: []`), the gate applies throughout the task,
+including its start and excluding its end.
+
+Both forecasts follow health timers and announced outages. Different
+timers alone do not trigger questions. They can still lead to different
+withdrawals after the task ends.
 
 Suppose a group withdraws after four seconds down and stays out for
 three seconds after recovery. An announced cut from 17 to 21 ends just
 in time to avoid withdrawal. Work from 15 to 17 on the same target
 makes the group withdraw at 19. Even with no timer running at 19,
-the gate must check the repair at 21 and the hold through release at 24.
+the gate checks the repair at 21 and the hold up to, but excluding, 24.
 
-At each projected instant Sim checks whether failures alone would
-already disable the entire target. If so, that task contributes no
-questions there. A known repair can bring its questions back into
-scope. If only the task's own installation clears a matching failure,
-its target would still be down without that task. Other tasks see the
-repair and can still require the same question. When the set
-changes, Sim sends separate calls for the applicable states.
+A target with `effect: drop` still attracts traffic. Withdrawing it
+can overload a neighbor. If failures or other shutdowns already take
+the entire target down, even a live installation contributes no
+questions there. A known repair can bring its questions back into scope. If only the
+task's own installation clears a matching failure, its target would
+still be down without that task. Other tasks see the repair.
+
+While the candidate affects the network, Sim also asks the questions
+of running tasks that still affect it. When checking running work
+together, Sim compares against a forecast without those tasks.
+Changes in the applicable questions produce separate calls.
 
 For each `(at, case)` in `call.states`, ask each question using
 `netlab_model.ask(model, name, base=case, at=at)` on the producing model.

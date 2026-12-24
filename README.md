@@ -148,9 +148,10 @@ Use `-r -` to write the answer to stdout. [Standalone command options](https://g
   several plans. A gate can check group health
   or ask a caller to test static questions throughout a proposed task,
   including cuts that matter only if another component fails.
-  A start or an immediate group withdrawal can let a waiting task
-  start at the same instant. An unrelated health timer cannot extend
-  a gate check beyond the effects of the work.
+  A start, a group withdrawal or a recovery can let a waiting task
+  start at the same instant. Gates check a withdrawal even when the
+  target drops traffic, since its neighbors may take the load. A peak
+  starting just as the network returns to normal cannot block the work.
   Schedule demand changes and check work against a separate forecast.
   Give a scheduled outage a `notice` period so the gate can plan around
   the cut and its repair. With `notice: 0` the repair becomes known

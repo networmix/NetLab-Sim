@@ -151,3 +151,23 @@ def test_an_equal_nominal_needs_no_installation():
     row = solve(change(10))
     assert not any(e['kind'].startswith('task_') for e in row.events)
     assert row.loss[0]['volume'] == 4 * 17
+
+
+def test_another_job_does_not_extend_an_increases_gate_past_installation():
+    doc = change(20, gate=True)
+    doc['network']['links']['other'] = dict(ends=['A', 'C'], capacity=10)
+    doc['demands']['use'].update(rate=4, scale={'values': [1, 2, 1], 'every': 6})
+    doc['maintenance']['inspect'] = dict(
+        select={'links': 'other'},
+        duration=8,
+        phases=[dict(effect='down')],
+        windows=[dict(start=1, end=9)],
+    )
+    doc['questions']['q']['maintenance'] = ['inspect']
+    calls = []
+    solve(doc, lambda call: calls.append(call) or ())
+    assert [
+        [t for t, _ in call.states]
+        for call in calls
+        if call.candidate and call.candidate.identity[0] == 'inspect'
+    ] == [[1, 4]]

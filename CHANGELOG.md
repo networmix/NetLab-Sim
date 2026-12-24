@@ -27,6 +27,12 @@
 
 ### Fixed
 
+- A gate checks a withdrawal that shifts traffic off a dropping target.
+  It skips states where the network would be the same without the work,
+  including the instant the last effect ends.
+- Waiting work can start as soon as a group recovers or its withdrawal
+  ends, even when the first admission attempt at that instant failed.
+
 - A gate follows withdrawals past an announced repair and stops when
   only timer differences remain. An unrelated notice no longer makes a
   replacement answer for a target that would stay down without it.
