@@ -17,8 +17,7 @@ from netlab_sim._model.network import Network
 from netlab_sim._model.packets import PacketTemplate
 from netlab_sim._model.routing import Nexthop
 from netlab_sim._model.state import FloatArray
-from netlab_sim._runtime import FailureSet, Simulation
-from netlab_sim._study import Study
+from netlab_sim._runtime import Simulation
 from tests.model.test_network import build_diamond
 from tests.model.test_policies import diamond as srv6_diamond
 
@@ -220,34 +219,6 @@ def test_weighted_group_uses_highest_averages_not_first_address():
     assert [net.placement.carried[links[e].edge('A')] for e in ('AB', 'AC')] == [0, G]
 
 
-@pytest.mark.parametrize('ends', [('A',), ('D',), ('A', 'D')])
-def test_end_failure_is_excused_from_first_instant(ends):
-    net, _, _, _ = topology(DIAMOND)
-    net.add_demand('d', 'A', ip('D'), 10 * G)
-    result = Study(net).iterations(
-        [FailureSet(excluded_nodes=ends)],
-        t0=1,
-        horizon=0.1,
-        restore=False,
-        quiet=0.01,
-    )
-    case = result.flow_results[0]
-    assert case['data']['sim']['loss_integral'] == 0
-    assert case['data']['sim']['per_demand']['d']['downtime'] == 0
-    flow = case['flows'][0]
-    assert (
-        flow['offered'],
-        flow['delivered'],
-        flow['lost'],
-        flow['data']['excused'],
-    ) == (
-        0,
-        0,
-        0,
-        10 * G,
-    )
-
-
 def test_drops_on_one_direction_leave_only_survivors_to_compete_downstream():
     net, _, links, _ = topology(('AB', 'BC'), capacity=10)
     for name, source, target in [('ab', 'A', 'B'), ('ac', 'A', 'C'), ('bc', 'B', 'C')]:
@@ -368,33 +339,6 @@ def test_half_quantum_rounds_capacity_down_and_offer_up_once():
         G,
     )
     assert report.demands['d'].drops == ((fw.CONGESTION, f'edge:{edge}', 2 * G),)
-
-
-def test_failed_transit_does_not_excuse_leaf():
-    net, _, _, _ = topology(('AB', 'BD'))
-    net.add_demand('d', 'A', ip('D'), 10 * G)
-    result = Study(net).iterations(
-        [FailureSet(excluded_nodes=('B',))],
-        t0=1,
-        horizon=0.1,
-        restore=False,
-        quiet=0.01,
-    )
-    case = result.flow_results[0]
-    assert case['data']['sim']['loss_integral'] / G == pytest.approx(1)
-    assert case['data']['sim']['per_demand']['d']['downtime'] == pytest.approx(0.1)
-    flow = case['flows'][0]
-    assert (
-        flow['offered'],
-        flow['delivered'],
-        flow['lost'],
-        flow['data']['excused'],
-    ) == (
-        10 * G,
-        0,
-        10 * G,
-        0,
-    )
 
 
 @pytest.mark.parametrize('q', [0, -1, float('inf'), float('nan'), True])
@@ -712,6 +656,19 @@ def test_zero_capacity_of_an_unavailable_direction_is_not_refused():
     assert net.placement.capacity[edge] == 0
 
 
+def two_rate_network(rates, *, q, capacity):
+    net = Network(q=q)
+    with net.batch():
+        a, b = net.add_device('a'), net.add_device('b')
+        a.add_loopback('lo', ipv4=['10.0.0.1/32'])
+        b.add_loopback('lo', ipv4=['10.0.0.2/32'])
+        net.add_p2p(a, 'e', b, 'e', unnumbered=True, speed=capacity)
+        a.add_route('10.0.0.2/32', ['e'])
+        for i, rate in enumerate(rates):
+            net.add_demand(f'd{i:04}', 'a', '10.0.0.2', rate)
+    return net
+
+
 @pytest.mark.parametrize(
     'rate, speed, units, capacity',
     [(Fraction(1, 10), 1, 1, 1.0), (Fraction(1, 4), Fraction(3, 10), 3, 0.3)],
@@ -719,8 +676,6 @@ def test_zero_capacity_of_an_unavailable_direction_is_not_refused():
 def test_exact_rates_and_speeds_are_counted_without_float_rounding(
     rate, speed, units, capacity
 ):
-    from tests.runtime.test_study import two_rate_network
-
     # At a step of 1/10, 1/10 is one unit and 1/4 needs three; 3/10 holds three.
     q = Fraction(1, 10)
     net = two_rate_network((rate,), q=q, capacity=speed)

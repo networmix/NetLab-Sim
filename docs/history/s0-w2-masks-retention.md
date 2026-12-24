@@ -12,8 +12,6 @@ than `max(64, limit // 8)` entries above its limit. An observer can see a
 larger list while receiving a batch before trimming. Set a limit to
 `None` to keep the corresponding history.
 
-In `Study(keep=...)`, setting `arrays` or `timeline` to `True` keeps all events
-unless `events` is set explicitly. Optional timeline rows and per-edge series
-depend on retained events. Streamed counters and scalar loss do not.
-The [retention tests](../../tests/runtime/test_timeline_retention.py)
-check budgets and the effect on study metrics.
+Per-edge series depend on retained events. The
+[retention tests](../../tests/runtime/test_timeline_retention.py) check the
+default and explicit limits.

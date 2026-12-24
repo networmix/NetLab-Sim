@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Any, Callable, Iterable
+from typing import Any, Callable
 
 from netlab_sim import _core as core
 from netlab_sim._model import derive
@@ -10,13 +10,6 @@ from netlab_sim._model.network import Network
 from netlab_sim._model.state import NetworkState
 from netlab_sim._runtime.agents import AgentRuntime
 from netlab_sim._runtime.events import EventBus, Stats
-from netlab_sim._runtime.failures import (
-    DrainEvent,
-    Entity,
-    LeaseRegistry,
-    Process,
-    Schedule,
-)
 from netlab_sim._runtime.pipeline import Pipeline, build_kinds, dirty_everything
 from netlab_sim._runtime.timeline import Timeline
 from netlab_sim._runtime.transport import TransportRuntime
@@ -72,7 +65,6 @@ class Simulation:
             keep_arrays=keep_arrays,
             keep_reports=keep_reports,
         )
-        self._failure_registry: LeaseRegistry | None = None
         self.stats = Stats(samples=stats_samples)
         self.bus = EventBus(env, network)
         ref: dict[str, Any] = {}
@@ -194,49 +186,6 @@ class Simulation:
         assert ev.callbacks is not None
         ev.callbacks.append(lambda e: fn())
         return ev
-
-    def failures(
-        self,
-        source: Schedule | Process,
-        horizon: float | None = None,
-        *,
-        risk_groups: dict[str, tuple[Entity, ...]] | None = None,
-    ) -> LeaseRegistry:
-        """Schedule faults through this simulation's shared lease registry.
-
-        Process horizons and event times are absolute simulation times.
-        Groups are fixed by the first call; later sources share that mapping.
-        """
-        if isinstance(source, Process):
-            if horizon is None:
-                raise ValueError('a Process requires a horizon')
-            events = source.events(horizon)
-        else:
-            events = source.events
-        if self._failure_registry is None:
-            self._failure_registry = LeaseRegistry(
-                self,
-                risk_groups=risk_groups
-                if risk_groups is not None
-                else getattr(self.network, 'netlab_sim_risk_groups', {}),
-            )
-        elif risk_groups is not None:
-            from netlab_sim._runtime.failures import resolve_groups
-
-            if resolve_groups(risk_groups) != self._failure_registry.risk_groups:
-                raise ValueError('risk groups cannot change within a simulation')
-        if isinstance(source, Schedule):
-            self._failure_registry.schedule(
-                events, mitigation_time=source.mitigation_time, drain=source.drain
-            )
-        else:
-            self._failure_registry.schedule(events)
-        return self._failure_registry
-
-    def drains(self, events: Iterable[DrainEvent]) -> None:
-        """Apply resolved drain actions over timed intervals."""
-        registry = self._failure_registry or self.failures(Schedule(()))
-        registry.schedule_drains(events)
 
     def dirty_all(self) -> None:
         dirty_everything(self.pipeline, self.network.state, self.env.now)

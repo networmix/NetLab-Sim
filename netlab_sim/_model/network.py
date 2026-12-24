@@ -11,12 +11,11 @@ per-(device, AF) resolver input epochs.
 
 from __future__ import annotations
 
-import copy
 import dataclasses
 import math
 from contextlib import contextmanager
 from fractions import Fraction
-from typing import Any, Callable, Iterable, Iterator, Mapping, Sequence, TypeVar
+from typing import Any, Callable, Iterable, Iterator, Sequence, TypeVar
 
 from netlab_sim._core import SimTime
 from netlab_sim._model import derive, routing, srv6
@@ -342,8 +341,6 @@ _BUILTIN_PROFILES = PMap(
 
 
 class Network:
-    netlab_sim_risk_groups: Mapping[str, Iterable[tuple[str, str]]]
-
     def __init__(
         self,
         *,
@@ -515,8 +512,6 @@ class Network:
         for name, dev in net._state.devices.items():
             net.agents.update(((name, a), self.agents[name, a]) for a in dev.agents)
         net.debug_validate = self.debug_validate
-        if hasattr(self, 'netlab_sim_risk_groups'):
-            net.netlab_sim_risk_groups = copy.deepcopy(self.netlab_sim_risk_groups)
         return net
 
     def update(

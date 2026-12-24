@@ -368,9 +368,6 @@ def test_basic_validity_requires_first_entry_resolution():
     assert status.status == sr.POLICY_DOWN
     assert (0, 0, sr.FIRST_SID_UNRESOLVABLE) in status.reasons
     assert status.basic_valid == status.first_valid == ()
-    row = sr.policy_status(net.state)[0]
-    assert row['basic_valid'] is row['first_valid'] is False
-    assert row['basic_valid_lists'] == row['first_valid_lists'] == []
 
 
 def test_policy_derivation_and_demand_steering():

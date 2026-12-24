@@ -72,19 +72,19 @@ The routing protocols depend on the simulator's stabilization work.
 
 | ID | Work | Needs | Contract | Implementation | Evidence |
 |---|---|---|---|---|---|
-| IP forwarding | Native IP simulator, state tree, interfaces, static and oracle routing, recursive FIB resolution, placement and studies | – | — | implemented | [Routing tests](../tests/model/test_routing.py), [placement tests](../tests/model/test_flows.py), [study tests](../tests/runtime/test_study.py) |
+| IP forwarding | Native IP simulator, state tree, interfaces, static and oracle routing, recursive FIB resolution and placement | – | — | implemented | [Routing tests](../tests/model/test_routing.py), [placement tests](../tests/model/test_flows.py) |
 | SRv6 | Native SRv6, SIDs and micro-SIDs, policies and steering, NEXT-C-SID and packet chains | – | — | implemented | [Policies](../tests/model/test_policies.py), [packet forwarding](../tests/model/test_forwarding_srv6.py), [micro-SIDs](../tests/model/test_usid.py), [controller-owned groups](../tests/model/test_tunnels.py) |
-| Protocol agents | Agent contract, exact timers, directional transport, sessions, reference link-state agent and study windows | – | [Native protocol agents](reference.md#native-protocol-agents) | implemented | [Agent tests](../tests/runtime/test_agents.py), [protocol delays](../tests/runtime/test_protocol_delays.py), [reference protocol](../tests/agents/test_reference.py), [study windows](../tests/runtime/test_study_windows.py) |
+| Protocol agents | Agent contract, exact timers, directional transport, sessions and reference link-state agent | – | [Native protocol agents](reference.md#native-protocol-agents) | implemented | [Agent tests](../tests/runtime/test_agents.py), [protocol delays](../tests/runtime/test_protocol_delays.py), [reference protocol](../tests/agents/test_reference.py) |
 | S0 | Locator and SRv6 consumer indexes, prefix masks, bounded retention and agent random streams | – | — | implemented | [Locator tests](../tests/model/test_s0_locator_consumer.py), [retention](../tests/runtime/test_timeline_retention.py), [random streams](../tests/runtime/test_prng.py) |
 | ST1 | Install ready routing tables by device, keeping the original FIB deadline | – | [Native protocol agents](reference.md#native-protocol-agents), [Model time questions](reference.md#model-time-questions) | implemented | [Timer tests](../tests/runtime/test_timers.py), [FIB window](../tests/runtime/test_fib_window.py). Report [Routing timers](history/st-t-timers.md). |
 | ST2 | Coalesce learned changes into a pending SPF run, with a native per-device delay | ST1 | [Model time questions](reference.md#model-time-questions) | implemented | [Timer tests](../tests/runtime/test_timers.py) and [report](history/st-t-timers.md). Domain assignments use the same per-device clock, with conflict handling covered by [routing domain tests](../tests/runtime/test_routing_domains.py). |
 | ST14 | Learn failed nodes through the separate reports of their incident links | ST2 | [Model time questions](reference.md#model-time-questions) | implemented | [Timer tests](../tests/runtime/test_timers.py). Report [Routing timers](history/st-t-timers.md). |
 | ST3 | Skip locally failed next hops when a usable group member remains after hard drains | ST14 | [Model time questions](reference.md#model-time-questions) | implemented | [Timer tests](../tests/runtime/test_timers.py) and [packet loss tests](../tests/runtime/test_packet_loss.py). Report [Routing timers](history/st-t-timers.md). |
-| ST9 | Apply explicit fault schedules to resolved circuits | – | [Model time questions](reference.md#model-time-questions) | implemented | [Timed-effects tests](../tests/runtime/test_event_lane.py) |
-| ST6 | Drop data with routing up and optionally mitigate | ST5 | [Timed effects](design/timed-effects.md) | implemented | [Timed-effects tests](../tests/runtime/test_event_lane.py) |
-| ST5 | Withdraw, raise metrics or mark elements last resort over timed intervals | – | [Maintenance and gates](reference.md#maintenance-and-gates) | implemented | [Timed-effects tests](../tests/runtime/test_event_lane.py) |
-| ST8 | Execute maintenance windows and limits with a caller-provided gate | ST5 | [Maintenance and gates](reference.md#maintenance-and-gates) | implemented | [Timed-effects tests](../tests/runtime/test_event_lane.py) |
-| ST13 | Report study coverage and reduce peaks over covered time | – | [Model time questions](reference.md#model-time-questions) | implemented | [Study windows](../tests/runtime/test_study_windows.py) and [timed-effects tests](../tests/runtime/test_event_lane.py) |
+| ST9 | Apply explicit fault schedules to resolved circuits | – | [Model time questions](reference.md#model-time-questions) | implemented | [Model time tests](../tests/adapters/test_model_frontend.py) |
+| ST6 | Drop data with routing up and optionally mitigate | ST5 | [Timed effects](design/timed-effects.md) | implemented | [Model time tests](../tests/adapters/test_model_frontend.py), [health tests](../tests/adapters/test_health_questions.py) |
+| ST5 | Withdraw, raise metrics or mark elements last resort over timed intervals | – | [Maintenance and gates](reference.md#maintenance-and-gates) | implemented | [Model time tests](../tests/adapters/test_model_frontend.py), [routing metric tests](../tests/model/test_igp.py) |
+| ST8 | Execute maintenance windows and limits with a caller-provided gate | ST5 | [Maintenance and gates](reference.md#maintenance-and-gates) | implemented | [Admission tests](../tests/adapters/test_operations.py), [model time tests](../tests/adapters/test_model_frontend.py) |
+| ST13 | Report study coverage and reduce peaks over covered time | – | [Model time questions](reference.md#model-time-questions) | implemented | [Model time tests](../tests/adapters/test_model_frontend.py) |
 | ST11 | Charge payload against directional capacity and report wire rates separately | – | [Traffic accounting](reference.md#traffic-accounting) | implemented | [Traffic basis tests](../tests/model/test_traffic_basis.py) and [report](history/st-f-traffic-accounting.md). |
 | ST4 | Account for individual fluid loop shares and refuse replay of a looped table capture | ST11 | [Traffic accounting](reference.md#traffic-accounting) | implemented | [Loop witnesses](../tests/runtime/test_flow_lane.py) and [report](history/st-f-traffic-accounting.md). |
 | ST10 | Apply whole-unit priority sharing and endpoint excusals to the installed forwarding between events | ST11, ST4 | [Traffic accounting](reference.md#traffic-accounting) | implemented | [Placement and loss witnesses](../tests/runtime/test_flow_lane.py) and [report](history/st-f-traffic-accounting.md). |
@@ -226,9 +226,9 @@ Not scheduled. One entry per item: what it is, and why it is not scheduled or wh
   across cases, not a split into independent source–destination pairs.
 - **Standalone programmable simulator**: a public Python interface for
   building and running networks without a NetLab-Model document: the event
-  engine, the network model with SRv6, protocol agents and native failure
-  studies. The engine and native studies are internal. The public
-  interface answers model time questions. Start when users need protocol
+  engine, the network model with SRv6, protocol agents and a way to
+  schedule failures. The engine is internal. The public interface
+  answers model time questions. Start when users need protocol
   experiments that the model language cannot state; it needs its own
   documented, stable interface.
 - **F6**, downstream invalidation narrowed by FIB diffs: optional, only if

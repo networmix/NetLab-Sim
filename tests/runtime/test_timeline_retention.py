@@ -9,7 +9,6 @@ from netlab_sim._model import contracts as c
 from netlab_sim._model.network import Network
 from netlab_sim._runtime import Simulation
 from netlab_sim._runtime.timeline import Timeline
-from netlab_sim._study import Study
 
 
 class _Ticker:
@@ -51,16 +50,6 @@ def test_default_idle_run_has_bounded_event_and_record_history():
     assert tl.dropped_records > 0 and tl.dropped_events > 0
 
 
-def test_study_does_not_implicitly_select_unbounded_history():
-    sim = Study(Network())._simulation()
-    print(
-        f'Study keep_records={sim.timeline.keep_records}, '
-        f'keep_events={sim.timeline.keep_events}'
-    )
-    assert sim.timeline.keep_records == 10_000
-    assert sim.timeline.keep_events == 100_000
-
-
 @pytest.mark.parametrize('keep', [None, 0, 7])
 def test_explicit_retention_overrides_survive_all_constructor_paths(keep):
     timeline = Timeline(keep_records=keep, keep_events=keep)
@@ -74,23 +63,3 @@ def test_explicit_retention_overrides_survive_all_constructor_paths(keep):
 def test_standalone_timeline_and_simulation_share_bounded_defaults():
     for tl in (Timeline(), Simulation(Environment(), Network()).timeline):
         assert tl.keep_records == 10_000 and tl.keep_events == 100_000
-
-
-@pytest.mark.parametrize(
-    'keep,expected',
-    [
-        ({}, (100_000, 10_000)),
-        ({'events': None, 'records': None}, (None, None)),
-        ({'events': 5}, (5, 10_000)),
-        # Series and exported rows come from events: asking for them keeps all.
-        ({'arrays': True}, (None, 10_000)),
-        ({'timeline': True}, (None, 10_000)),
-        ({'arrays': True, 'timeline': True, 'events': 7}, (7, 10_000)),
-    ],
-)
-def test_workload_reports_effective_runtime_retention(keep, expected):
-    study = Study(Network(), keep=keep)
-    retention = dict(study.describe().retention)
-    runtime = study._simulation().timeline
-    assert (retention['events'], retention['records']) == expected
-    assert (runtime.keep_events, runtime.keep_records) == expected

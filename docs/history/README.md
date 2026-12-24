@@ -8,7 +8,7 @@ are in [benchmarks](../../benchmarks).
 ## Model questions
 
 - [Package and command names](rename-project-identity.md)
-- [Model documents and native studies](s-4-model-entry.md)
+- [Model documents](s-4-model-entry.md)
 - [Model time adapter and recorded forwarding](st12-model-time-questions.md)
 - [Time coverage and maintenance admission](s-2-time-coverage-and-gates.md)
 - [Common answers documents](s-3-common-answers.md)
@@ -18,10 +18,7 @@ are in [benchmarks](../../benchmarks).
 - [Forwarding and time boundaries](stabilization.md)
 - [Routing timers](st-t-timers.md)
 - [Routing domains and transit](st7-routing-domains.md)
-- [Timed faults, drains and maintenance](st-e-timed-effects.md)
 - [Traffic accounting](st-f-traffic-accounting.md)
-- [Failure sources and serial studies](t6-failure-studies.md)
-- [Native study windows](c5-study-windows.md)
 
 ## Protocol agents
 

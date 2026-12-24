@@ -127,29 +127,6 @@ def test_policy_clock_free_equals_settled_timed_execution():
         assert tree_equal(instant.state, timed.state)
 
 
-def test_study_exports_failure_policy_status_and_observed_delivery():
-    import json
-
-    from netlab_sim._runtime.failures import FailureSet
-    from netlab_sim._study import Study
-
-    net, routers = diamond()
-    p = policy(routers)
-    net.add_demand('d', 'R1', '10.0.0.4', 100e6, steer=sr.PolicyRef(*p.key))
-    result = Study(net).iterations([FailureSet(excluded_links=('R1:eth1--R2:eth1',))])
-    before = result.baseline['data']['sim']['policies'][0]
-    after = result.flow_results[0]['data']['sim']['policies'][0]
-    assert before['status'] == 'UP'
-    assert before['observed_delivery'][0]['delivered'] == 100e6
-    assert after['basic_valid'] is after['first_valid'] is False
-    assert after['basic_valid_lists'] == after['first_valid_lists'] == []
-    assert after['strict_valid_lists'] == []
-    assert after['status'] == 'DOWN' and after['programming'] == 'INSTALLED'
-    assert after['observed_delivery'][0]['delivered'] == 0
-    assert after['observed_delivery'][0]['drops'] == [[fw.POLICY_DOWN, 'R1', 100e6]]
-    json.dumps(result.to_dict())
-
-
 def test_prefer_installed_uses_fib_identity_during_failure_and_restore():
     from dataclasses import replace
 

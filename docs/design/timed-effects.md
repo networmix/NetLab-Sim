@@ -1,10 +1,10 @@
 # Timed effects
 
-The runtime owns the clock and the lifetimes of independent effects. Its
-input names native devices, wires or directions. A physical cause can name
-a group of wires without becoming a new forwarding element. The registry
-retains the cause while the model uses the surviving circuits. A gray
-failure is a data-plane effect, not an administrative or carrier change.
+The runtime owns the clock and the lifetimes of independent effects. A
+physical cause can name a group of wires without becoming a new forwarding
+element. The run retains the cause while the network uses the surviving
+circuits. A gray failure is a data-plane effect, not an administrative or
+carrier change.
 
 Health policies and maintenance share the same drain state. Their lifetimes are
 separate. Hard withdrawal filters installed forwarding on the sending side,

@@ -323,7 +323,6 @@ def test_public_surface_is_the_model_time_frontend():
         ('netlab_sim._model.routing:RibState', 'candidates'),
         ('netlab_sim._runtime.simulation:Simulation', 'retry'),
         ('netlab_sim._runtime.simulation:Simulation', 'reset_agent'),
-        ('netlab_sim._study:Study', 'enumerate'),
         ('netlab_sim._model.contracts', 'replace'),
         ('netlab_sim._model.contracts', 'unchanged'),
         ('netlab_sim._model.addressing', 'IPV4'),

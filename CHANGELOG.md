@@ -69,6 +69,8 @@
   several works at once. Static checks now receive the distinct
   projected cases in `GateRequest.states` and identify each blocking check
   by its projected time. See [maintenance and gates](docs/reference.md#maintenance-and-gates).
+- The internal study executor (`netlab_sim._study`) and its own failure
+  and maintenance types are gone. Time questions never used them.
 
 ## 0.3.0 - 2026-12-23
 

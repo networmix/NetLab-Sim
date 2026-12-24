@@ -178,35 +178,6 @@ def test_clos64_converge(benchmark):
     assert benchmark(_clos_converge, 64, 8) > 0
 
 
-@pytest.mark.parametrize('fixture', ['diamond', 'clos8x4', 'clos16x4'])
-def test_study_windows(benchmark, fixture):
-    """Explicit windows; baseline construction/convergence is outside timing."""
-    if benchmark.disabled:
-        pytest.skip('study qualification requires --benchmark-enable')
-    from dataclasses import asdict
-
-    from netlab_sim._runtime import FailureSet
-    from netlab_sim._study import Study
-    from tests.model.clos import build_clos
-    from tests.runtime.test_study import diamond
-
-    network = (
-        diamond()[0]
-        if fixture == 'diamond'
-        else build_clos(8 if fixture == 'clos8x4' else 16, 4)
-    )
-    study = Study(network, keep={'events': 1, 'records': 1})
-    draws = [
-        FailureSet(excluded_links=(name,)) for name in sorted(network.state.links)[:4]
-    ]
-    benchmark.extra_info['workload'] = asdict(study.describe(duration=0.5))
-    benchmark.extra_info['iterations_per_call'] = len(draws)
-    result = benchmark(study.iterations, draws, horizon=0.25, quiet=0.125)
-    assert all(
-        row['data']['sim']['status'] == 'converged' for row in result.flow_results
-    )
-
-
 def test_benchmark_imports_resolve_in_this_tree():
     """The Sim and test imports named by the benchmark scripts resolve in this tree.
 
