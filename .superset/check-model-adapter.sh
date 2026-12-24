@@ -14,8 +14,8 @@ cp -R netlab_sim "$scratch/src/"
 test_files=(
     tests/adapters/test_model_frontend.py
     tests/adapters/test_model_cli.py
-    tests/adapters/test_mt_exact_time_contract.py
-    tests/adapters/test_mt_f1_capture_contract.py
+    tests/adapters/test_exact_loss.py
+    tests/adapters/test_capture_keeps_loss.py
 )
 mkdir -p "$scratch/tests/adapters"
 cp tests/__init__.py "$scratch/tests/"

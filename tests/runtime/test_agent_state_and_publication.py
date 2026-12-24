@@ -351,7 +351,7 @@ def test_admission_walks_only_new_subtrees_and_identity_return_is_free():
 
 @pytest.mark.parametrize('field', ['state', 'srdb_view'])
 def test_admission_rejects_nested_mutable_values_without_losing_peer(field):
-    """RC2 finding 1: a frozen wrapper around a mutable container must never
+    """A frozen wrapper around a mutable container must never
     reach a published root (it would make snapshots and forks mutable)."""
 
     @dataclass(frozen=True)
@@ -602,7 +602,7 @@ def _mutable_values():
 
 @pytest.mark.parametrize('name', ['deque', 'pmap-key', 'leaf-subclass', 'nested-deque'])
 def test_validators_are_fail_closed(name):
-    """RC3 finding 1: C-level containers, mutable PMap keys and scalar
+    """C-level containers, mutable PMap keys and scalar
     subclasses with instance attributes are rejected by both validators."""
     from netlab_sim._model.state import validate_admitted, validate_immutable
 
@@ -641,7 +641,7 @@ def test_payload_and_timer_name_boundaries_are_fail_closed():
 
 
 def test_causes_arriving_while_parked_get_a_run_after_retry():
-    """RC3 finding 2: a subscription change that lands while a receipt is
+    """A subscription change that lands while a receipt is
     parked is delivered in its own run once the retry succeeds."""
     bad = {'value': False}
     calls = []
@@ -723,7 +723,7 @@ def test_nht_cost_change_while_parked_is_delivered_after_retry():
     assert not any(sim.agents._causes.values())
 
 
-def _round4_cases():
+def _subclasses_with_storage():
     from enum import Enum
     from fractions import Fraction
 
@@ -778,10 +778,10 @@ def _round4_cases():
     ],
 )
 def test_classifier_rejects_storage_carrying_subclasses_and_enum_values(name):
-    """RC4: absence of __dict__ is not immutability; enum values are walked."""
+    """Absence of __dict__ is not immutability; enum values are walked."""
     from netlab_sim._model.state import validate_admitted, validate_immutable
 
-    value = _round4_cases()[name]
+    value = _subclasses_with_storage()[name]
     with pytest.raises(TypeError):
         validate_immutable(value)
     with pytest.raises(TypeError):
@@ -830,7 +830,7 @@ def test_classifier_accepts_audited_leaves_records_and_named_tuples():
 
 
 def test_prefix_table_owns_exact_keys_and_float_array_exact_bytes():
-    """RC4: keys and array bytes never alias caller subclasses."""
+    """Keys and array bytes never alias caller subclasses."""
     from netlab_sim._model.lpm import FrozenPrefixTable, PrefixTable
     from netlab_sim._model.state import FloatArray, validate_immutable
 
@@ -905,7 +905,7 @@ def _malformed_fraction(cls, number):
     return value
 
 
-def _round5_cases():
+def _hidden_components():
     from enum import Enum
     from fractions import Fraction
 
@@ -949,11 +949,11 @@ def _round5_cases():
     ],
 )
 def test_classifier_reads_real_storage_and_components(name):
-    """RC5: enum instance attributes, Fraction components and descriptor-level
+    """Enum instance attributes, Fraction components and descriptor-level
     slot storage are checked; a __slots__ declaration alone is not trusted."""
     from netlab_sim._model.state import validate_admitted, validate_immutable
 
-    value = _round5_cases()[name]
+    value = _hidden_components()[name]
     if callable(value):
         value = value()  # built lazily: may skip on older interpreters
     with pytest.raises(TypeError):
@@ -1009,7 +1009,7 @@ def test_plain_enums_remain_admitted():
     validate_immutable((Kind.ONE, Tag.A, OperState.UP))
 
 
-def _round6_cases():
+def _fractions_and_enums():
     from enum import Enum
     from fractions import Fraction
 
@@ -1044,11 +1044,11 @@ def _round6_cases():
 
 @pytest.mark.parametrize('name', ['fraction-subclass', 'fraction-in-enum', 'enum-slot'])
 def test_classifier_composes_fraction_and_enum_rules(name):
-    """RC6: component checks apply to every Fraction, enum values go through
+    """Component checks apply to every Fraction, enum values go through
     the classifier, and enum slot storage counts as instance attributes."""
     from netlab_sim._model.state import validate_admitted, validate_immutable
 
-    value = _round6_cases()[name]
+    value = _fractions_and_enums()[name]
     if callable(value):
         value = value()  # built lazily: may skip on older interpreters
     with pytest.raises(TypeError):
@@ -1090,7 +1090,7 @@ def test_prefix_table_metadata_is_exact_even_for_empty_shards():
     validate_immutable(filled)
 
 
-def _round7_cases():
+def _records_with_extra_storage():
     from collections import deque
     from functools import cached_property
 
@@ -1128,10 +1128,10 @@ def _round7_cases():
     'name', ['container-base', 'cached-property', 'dict-mixin-base']
 )
 def test_records_admit_only_field_storage(name):
-    """RC7: a frozen record's instance storage must be its walked fields."""
+    """A frozen record's instance storage must be its walked fields."""
     from netlab_sim._model.state import validate_admitted, validate_immutable
 
-    value = _round7_cases()[name]
+    value = _records_with_extra_storage()[name]
     with pytest.raises(TypeError):
         validate_immutable(value)
     with pytest.raises(TypeError):
@@ -1180,7 +1180,7 @@ def test_legitimate_record_inheritance_still_validates():
     validate_admitted(value, value)
 
 
-def _round8_cases():
+def _shadowed_slots():
     from dataclasses import InitVar
     from typing import ClassVar
 
@@ -1207,10 +1207,10 @@ def _round8_cases():
 
 @pytest.mark.parametrize('name', ['initvar-shadow', 'classvar-shadow'])
 def test_inherited_slots_must_be_effective_fields(name):
-    """RC8: a slot left behind by a redeclared field is unvisited storage."""
+    """A slot left behind by a redeclared field is unvisited storage."""
     from netlab_sim._model.state import validate_admitted, validate_immutable
 
-    value = _round8_cases()[name]
+    value = _shadowed_slots()[name]
     assert dataclasses.fields(value) == () and value.pending == [1]
     with pytest.raises(TypeError, match='outside its fields'):
         validate_immutable(value)

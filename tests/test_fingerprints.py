@@ -26,7 +26,7 @@ from tests.model.clos import build_clos
 from tests.model.test_network import build_diamond
 from tests.model.test_policies import diamond, policy
 
-# Installed FIBs are unchanged. Whole-unit ties change Clos and ring loads.
+# Digests of the forwarding tables and the placement of each scenario.
 EXPECTED = {
     'diamond': 'e9ab519d20540fc110ec13a6df47026fda244ee0803e0e2343b1c2370dd5297d',
     'diamond-fail': 'e818493f1894e836cf411eb64220916c3a4c6647c8f96951474ca25105bb3a63',
@@ -101,7 +101,7 @@ def fingerprint(net: Network) -> str:
     ).hexdigest()
 
 
-def _legacy_scenarios():
+def _scenarios():
     net, R = build_diamond()
     net.add_demand('d1', 'R1', '10.0.0.4', 100e6)
     net.converge()
@@ -292,7 +292,7 @@ def _static_routes(strict, fall, default):
 
 
 def _records():
-    for scenario, net in _legacy_scenarios():
+    for scenario, net in _scenarios():
         for name in sorted(net.devices):
             for prefix, value in _snapshot(net.device(name)).items():
                 yield [scenario, name, prefix, value]
@@ -398,7 +398,7 @@ def test_fingerprints_are_stable():
     ]
     if differences:
         pytest.fail('\n'.join(differences[:20]) + f'\n{len(differences)} differences')
-    assert {name: fingerprint(net) for name, net in _legacy_scenarios()} == EXPECTED
+    assert {name: fingerprint(net) for name, net in _scenarios()} == EXPECTED
 
 
 @pytest.mark.parametrize('af,packet_type', [(4, IPv4Packet), (6, IPv6Packet)])

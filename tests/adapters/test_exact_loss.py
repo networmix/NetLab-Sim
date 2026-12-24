@@ -80,7 +80,7 @@ def test_exact_loss_attaches_and_round_trips_as_fraction_text(
     assert reopened.value('downtime', case) == (duration,)
 
 
-def test_e1_seconds_attaches_directly_with_exact_amounts():
+def test_a_loss_in_seconds_attaches_with_exact_amounts():
     model = n.build_model(with_fault(model_document(), 'B-D'))
     request = n.ask(model, 'time')
     (study,) = n.attach(
