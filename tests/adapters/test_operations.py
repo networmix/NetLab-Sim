@@ -39,6 +39,7 @@ def plan(name, tasks, windows=None, gate=(), policies=()):
 class Fault:
     member: str
     end: int
+    start: int = 0
 
 
 class Counts:
@@ -46,6 +47,9 @@ class Counts:
         self.members = set(members)
         self.minimum = minimum
         self.limits = limits
+
+    def failed(self, task, active):
+        return any(f.member == task.identity[-1] for f in active)
 
     def usage(self, active, tasks, drains):
         occupied = {x.member for x in active}
@@ -738,3 +742,181 @@ def test_a_running_gate_dates_a_new_wait_at_the_current_instant(monkeypatch):
         ops.advance(Fraction(t), (Fault('x', 7),))
     assert events[-1].instant == 3
     assert events[-1].reason['checks'][0]['at'] == 3
+
+
+def test_notice_moves_a_shutdown_to_the_announced_repair(monkeypatch):
+    job = task('service', 'x', 5, phases=(phase(), phase(2, True)))
+    ops, events = calendar(
+        Counts(), [plan('service', [job], gate=('safe',))], gate=lambda _: ()
+    )
+    cut = Fault('y', 9, start=1)
+    ops.announced = (cut,)
+    seen = []
+
+    def check(request):
+        seen.append([(t, bool(faults)) for t, (faults, _, _) in request.states])
+        for at, (faults, jobs, _) in request.states:
+            if faults and ('x', 1) in jobs:
+                return {'kind': 'gate', 'checks': ({'question': 'safe', 'at': at},)}
+
+    monkeypatch.setattr(ops, '_check', check)
+    ops.advance(Fraction(3), (cut,))
+    assert seen == [[(3, True), (5, True), (8, True)]]
+    assert ops.wake == 7
+    ops.advance(Fraction(7), (cut,))
+    assert seen[-1] == [(7, True), (9, False), (12, False)]
+    assert [(e.instant, e.kind) for e in events] == [
+        (3, 'task_wait'),
+        (7, 'task_start'),
+    ]
+
+
+def test_gate_sees_only_announced_edges_within_the_work_and_its_reactions():
+    calls = []
+    job = task('service', 'x', 5)
+    ops, _ = calendar(
+        Counts(),
+        [plan('service', [job], gate=('safe',))],
+        gate=lambda call: calls.append(call) or (),
+    )
+    ops.announced = (Fault('y', 4, start=2), Fault('z', 8, start=6))
+    ops.advance(Fraction(0), (Fault('unknown', 1),))
+    (call,) = calls
+    assert [
+        (t, [(f.member, f.end) for f in faults]) for t, (faults, _, _) in call.states
+    ] == [
+        (0, [('unknown', 100)]),
+        (2, [('unknown', 100), ('y', 4)]),
+        (4, [('unknown', 100)]),
+        (5, [('unknown', 100)]),
+    ]
+
+
+def test_repair_opens_only_the_affected_question():
+    calls = []
+    plans = [
+        plan('os', [task('os', 'a', 8, rank=(1,))], gate=('one',)),
+        plan('fw', [task('fw', 'b', 8, rank=(2,))], gate=('two',)),
+    ]
+    ops, _ = calendar(Counts(), plans, gate=lambda call: calls.append(call) or ())
+    cut = Fault('b', 3)
+    ops.announced = (cut,)
+    ops.advance(Fraction(0), (cut,))
+    assert [
+        (c.questions, [t for t, _ in c.states])
+        for c in calls
+        if c.candidate.identity[0] == 'fw'
+    ] == [(('one',), [0]), (('one', 'two'), [3, 8])]
+
+
+def test_known_repair_reopens_a_health_policy_at_the_shifted_start():
+    job = task('os', 'a', 5, phases=(phase(), phase(2, True)))
+    ops, events = calendar(
+        Counts('ab', 1), [plan('os', [job], policies=(0,))], policy(phases=())
+    )
+    cut = Fault('b', 9, start=1)
+    ops.announced = (cut,)
+    assert ops.advance(Fraction(3), (cut,)) == 7
+    ops.advance(Fraction(7), (cut,))
+    assert [(e.instant, e.kind) for e in events if e.kind.startswith('task')] == [
+        (3, 'task_wait'),
+        (7, 'task_start'),
+    ]
+
+
+def test_unknown_repair_keeps_a_failed_target_out_of_the_gate():
+    job = task('service', 'x', 5)
+    ops, events = calendar(
+        Counts(),
+        [plan('service', [job], gate=('safe',))],
+        gate=lambda _: pytest.fail('the work cannot take x down twice'),
+    )
+    ops.advance(Fraction(0), (Fault('x', 1),))
+    assert [event.kind for event in events] == ['task_start']
+
+
+def test_notice_during_preparation_waits_until_shutdown_to_return_work(monkeypatch):
+    job = task('service', 'x', 5, phases=(phase(), phase(2, True)))
+    ops, events = calendar(
+        Counts(), [plan('service', [job], gate=('safe',))], gate=lambda _: ()
+    )
+
+    def verdict(request):
+        for at, (faults, jobs, _) in request.states:
+            if faults and ('x', 1) in jobs:
+                return {'kind': 'gate', 'checks': ({'question': 'safe', 'at': at},)}
+
+    monkeypatch.setattr(ops, '_check', verdict)
+    cut = Fault('y', 9, start=6)
+    ops.advance(Fraction(3), ())
+    ops.announced = (cut,)
+    ops.advance(Fraction(4), ())
+    ops.advance(Fraction(5), ())
+    assert ops.advance(Fraction(6), (cut,)) == 7
+    ops.advance(Fraction(7), (cut,))
+    assert [(e.instant, e.kind) for e in events] == [
+        (3, 'task_start'),
+        (5, 'task_return'),
+        (7, 'task_start'),
+    ]
+    assert events[1].reason['checks'][0]['at'] == 6
+
+
+def test_a_different_gate_violation_still_records_a_new_wait(monkeypatch):
+    job = task('service', 'x', 5)
+    ops, events = calendar(
+        Counts(), [plan('service', [job], gate=('safe',))], gate=lambda _: ()
+    )
+
+    def verdict(request):
+        check = {
+            'question': 'safe',
+            'at': request.time,
+            'violations': ({'value': 1 + (request.time >= 2)},),
+        }
+        return {'kind': 'gate', 'checks': (check,)}
+
+    monkeypatch.setattr(ops, '_check', verdict)
+    ops.announced = (Fault('y', 9, start=6),)
+    for t in (0, 1, 2):
+        ops.advance(Fraction(t), ())
+    assert [e.instant for e in events] == [0, 2]
+
+
+def test_announced_end_at_horizon_never_presents_a_repaired_state():
+    calls = []
+    job = task('os', 'x', 10)
+    ops, _ = calendar(
+        Counts(),
+        [plan('os', [job], gate=('safe',))],
+        gate=lambda call: calls.append(call) or (),
+        horizon=10,
+    )
+    ops.announced = (Fault('y', 10, start=2),)
+    ops.advance(Fraction(0), ())
+    (call,) = calls
+    assert [(t, bool(faults)) for t, (faults, _, _) in call.states] == [
+        (0, False),
+        (2, True),
+        (10, True),
+    ]
+
+
+def test_a_known_outage_during_health_hold_is_checked_until_release():
+    calls = []
+    job = task('os', 'x', 2, phases=(phase(down=True),))
+    ops, _ = calendar(
+        Counts('x', 1),
+        [plan('os', [job], gate=('safe',))],
+        policy(0, hold=3),
+        lambda call: calls.append(call) or (),
+    )
+    ops.announced = (Fault('y', 7, start=4),)
+    ops.advance(Fraction(0), ())
+    (call,) = calls
+    assert [(t, bool(fs), bool(drains)) for t, (fs, _, drains) in call.states] == [
+        (0, False, True),
+        (2, False, True),
+        (4, True, True),
+        (5, True, False),
+    ]

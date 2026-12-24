@@ -83,6 +83,19 @@ def _copy_record(value: nm.RecordValue) -> nm.RecordValue:
     return value
 
 
+def _blocker(reason: nm.RecordValue) -> object:
+    """A later forecast of the same violation continues the original wait."""
+    if isinstance(reason, Mapping):
+        if reason.get('kind') == 'gate' and 'checks' in reason:
+            return tuple(
+                {k: v for k, v in check.items() if k != 'at'}
+                for check in cast(nm.GateResult, reason['checks'])
+            )
+        if reason.get('kind') == 'health':
+            return {k: v for k, v in reason.items() if k != 'at'}
+    return reason
+
+
 class Operations:
     """The first keys index health groups. The rest identify individual jobs."""
 
@@ -118,6 +131,7 @@ class Operations:
                     self.plans[key] = plan
         self.campaigns = campaigns
         self.observed: tuple[nm.TimedFault, ...] = ()
+        self.announced: tuple[nm.TimedFault, ...] = ()
         # Equal faults may have different lifetimes. Follow the instance
         # through projection so only a matching replacement releases it.
         self.matches: dict[int, nm.ValueFault] = {}
@@ -409,6 +423,16 @@ class Operations:
             source, range(len(self.time.fields)), values
         )
 
+    def _stays_failed(self, key: int) -> bool:
+        """Can failures with no announced repair alone keep the target down?"""
+        if not self.active:
+            return False
+        active = self.active
+        if self.announced:
+            repairs = {id(f) for f in self.announced if f.end < self.time.horizon}
+            active = tuple(f for f in active if id(f) not in repairs)
+        return bool(active) and self.resolver.failed(self.tasks[key], active)
+
     def _denied(self, k: int) -> nm.RecordValue | None:
         if k in self.pairs:
             _, target = self.pairs[k]
@@ -431,7 +455,7 @@ class Operations:
             )
             if unmet:
                 return dict(kind='require', **_reading(unmet[0]))
-        if k in self.pairs and self.resolver.failed(task, self.active):
+        if self._stays_failed(k):
             return None
         return self.blocked or self._audit(k)
 
@@ -458,11 +482,15 @@ class Operations:
             self._record(k, 'health_phase', phase=0)
 
     def _wait(self, k: int, reason: nm.RecordValue) -> None:
-        if self.last_wait.get(k) != reason:
-            self.last_wait[k] = reason
-            self._record(
-                k, 'task_wait' if k in self.tasks else 'health_wait', reason=reason
-            )
+        previous = self.last_wait.get(k)
+        if previous == reason or (
+            previous is not None and _blocker(previous) == _blocker(reason)
+        ):
+            return
+        self.last_wait[k] = reason
+        self._record(
+            k, 'task_wait' if k in self.tasks else 'health_wait', reason=reason
+        )
 
     def finish(self, instant: Fraction) -> None:
         self.now = instant
@@ -507,7 +535,7 @@ class Operations:
         ) -> nm.RecordValue | None:
             # At simultaneous shutdowns, only earlier winners can take
             # capacity away from the candidate. Keep the candidate's clock.
-            if k in self.pairs and self.resolver.failed(self.tasks[k], self.active):
+            if self._stays_failed(k):
                 return None
             return self._audit(k, frozenset(review - {k}) | without)
 
@@ -589,6 +617,8 @@ class Operations:
     def advance(
         self, now: Fraction, active: tuple[nm.TimedFault, ...]
     ) -> Fraction | None:
+        if self.announced and not self.forecast:
+            self.announced = tuple(f for f in self.announced if f.end > now)
         self.changed |= self.active != active
         self.now, self.active = now, active
         self.wake = None
@@ -648,13 +678,40 @@ class Operations:
         trial.pending = self.pending.copy()
         trial.last_wait = self.last_wait.copy()
         trial.clocks = [copy(c) for c in self.clocks]
-        trial.active = tuple(replace(f, end=horizon) for f in self.active)
+        known = {id(f) for f in self.announced}
+        trial.active = tuple(
+            f if id(f) in known and f.end < horizon else replace(f, end=horizon)
+            for f in self.active
+        )
         trial.matches = {
             id(clone): self.matches[id(old)]
             for old, clone in zip(self.active, trial.active, strict=True)
             if id(old) in self.matches
         }
         return trial
+
+    def _next_outage(self, after: Fraction) -> Fraction | None:
+        return min(
+            (
+                Fraction(t)
+                for f in self.announced
+                for t in (f.start, f.end)
+                if after < t < self.time.horizon
+            ),
+            default=None,
+        )
+
+    def _forecast_step(self, instant: Fraction) -> Fraction | None:
+        """Insert known boundaries only while projected work or its timers last."""
+        active = self.active
+        if self.announced and self.now < instant < self.time.horizon:
+            active = tuple(f for f in active if f.end > instant)
+            active += tuple(f for f in self.announced if f.start == instant)
+        wake = self.advance(instant, active)
+        if wake is None or not self.announced:
+            return wake
+        edge = self._next_outage(instant)
+        return min(wake, edge) if edge is not None else wake
 
     def _overrun(
         self, trial: Operations, key: int, skip: frozenset[int], horizon: Fraction
@@ -675,7 +732,7 @@ class Operations:
         t: Fraction | None = self.now
         while t is not None and t <= horizon:
             try:
-                t = baseline.advance(t, baseline.active)
+                t = baseline._forecast_step(t)
             except Contention:
                 # The candidate prevented a dispute. A changed schedule
                 # beyond the visible prefix cannot be certified.
@@ -712,6 +769,35 @@ class Operations:
             raise ValueError('gate boundaries must advance time')
         return Fraction(at)
 
+    def _retry(
+        self, moving: set[Fraction], names: tuple[str, ...], until: Fraction | None
+    ) -> None:
+        # A phase at offset Δ first sees the new state at start B - Δ.
+        # A later phase cannot remove an earlier violation.
+        for at in moving:
+            if until is not None and at > until:
+                continue
+            if self.announced:
+                edge = self._next_outage(at)
+                if edge is not None:
+                    self._schedule(self.now + (edge - at))
+            if names and self.next_gate_change is not None:
+                change = self._boundary(names, at)
+                if change is not None:
+                    self._schedule(self.now + (change - at))
+
+    def _questions(
+        self, works: set[int], active: tuple[nm.TimedFault, ...]
+    ) -> tuple[str, ...]:
+        questions = {
+            q
+            for k in works
+            if self.plans[k].gate
+            and not (active and self.resolver.failed(self.tasks[k], active))
+            for q in self.plans[k].gate
+        }
+        return tuple(sorted(questions, key=nm.address_order))
+
     def _audit(
         self, key: int | None, skip: frozenset[int] = frozenset()
     ) -> nm.RecordValue | None:
@@ -725,21 +811,13 @@ class Operations:
             policies = self.plans[key].gate_policies
             if policies:
                 watched = self._touched(key, policies, ())
-        questions = {
-            q
-            for k in works
-            if self.plans[k].gate
-            and (
-                k not in self.pairs
-                or not self.resolver.failed(self.tasks[k], self.active)
-            )
-            for q in self.plans[k].gate
-        }
-        # Beside other work a task can take a member that it does not take alone.
-        concerned = bool(questions or watched)
+        names = self._questions(works, self.active)
+        concerned = bool(names or watched)
         if not concerned and not (policies and others):
-            return None
-        names = tuple(sorted(questions, key=nm.address_order))
+            if not self.announced or not (
+                policies or any(self.plans[k].gate for k in works)
+            ):
+                return None
 
         horizon = Fraction(self.time.horizon)
         trial = self._projection(horizon)
@@ -749,12 +827,15 @@ class Operations:
         if key is not None and key not in trial.running:
             trial._start(key)
         instant: Fraction | None = self.now
-        states = []
+        groups: list[
+            tuple[tuple[str, ...], list[tuple[Fraction, nm.EffectiveTimeCase]]]
+        ] = []
         projected = []
+        changing = self.next_gate_change is not None or bool(self.announced)
         # Only the candidate and timers it sets move with the start.
         # An already admitted job keeps its absolute deadlines.
         moving: set[Fraction] = set()
-        if names and self.next_gate_change is not None:
+        if changing:
             moving.add(self.now)
             if key is not None:
                 task = self.tasks[key]
@@ -769,11 +850,17 @@ class Operations:
                         return {'kind': 'horizon', 'at': until}
                 break
             try:
-                wake = trial.advance(instant, trial.active)
+                wake = trial._forecast_step(instant)
             except Contention as conflict:
                 if not concerned:
                     return None
                 return dict(kind='order', at=instant, members=trial.members(conflict))
+            if self.announced:
+                names = self._questions(works, trial.active)
+                if policies and key is not None:
+                    watched = trial._touched(key, policies, ())
+                    joint = {(): watched}
+                concerned |= bool(names or watched)
             taken = watched
             if policies and others and key in trial.running:
                 # Only work that is down now shares the blame: the group may be
@@ -786,7 +873,7 @@ class Operations:
                     and self.tasks[k].phases[run.phase].down
                 )
                 if down not in joint:
-                    joint[down] = self._touched(key, policies, down)
+                    joint[down] = trial._touched(key, policies, down)
                 taken |= joint[down]
                 concerned = concerned or bool(taken)
             if taken:
@@ -794,6 +881,8 @@ class Operations:
                 for i in sorted(taken):
                     if broken[i]:
                         group = self.time.groups[i]
+                        if self.announced:
+                            self._retry(moving, (), instant)
                         return dict(
                             kind='health',
                             policy=self._policy(i).name,
@@ -801,25 +890,28 @@ class Operations:
                             at=instant,
                             **_reading(broken[i][0]),
                         )
-            if questions:
+            if instant in moving and key is not None:
+                for i, clock in enumerate(trial.clocks):
+                    origin = clock.started
+                    if origin is None:
+                        origin = clock.since
+                    elif clock.recovered is not None:
+                        origin = clock.recovered
+                    if origin in moving:
+                        due = trial._deadline(i)
+                        if due is not None:
+                            moving.add(Fraction(due))
+            if names:
+                if not groups or groups[-1][0] != names:
+                    groups.append((names, []))
+                states = groups[-1][1]
                 case = trial.case()
-                if self.next_gate_change is not None:
+                if changing:
                     # Between two projected transitions only the known inputs
                     # to the check can change. Do not advance any health clocks.
-                    if instant in moving and key is not None:
-                        for i, clock in enumerate(trial.clocks):
-                            origin = clock.started
-                            if origin is None:
-                                origin = clock.since
-                            elif clock.recovered is not None:
-                                origin = clock.recovered
-                            if origin in moving:
-                                due = trial._deadline(i)
-                                if due is not None:
-                                    moving.add(Fraction(due))
                     states.append((instant, case))
                     cursor = instant
-                    while wake is not None:
+                    while wake is not None and self.next_gate_change is not None:
                         at = self._boundary(names, cursor)
                         if at is None or at >= wake:
                             break
@@ -838,16 +930,12 @@ class Operations:
                         projected.append(state)
                         states.append((instant, case))
             instant = wake
-        if questions:
+        for names, states in groups:
             assert self.gate is not None
             # A clock tick alone does not change a static question.
             # Always check again at the actual shutdown boundary.
             signature = None
-            if (
-                self.next_gate_change is None
-                and key is not None
-                and key in self.pending
-            ):
+            if not changing and key is not None and key in self.pending:
                 signature = tuple(
                     (t - self.now, state)
                     for (t, _), state in zip(states, projected, strict=True)
@@ -875,23 +963,25 @@ class Operations:
                     tuple(states),
                 )
             )
-            if reason and moving:
-                # A violation at the start persists until the gate input
-                # or network changes. Moving a later phase cannot clear it.
-                if isinstance(reason, Mapping) and any(
-                    check.get('at') == self.now
-                    for check in cast(nm.GateResult, reason.get('checks', ()))
-                ):
-                    moving = {self.now}
-                # A start can first fit when its phase at offset Δ reaches
-                # a boundary B, even when nothing else happens at B - Δ.
-                for at in sorted(moving):
-                    change = self._boundary(names, at)
-                    if change is not None:
-                        self._schedule(self.now + (change - at))
-            if key is not None and signature is not None and reason:
-                self.rejected[key] = (signature, reason)
-            return reason
+            if reason:
+                if moving:
+                    checks = (
+                        cast(nm.GateResult, reason.get('checks', ()))
+                        if isinstance(reason, Mapping)
+                        else ()
+                    )
+                    until = min(
+                        (
+                            Fraction(at)
+                            for c in checks
+                            if (at := c.get('at')) is not None
+                        ),
+                        default=None,
+                    )
+                    self._retry(moving, names, until)
+                if key is not None and signature is not None:
+                    self.rejected[key] = (signature, reason)
+                return reason
         return None
 
     def _check(self, request: GateRequest) -> nm.RecordValue | None:

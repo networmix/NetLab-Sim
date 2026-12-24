@@ -1323,7 +1323,13 @@ class _Schedule:
 
     def add_fault(self, fault: nm.TimedFault, *, authored: bool = False) -> None:
         if fault.causes:
-            self.changes.fault(fault.start, fault.end, fault, authored=authored)
+            self.changes.fault(
+                fault.start,
+                fault.end,
+                fault,
+                authored=authored,
+                known_from=fault.known_from if authored else None,
+            )
 
     def _apply(
         self,
@@ -1375,40 +1381,17 @@ class _Schedule:
             else 1
         )
 
-    def _faults(self, batch, instant) -> dict[str, object]:
+    def _causes(self, entries):
         causes = []
-        for action, index, fault, authored in batch:
-            if action == 'start':
-                self.active[index] = fault
-            elif action == 'end':
-                del self.active[index]
-            if authored is not None:
-                kind = 'outage_start' if action == 'start' else 'outage_end'
-            else:
-                kind = 'failed' if action == 'start' else 'repaired'
+        for kind, fault, interval in entries:
             for pick in fault.causes:
                 element, name = self.model.cause(pick)
                 cause: nm.RecordValue = name
-                if authored is not None:
-                    cause = {
-                        'cause': {
-                            'failure': name,
-                            'effect': pick[0],
-                            'element': element,
-                        },
-                        'interval': authored,
-                    }
-                bounds = authored if authored is not None else (fault.start, fault.end)
-                causes.append((element, kind, name, *bounds, cause))
-        before = self.case
-        active = tuple(self.active.values())
-        if self.operations is None:
-            new = self.resolver.resolve(active)
-        else:
-            self.operations.changed = True
-            self.operations.active = active
-            new = self.operations.case()
-        diff = self._transition(new, defer=True)
+                if interval is not None or kind == 'outage_notice':
+                    cause = {'failure': name, 'effect': pick[0], 'element': element}
+                    if interval is not None:
+                        cause = {'cause': cause, 'interval': interval}
+                causes.append((element, kind, name, fault.start, fault.end, cause))
         causes.sort(
             key=lambda item: (
                 tuple(
@@ -1423,6 +1406,50 @@ class _Schedule:
                 item[4],
             )
         )
+        return causes
+
+    def _notices(self, faults: list[nm.TimedFault], instant: Fraction) -> None:
+        if self.operations is not None:
+            self.operations.announced += tuple(faults)
+            self.operations.changed = True
+        entries = (('outage_notice', fault, None) for fault in faults)
+        for element, kind, _, start, end, cause in self._causes(entries):
+            details = {'start': start}
+            if end < self.changes.horizon:
+                details['end'] = end
+            self.events.append(
+                Event(
+                    instant,
+                    self._position(instant),
+                    element,
+                    kind,
+                    cause,
+                    details=details,
+                )
+            )
+
+    def _faults(self, batch, instant) -> dict[str, object]:
+        entries = []
+        for action, index, fault, authored in batch:
+            if action == 'start':
+                self.active[index] = fault
+            elif action == 'end':
+                del self.active[index]
+            if authored is not None:
+                kind = 'outage_start' if action == 'start' else 'outage_end'
+            else:
+                kind = 'failed' if action == 'start' else 'repaired'
+            entries.append((kind, fault, authored))
+        causes = self._causes(entries)
+        before = self.case
+        active = tuple(self.active.values())
+        if self.operations is None:
+            new = self.resolver.resolve(active)
+        else:
+            self.operations.changed = True
+            self.operations.active = active
+            new = self.operations.case()
+        diff = self._transition(new, defer=True)
         self._change_rows(
             instant,
             ((element, kind, cause, None) for element, kind, _, _, _, cause in causes),
@@ -1652,6 +1679,8 @@ class _Schedule:
             if current != self._flows:
                 flows = self._flows = current
         finished = before is not self.case
+        if batch.notices:
+            self._notices(batch.notices, instant)
         diff = self._faults(batch.faults, instant) if batch.faults else {}
         # Keep individual observations but commit the final inputs together.
         if finished:

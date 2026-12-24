@@ -482,6 +482,15 @@ its causes in the source case of every run, the control's included. A
 bounds. The outage events keep their own intervals even when one health
 violation spans several outages.
 
+Add `notice` to a fixed outage to tell the operator when it will start
+and end. For example, `{failures: cut, start: 5, end: 9, notice: 3}`
+produces an `outage_notice` at 2 for each affected element. Each row
+gives the same `element` and inner `cause` as the start event, plus
+`start` and, for a repair before the horizon, `end`. The earliest notice
+is at zero. With `notice: 0` it immediately precedes the outage in the
+same instant. An outage starting at or beyond the horizon has no notice.
+The notice wakes the queue. It leaves forwarding and quiet time intact.
+
 `Result.native` holds the last covered interval's carried loads, in study
 and run order, as `((link, from, to), load)` pairs for every direction.
 A run with no coverage has no such pairs. Optional `delivery` rows give the
@@ -493,7 +502,7 @@ interval starts only where the network or its placement changes.
 The horizon is exclusive. An event precisely there contributes no loss,
 peak or convergence. Convergence starts at the last forwarding change
 or model event within coverage, excluding scheduled changes in demand,
-table captures and end-of-coverage reports. If neither occurs, the
+outage notices, table captures and end-of-coverage reports. If neither occurs, the
 interval starts at zero. A backup link coming back restarts the interval
 even if forwarding stays the same. The interval must have positive
 duration and last at least the question's
@@ -788,16 +797,24 @@ Its `GateRequest` gives the question names, exact `time`, current `case`,
 work already `admitted` at this instant, and the `candidate`. The latter
 is `None` when checking running work after a change. The projection
 includes the proposed start, all known phases, reactions and returns.
-Active faults persist to the horizon in the projection unless a projected
-installation removes a matching fault. A check cannot use a sampled
-repair time. A task that cannot finish or leaves a new
+From receipt of a notice it also includes the announced cut and repair
+within that interval. An active fault without a notice persists to the
+horizon unless a projected installation removes a matching fault. Sampled
+repair times stay hidden. A notice during preparation leaves the task
+running until its check before shutdown. A task that cannot finish or leaves a new
 reaction deadline beyond the horizon waits. Unrelated deadlines beyond
 the horizon do not prevent admission.
+
+At each projected instant Sim checks whether failures alone would
+already disable the entire target. If so, that task contributes no
+questions there. A known repair can bring its questions back into
+scope. Other tasks can still require the same question. When the set
+changes, Sim sends separate calls for the applicable states.
 
 For each `(at, case)` in `call.states`, ask each question using
 `netlab_model.ask(model, name, base=case, at=at)` on the producing model.
 For a final check exactly at the horizon, add `before=True` to read the
-last value within the run. With constant offers each distinct projected
+last value within the run. With constant offers and no notices each distinct projected
 case appears with its first instant. It includes
 active faults and the tasks that are down. For example, on a three-rail
 route, a second rail taken down by work can leave forwarding unchanged
@@ -817,7 +834,11 @@ states at those changes too. If a phase would start Δ seconds after
 admission and demand changes at B, the next opportunity can be B − Δ.
 This includes later phases of a health reaction caused by the task.
 For example, a drain that softens after 10 seconds can let work start
-at 2 when peak demand ends at 12. For another job's completion, Sim
+at 2 when peak demand ends at 12. The same rule applies to announced
+outage boundaries. If shutdown follows two seconds of preparation,
+a known repair at 9 can allow a start at 7. A new forecast time alone
+does not repeat a wait for the same violation.
+For another job's completion, Sim
 waits for the actual event. An interruption can change that deadline.
 
 ### Campaigns
@@ -857,8 +878,8 @@ A timed repair continues across replacement. The same uninterrupted
 exposure cannot trigger another failure after repair. Reinstallation
 starts a new exposure even during repair. Sim checks campaign health
 after applying simultaneous repairs and failures. Campaign work on a
-failed target skips its gate but still obeys the other admission rules.
-The operator cannot foresee the repair. For example, two parallel paths
+failed target still obeys the other admission rules. Without a notice
+the operator cannot foresee the repair. For example, two parallel paths
 can each carry the full 12 Gb/s. R1 fails from 0 to 2 s and R2 from 1 to
 30 s. Normally the one second of overlap costs 12 Gb. Work starting with
 R1 down at 0 s and holding it down until 10 s costs 108 Gb, even with
@@ -866,7 +887,7 @@ R1 down at 0 s and holding it down until 10 s costs 108 Gb, even with
 
 A queued replacement
 that clears a matching failure can satisfy `min_up` for the group.
-Gate projections freeze campaign decisions and introduce no new failures.
+Gate projections freeze campaign decisions and introduce only announced outages.
 
 The event log records values in `task_start` and `task_end`, interruptions,
 withdrawn waits and changes in campaign health. The `targets` of

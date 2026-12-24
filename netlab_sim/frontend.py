@@ -628,14 +628,15 @@ def _run_one(
     convergence: dict[str, nm.RecordValue] = {}
     # The quiet interval starts at the later of the last recorded event and the
     # last forwarding change within coverage, or at zero. An event that leaves
-    # forwarding unchanged still restarts it, except for scheduled offers
-    # and end-of-coverage reports.
+    # forwarding unchanged still restarts it, except for scheduled offers,
+    # outage notices and end-of-coverage reports.
     # Pending routing work prevents convergence even after a quiet interval.
     quiet_start = max(
         (
             event.instant
             for event in scheduler.events
-            if event.instant < covered and event.kind != 'demand_change'
+            if event.instant < covered
+            and event.kind not in ('demand_change', 'outage_notice')
         ),
         default=Fraction(0),
     )

@@ -4,6 +4,10 @@
 
 ### Added
 
+- Scheduled outages can give advance `notice`. Gates see announced cuts
+  and repairs, and can admit preparation in time for a known repair.
+  Each element gets an `outage_notice` event without resetting quiet time.
+
 - Time questions apply demand profiles and redraws throughout the run.
   Gates use the clocks of the questions they check, including when
   the main run has constant traffic.

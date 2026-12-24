@@ -24,12 +24,13 @@ class Timeline(Protocol):
 @dataclass(slots=True)
 class Batch(Generic[_Fault]):
     faults: list[tuple[str, int, _Fault, _Interval]] = field(default_factory=list)
+    notices: list[_Fault] = field(default_factory=list)
     work: bool = False
     offers: Timeline | None = None
 
     @property
     def wakes_work(self) -> bool:
-        return self.work or bool(self.faults)
+        return self.work or bool(self.faults) or bool(self.notices)
 
 
 class Changes(Generic[_Fault]):
@@ -52,10 +53,18 @@ class Changes(Generic[_Fault]):
             self._at(instant).work = True
 
     def fault(
-        self, start: SimTime, end: SimTime, fault: _Fault, *, authored: bool = False
+        self,
+        start: SimTime,
+        end: SimTime,
+        fault: _Fault,
+        *,
+        authored: bool = False,
+        known_from: SimTime | None = None,
     ) -> None:
         if start == end or start >= self.horizon:
             return
+        if known_from is not None:
+            self._at(Fraction(known_from)).notices.append(fault)
         self._fault_id += 1
         interval = (start, end) if authored else None
         self._at(Fraction(start)).faults.append(

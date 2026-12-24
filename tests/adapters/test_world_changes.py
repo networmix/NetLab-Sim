@@ -410,3 +410,53 @@ def test_repeated_profile_reuses_only_unchanged_forwarding(monkeypatch):
     # The initial 4 is already placed at baseline. Both the outage and
     # the repair invalidate reports even though the offers repeat.
     assert calls == [(12,), (4,), (12,), (4,), (12,)]
+
+
+def test_notice_precedes_each_announced_element_without_changing_the_network():
+    doc = outage_line('down', 2, 4, 1)
+    links = doc['network']['links']
+    links['backup'] = {**links['wire'], 'metric': 2}
+    doc['failures']['cut'].update(links='**', any='all')
+    outages = doc['questions']['q']['outages']
+    outages[0]['notice'] = 0
+    outages.append(dict(failures='cut', start=10, end=12, notice=9))
+    model = n.build_model(doc)
+    request = n.ask(model, 'q')
+    row = n.attach(model, request, run(request)).studies[0].runs[0]
+    assert [e['kind'] for e in row.events] == [
+        'outage_notice',
+        'outage_notice',
+        'outage_start',
+        'outage_start',
+        'outage_end',
+        'outage_end',
+    ]
+    for i, link in enumerate(('backup', 'wire')):
+        start = row.events[i + 2]
+        assert row.events[i] == {
+            'instant': 2,
+            'position': i + 1,
+            'kind': 'outage_notice',
+            'element': {'link': link},
+            'cause': start['cause']['cause'],
+            'start': 2,
+            'end': 4,
+        }
+        assert start['position'] == i + 3
+
+
+def test_notice_does_not_restart_quiet_time_or_promise_a_repair_at_the_horizon(
+    monkeypatch,
+):
+    from dataclasses import replace
+
+    # Deliver just the notice to isolate it from the eventual outage,
+    # whose start always restarts the quiet interval.
+    (cut,) = line(True).time.outages
+    notice = replace(cut, start=8, end=10, known_from=6)
+    inject(monkeypatch, lambda c: c.changes._at(Fraction(6)).notices.append(notice))
+    row = run(line()).studies[0].runs[0]
+    (event,) = row.events
+    assert (event['instant'], event['kind'], event['start']) == (6, 'outage_notice', 8)
+    assert 'end' not in event
+    assert row.convergence == {'start': 0}
