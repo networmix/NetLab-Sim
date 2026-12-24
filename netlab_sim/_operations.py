@@ -10,7 +10,6 @@ from collections.abc import Callable, Mapping, Sequence
 from copy import copy
 from dataclasses import dataclass, replace
 from fractions import Fraction
-from itertools import takewhile
 
 import netlab_model as nm  # pyright: ignore[reportMissingImports]
 
@@ -26,7 +25,7 @@ class GateRequest:
     time: Fraction
     case: nm.EffectiveTimeCase
     admitted: tuple[nm.TimedTask, ...]
-    candidate: nm.TimedTask
+    candidate: nm.TimedTask | None
     states: tuple[tuple[Fraction, nm.EffectiveTimeCase], ...]
 
 
@@ -110,8 +109,10 @@ class Operations:
         self.last_wait: dict[int, nm.RecordValue] = {}
         self.wake: Fraction | None = None
         self.forecast = False
+        self.changed = False
+        self.blocked: nm.RecordValue | None = None
 
-    def _identity(self, key: int) -> tuple:
+    def identity(self, key: int) -> tuple:
         return (
             self.tasks[key].identity
             if key in self.tasks
@@ -128,7 +129,7 @@ class Operations:
         breaches=(),
     ) -> None:
         if not self.forecast:
-            event = Action(self.now, kind, self._identity(key), phase, reason, breaches)
+            event = Action(self.now, kind, self.identity(key), phase, reason, breaches)
             if kind not in ('task_wait', 'health_wait'):
                 self.history.setdefault(key, []).append(event)
             self.emit(event)
@@ -205,12 +206,17 @@ class Operations:
 
     def _ticket(self, key: int, ready: Fraction) -> Ticket:
         rank = (self.tasks[key] if key in self.tasks else self.time.groups[key]).rank
-        return Ticket(key, ready, tuple(takewhile(lambda part: part is not None, rank)))
+        parts = []
+        for part in rank:
+            if part is None:
+                break
+            parts.append(part)
+        return Ticket(key, ready, tuple(parts))
 
     def _jobs(self, returned: set[int]) -> list[Ticket]:
         tickets = []
         for k in sorted(
-            self.pending - returned, key=lambda k: nm.task_order(self.tasks[k].identity)
+            self.pending, key=lambda k: nm.task_order(self.tasks[k].identity)[1:]
         ):
             task = self.tasks[k]
             windows = self.plans[k].windows
@@ -235,9 +241,11 @@ class Operations:
                 if at != self.now:
                     if at is not None:
                         self._schedule(at)
-                    self._wait(k, {'kind': 'windows'})
+                    if k not in returned:
+                        self._wait(k, {'kind': 'windows'})
                     continue
-            tickets.append(self._ticket(k, self.ready.setdefault(k, self.now)))
+            if k not in returned:
+                tickets.append(self._ticket(k, self.ready.setdefault(k, self.now)))
         return tickets
 
     def _limit(self, k: int) -> nm.RecordValue | None:
@@ -271,7 +279,7 @@ class Operations:
         reason = self._limit(k)
         if reason or k not in self.tasks or self.alone:
             return reason
-        return self._audit(k)
+        return self.blocked or self._audit(k)
 
     def _start(self, k: int) -> None:
         self.last_wait.pop(k, None)
@@ -291,12 +299,16 @@ class Operations:
                 k, 'task_wait' if k in self.tasks else 'health_wait', reason=reason
             )
 
-    def _advance_work(self) -> set[int]:
-        returned = set()
+    def finish(self, instant: Fraction) -> None:
+        self.now = instant
         for k, run in tuple(self.running.items()):
             if run.start + self.tasks[k].duration <= self.now:
                 del self.running[k]
+                self.changed = True
                 self._record(k, 'task_end')
+
+    def _advance_work(self) -> set[int]:
+        returned = set()
         for k, run in tuple(self.running.items()):
             phases = self.tasks[k].phases
             index = run.phase + 1
@@ -319,12 +331,17 @@ class Operations:
     def advance(
         self, now: Fraction, active: tuple[nm.TimedFault, ...]
     ) -> Fraction | None:
+        self.changed |= self.active != active
         self.now, self.active = now, active
         self.wake = None
+        self.finish(now)
         returned = self._advance_work()
         self._health()
         queue = self._reactions()
         if not self.forecast:
+            if self.changed and not self.alone:
+                self.blocked = self._audit(None) if self.running else None
+            self.changed = False
             queue.extend(self._jobs(returned))
         if queue:
             admit(queue, self._denied, self._start, self._wait)
@@ -340,7 +357,7 @@ class Operations:
             index = run.phase + 1
             self._schedule(
                 run.start
-                + (
+                + Fraction(
                     task.phases[index].after
                     if index < len(task.phases)
                     else task.duration
@@ -348,8 +365,12 @@ class Operations:
             )
         return self.wake
 
-    def _audit(self, key: int) -> nm.RecordValue | None:
-        works = (*self.running, key) if key not in self.running else tuple(self.running)
+    def _audit(self, key: int | None) -> nm.RecordValue | None:
+        works = (
+            (*self.running, key)
+            if key is not None and key not in self.running
+            else tuple(self.running)
+        )
         questions = {q for k in works for q in self.plans[k].gate}
         watched = set()
         for k in works:
@@ -372,7 +393,7 @@ class Operations:
         horizon = Fraction(self.time.horizon)
         trial.active = tuple(replace(f, end=horizon) for f in self.active)
         before = trial.case()
-        if key not in trial.running:
+        if key is not None and key not in trial.running:
             trial._start(key)
         instant: Fraction | None = self.now
         states = []
@@ -404,8 +425,12 @@ class Operations:
                     tuple(sorted(questions, key=nm.address_order)),
                     self.now,
                     before,
-                    tuple(self.tasks[k] for k in self.running),
-                    self.tasks[key],
+                    tuple(
+                        self.tasks[k]
+                        for k, r in self.running.items()
+                        if r.start == self.now
+                    ),
+                    self.tasks[key] if key is not None else None,
                     tuple(states),
                 )
             )
@@ -459,7 +484,7 @@ class Operations:
                     break
                 if event.kind == 'task_start':
                     status = 'task_still_running'
-                    finish = event.instant + task.duration
+                    finish = event.instant + Fraction(task.duration)
                 elif event.kind == 'task_return':
                     finish = None
             if finish is not None and finish <= end:
@@ -487,6 +512,7 @@ class Operations:
                 name, dict(plan=name, done=0, not_started=0, not_finished=0, end=0)
             )
             if status == 'complete':
+                assert finish is not None
                 row['done'] += 1
                 if row['end'] is not None:
                     row['end'] = max(row['end'], finish)

@@ -274,3 +274,50 @@ def test_summary_clips_at_coverage_and_counts_a_finish_at_the_horizon():
         {'plan': 'os', 'done': 1, 'not_started': 1, 'not_finished': 1, 'end': None},
     )
     assert ops.summary(Fraction(1))[0][0]['drained'] == ()
+
+
+def test_running_gate_blocks_a_new_start_until_repair():
+    calls = []
+
+    def gate(call):
+        calls.append(
+            (
+                call.time,
+                call.candidate is None,
+                tuple(t.identity[-1] for t in call.admitted),
+            )
+        )
+        return ()
+
+    plans = [
+        plan('os', [task('os', 'a', 9)], gate=('safe',)),
+        plan('fw', [task('fw', 'b', 3)], windows=(Row(start=2, end=8, period=None),)),
+    ]
+    ops, _ = calendar(Counts(), plans, gate=gate)
+    for t in (0, 1, 2, 5, 9):
+        ops.advance(Fraction(t), (Fault('x', 7),) if 1 <= t < 5 else ())
+    assert calls == [(0, False, ()), (1, True, ()), (2, False, ()), (5, True, ())]
+
+
+def test_common_queue_disputes_unranked_reaction_and_work():
+    from netlab_sim._runtime.admission import Contention
+
+    plans = [plan('os', [task('os', 'b', 9)])]
+    ops, _ = calendar(
+        Counts('a', 1, [(set('bg'), 1)]), plans, health=policy(0, respect=(0,))
+    )
+    with pytest.raises(Contention) as e:
+        ops.advance(Fraction(0), (Fault('a', 50),))
+    assert e.value.keys == (0, 1)
+
+
+def test_returned_work_wakes_at_the_next_window():
+    job = task('os', 'a', 8, phases=(phase(), phase(2, True)))
+    ops, events = calendar(
+        Counts('ab', 1),
+        [plan('os', [job], (Row(start=0, end=8, period=12),), policies=(0,))],
+        policy(phases=()),
+    )
+    assert ops.advance(Fraction(0), ()) == 2
+    assert ops.advance(Fraction(2), (Fault('b', 12),)) == 12
+    assert events[-1].kind == 'task_return'
