@@ -187,7 +187,7 @@ class Simulation:
 
     # -- timed packets --------------------------------------------------------
 
-    def send(self, device: str, packet: Any, max_hops: int = 64) -> core.Process:
+    def send(self, device: str, packet: Any) -> core.Process:
         """Deliver a packet hop by hop through the DES, waiting ``link.delay``
         per hop, so mid-flight state changes are honoured."""
         from netlab_sim._model import forwarding as fw
@@ -207,7 +207,8 @@ class Simulation:
             ingress = None
             frame = None
             pkt = packet
-            for _ in range(max_hops):
+            revisit = fw.Revisit()
+            while not revisit((current, ingress, pkt, net.state)):
                 view = net.view(current)
                 if frame is None:
                     res = fw.forward_ip(view, pkt, None, ORIGINATED)

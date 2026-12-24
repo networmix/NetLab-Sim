@@ -874,18 +874,38 @@ class Trace:
         return tuple(h.device for h in self.hops)
 
 
-def trace(
-    views: Callable[[str], DeviceView],
-    device: str,
-    packet: IPPacket,
-    max_hops: int = 64,
-) -> Trace:
+class Revisit:
+    """Whether a walk is back in a state that it has already been in.
+
+    Its own hop limit ends a packet in an ordinary loop. Devices that take a
+    header off and put a fresh one on can pass a packet round unchanged for ever.
+    One state is kept and replaced after 1, 2, 4... steps, so a cycle of any
+    length is met without a record of the whole walk.
+    """
+
+    def __init__(self) -> None:
+        self.kept: Any = None
+        self.left = self.span = 1
+
+    def __call__(self, state: tuple[Any, ...]) -> bool:
+        if state == self.kept:
+            return True
+        self.left -= 1
+        if not self.left:
+            self.kept = state
+            self.span *= 2
+            self.left = self.span
+        return False
+
+
+def trace(views: Callable[[str], DeviceView], device: str, packet: IPPacket) -> Trace:
     """Walk a packet from *device* (originated) until delivered or dropped."""
     hops: list[Hop] = []
     current = device
     ingress: str | None = None
     frame: EthernetFrame | None = None
-    for _ in range(max_hops):
+    revisit = Revisit()
+    while not revisit((current, ingress, packet)):
         view = views(current)
         if frame is None:
             result = forward_ip(view, packet, None, ORIGINATED)

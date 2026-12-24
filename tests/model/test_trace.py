@@ -1,7 +1,13 @@
+import pytest
+
+from netlab_sim._base.core import Environment
+from netlab_sim._model import flows
 from netlab_sim._model import forwarding as fw
 from netlab_sim._model.addressing import AddressFamily, to_int
 from netlab_sim._model.igp import oracle_igp
+from netlab_sim._model.network import Network
 from netlab_sim._model.packets import PacketTemplate
+from netlab_sim._runtime.simulation import Simulation
 from tests.model.test_network import build_diamond
 
 
@@ -86,3 +92,43 @@ class TestTrace:
         assert (t.outcome, t.reason) == (fw.DROP, fw.TTL_EXPIRED) and len(
             t.hops
         ) == 9  # originator + 8 transit steps
+
+
+def chain(count, ttl):
+    """r000 - r001 - ..., and a packet from the first router to the last."""
+    net = Network()
+    devices = [net.add_device(f'r{i:03}') for i in range(count)]
+    for i, device in enumerate(devices, 1):
+        device.add_loopback('lo', ipv4=[f'10.0.0.{i}/32'])
+    for near, far in zip(devices, devices[1:], strict=False):
+        net.add_p2p(near, 'e', far, 'w', unnumbered=True)
+    net.add_source(oracle_igp)
+    net.converge()
+    template = PacketTemplate(4, A('10.0.0.1'), A(f'10.0.0.{count}'), ttl=ttl)
+    return net, template
+
+
+@pytest.mark.parametrize(
+    ('count', 'ttl', 'outcome', 'reason'),
+    [
+        # 63 transit routers take a TTL of 64 down to 1.
+        (65, 64, fw.DELIVER, None),
+        (66, 64, fw.DROP, fw.TTL_EXPIRED),
+        (70, 255, fw.DELIVER, None),
+    ],
+)
+def test_only_its_ttl_limits_the_path_of_a_packet(count, ttl, outcome, reason):
+    net, template = chain(count, ttl)
+    last = f'r{count - 1 if reason is None else 64:03}'
+    walk = net.trace('r000', template.to_packet())
+    assert (walk.outcome, walk.reason, walk.path[-1]) == (outcome, reason, last)
+    env = Environment()
+    sim = Simulation(env, net)
+    process = sim.send('r000', template.to_packet())
+    env.run()
+    assert process.value == walk
+    dst = f'10.0.0.{count}'
+    net.add_demand('d', 'r000', dst, 100, mode=flows.HASH, template=template)
+    net.converge()
+    drops = {} if reason is None else {reason: 100}
+    assert dict(net.placement.dropped_by_reason) == drops

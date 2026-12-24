@@ -1347,7 +1347,6 @@ def walk_hash(
     state: NetworkState,
     demand: Demand,
     views: Any,
-    max_hops: int = 64,
     residual: list[float] | None = None,
     *,
     wire: tuple[dict[int, float], dict[int, float]] | None = None,
@@ -1386,7 +1385,8 @@ def walk_hash(
         if not rate:
             continue
         history: set[tuple[str, int, int]] = set()
-        for _ in range(max_hops):
+        revisit = fw.Revisit()
+        while not revisit((current, ingress, packet)):
             view = views(current)
             observed: list[tuple[int, int]] = []
             if frame is None:

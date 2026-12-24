@@ -712,6 +712,30 @@ def test_steering_precedence_and_demand_override():
     assert dict(net.placement.dropped_by_reason) == {fw.POLICY_DOWN: 100}
 
 
+def test_a_packet_passed_round_in_fresh_headers_is_a_loop():
+    """R1 and R4 each take the outer header off and steer the inner packet back to
+    the other. No hop limit runs down, and the packet returns as it was."""
+    net, routers = diamond(compressed=False)
+    for near, far, address in (('R1', 'R4', 4), ('R4', 'R1', 1)):
+        p = sr.SrPolicy(
+            STATIC,
+            20,
+            A(f'2001:db8::{address}'),
+            candidate_paths=(
+                sr.CandidatePath(segment_lists=(sr.SegmentList((sr.TermSeg(far),)),)),
+            ),
+        )
+        client = routers[near].policy_client()
+        client.add(p)
+        client.set_steering([sr.SteeringRule('back', p.key)])
+    net.add_demand('d', 'R1', '10.0.0.9', 100, mode=2)
+    net.converge()
+    assert dict(net.placement.dropped_by_reason) == {fw.LOOP: 100}
+    probe = replace(packet(), dst=A('10.0.0.9'))
+    walk = net.trace('R1', probe)
+    assert walk.reason == fw.LOOP and {'R1', 'R4'} < set(walk.path)
+
+
 @pytest.mark.parametrize('mode', [1, 2])
 def test_transit_destination_policy_and_decap_steering(mode):
     # A -> R1 enters via ordinary forwarding; R4's after-decap rule starts a

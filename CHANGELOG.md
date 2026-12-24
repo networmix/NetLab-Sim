@@ -30,6 +30,10 @@
 - Traffic that leaves a tunnel gives an exact next-hop tie to the router
   whose name sorts first, as other traffic does. Renaming a link could move
   the odd unit to another path and change the loss.
+- `Network.trace`, `Simulation.send` and demands in `HASH` mode follow a
+  packet for as long as its TTL lasts. They stopped after 64 devices and
+  reported `LOOP` even on a straight path. `LOOP` now means that a packet came
+  back unchanged. The `max_hops` arguments are gone.
 
 - A live repair can clear a matching drop without its gate blocking
   the recovery. The gate still checks detours and rate changes.

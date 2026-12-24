@@ -1200,12 +1200,12 @@ class Network:
     def view(self, device: str) -> _View:
         return _View(self.state, device)
 
-    def trace(self, device: Device | str, packet: Any, max_hops: int = 64):
+    def trace(self, device: Device | str, packet: Any):
         from netlab_sim._model.forwarding import trace as _trace
 
         name = device.name if isinstance(device, Device) else device
         state = self.state
-        return _trace(lambda d: _View(state, d), name, packet, max_hops)
+        return _trace(lambda d: _View(state, d), name, packet)
 
     def validate(self) -> list[str]:
         state = self.state
