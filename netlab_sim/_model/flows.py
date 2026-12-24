@@ -7,7 +7,8 @@ is linear in inflow, so a class is walked once with all its sources and
 each demand's result is its rate times the class fractions. HASH demands
 execute the forward step per microflow. In cyclic forwarding a share
 keeps its own visited states and is lost after crossing the direction
-that closes its loop. Physical failures (``LINK_DOWN`` / ``RX_DOWN``) and MTU are
+that closes its loop. A state is what a router looks up, so a packet that
+comes back plain is known to the router that took it out of a tunnel. Physical failures (``LINK_DOWN`` / ``RX_DOWN``) and MTU are
 checked per edge, so stale routing during debounce shows as drops.
 """
 
@@ -375,6 +376,8 @@ class _PacketState(NamedTuple):
     before it order vertices and legs without hash or id order. ``stage``
     distinguishes an unconsumed demand override from subsequent ingress;
     without that override ORIGINATED and TRANSIT are equivalent in FLUID.
+    The policies that a packet went through are no part of it: they change no
+    decision, and a router that meets the packet again must recognize it.
     """
 
     inner_af: int
@@ -382,7 +385,6 @@ class _PacketState(NamedTuple):
     srh_entries: int
     active_da: int
     stage: int
-    policies: tuple[tuple[str, int, int], ...]
     wire: tuple
 
     def frame_size(self) -> int:
@@ -392,6 +394,12 @@ class _PacketState(NamedTuple):
 
 
 _Vertex = tuple[str, _PacketState]
+
+_Policies = tuple[tuple[str, int, int], ...]
+"""Policies as (device, color, endpoint), in order."""
+
+_Shares = dict[_Policies, Fraction]
+"""How much of a share went through each set of policies, if any."""
 
 
 _Entry = tuple[_Vertex, int]
@@ -420,16 +428,18 @@ class _Edge:
     """Physical or MTU reason, or ``None``."""
     frame_size: int
     packet_state: _PacketState
-    """Successor state after this transmission's complete local action program."""
+    """The state in which the peer looks the packet up (``_taken_up``)."""
 
     branch: tuple[int, ...] = ()
+    policies: _Policies = ()
+    """The policies that this decision applied."""
 
 
 class _Terminal(NamedTuple):
     reason: str
     fraction: Fraction
-    history: tuple[tuple[str, int, int], ...] = ()
     branch: tuple[int, ...] = ()
+    policies: _Policies = ()
 
 
 _Decision = tuple[str, Any, list[_Edge], list[_Terminal]]
@@ -444,7 +454,7 @@ def _egress_edges(
             fw.DROP,
             None,
             [],
-            [_Terminal(blocked, Fraction(1), packet_state.policies)],
+            [_Terminal(blocked, Fraction(1))],
         )
     af, dst = packet_state.wire[0], packet_state.wire[2]
     frame_len = packet_state.frame_size()
@@ -457,7 +467,7 @@ def _egress_edges(
             fw.DROP,
             None,
             [],
-            [_Terminal(fw.NO_ROUTE, Fraction(1), packet_state.policies)],
+            [_Terminal(fw.NO_ROUTE, Fraction(1))],
         )
     if entry.action == fw.RECEIVE:
         return fw.DELIVER, entry, [], []
@@ -470,7 +480,6 @@ def _egress_edges(
                 _Terminal(
                     fw.ACTION_DROP_REASON[entry.action],
                     Fraction(1),
-                    packet_state.policies,
                 )
             ],
         )
@@ -479,7 +488,7 @@ def _egress_edges(
             fw.DROP,
             entry,
             [],
-            [_Terminal(fw.SRV6_UNSUPPORTED, Fraction(1), packet_state.policies)],
+            [_Terminal(fw.SRV6_UNSUPPORTED, Fraction(1))],
         )
     group = fib.group(entry) if fib is not None else None
     if group is None or not group.adjacencies:
@@ -487,7 +496,7 @@ def _egress_edges(
             fw.DROP,
             entry,
             [],
-            [_Terminal(fw.NO_ROUTE, Fraction(1), packet_state.policies)],
+            [_Terminal(fw.NO_ROUTE, Fraction(1))],
         )
     edges: list[_Edge] = []
     drops: list[_Terminal] = []
@@ -497,7 +506,7 @@ def _egress_edges(
             fw.DROP,
             entry,
             [],
-            [_Terminal(fw.HARD_DRAIN, Fraction(1), packet_state.policies)],
+            [_Terminal(fw.HARD_DRAIN, Fraction(1))],
         )
     total = sum(weights)
     if not total:
@@ -505,7 +514,7 @@ def _egress_edges(
             fw.DROP,
             entry,
             [],
-            [_Terminal(fw.NO_ROUTE, Fraction(1), packet_state.policies)],
+            [_Terminal(fw.NO_ROUTE, Fraction(1))],
         )
 
     rank = {leg: rank for rank, leg in enumerate(fw.tie_order(view, legs))}
@@ -519,9 +528,7 @@ def _egress_edges(
             link = derive.link_of(state, device, adj.interface)
             # Keep each failed physical leg visible to the integrality check.
             if link is None:
-                drops.append(
-                    _Terminal(fw.EGRESS_DOWN, share, packet_state.policies, branch)
-                )
+                drops.append(_Terminal(fw.EGRESS_DOWN, share, branch))
             else:
                 edges.append(
                     _Edge(
@@ -536,21 +543,15 @@ def _egress_edges(
                 )
             continue
         if adj.mac is None:
-            drops.append(
-                _Terminal(fw.ADJ_UNRESOLVED, share, packet_state.policies, branch)
-            )
+            drops.append(_Terminal(fw.ADJ_UNRESOLVED, share, branch))
             continue
         if ip_len > egress.config.mtu:
-            drops.append(
-                _Terminal(fw.MTU_EXCEEDED, share, packet_state.policies, branch)
-            )
+            drops.append(_Terminal(fw.MTU_EXCEEDED, share, branch))
             continue
         if isinstance(egress, PortChannelNode):
             members = view.active_members(adj.interface)
             if not members:
-                drops.append(
-                    _Terminal(fw.EGRESS_DOWN, share, packet_state.policies, branch)
-                )
+                drops.append(_Terminal(fw.EGRESS_DOWN, share, branch))
                 continue
             member_share = share / len(members)
         else:
@@ -561,22 +562,14 @@ def _egress_edges(
             link = derive.link_of(state, device, member)
             mnode = dev.interfaces[member]
             if link is None:
-                drops.append(
-                    _Terminal(
-                        fw.EGRESS_DOWN, member_share, packet_state.policies, choice
-                    )
-                )
+                drops.append(_Terminal(fw.EGRESS_DOWN, member_share, choice))
                 continue
             peer = link.other((device, member))
             if entry.connected and not (
                 entry.connected_unicast(af, dst)
                 and derive.peer_owns_address(state, peer, af, dst)
             ):
-                drops.append(
-                    _Terminal(
-                        fw.ADJ_UNRESOLVED, member_share, packet_state.policies, choice
-                    )
-                )
+                drops.append(_Terminal(fw.ADJ_UNRESOLVED, member_share, choice))
                 continue
             pdev = state.devices.get(peer[0])
             pnode = pdev.interfaces.get(peer[1]) if pdev is not None else None
@@ -610,6 +603,37 @@ def _egress_edges(
 class _Branch(Exception):
     def __init__(self, weights: tuple[int, ...]) -> None:
         self.weights = weights
+
+
+def _taken_up(view: Any, packet: Any) -> Any:
+    """The packet that a router looks up when it gets *packet*.
+
+    A router that ends a tunnel, or moves on to the next segment, then looks up
+    the result as if it had arrived so. Both arrivals are one vertex: they are
+    split together, and the second one closes a loop.
+    """
+    fib = view.fib(6) if isinstance(packet, IPv6Packet) else None
+    while fib is not None and isinstance(packet, IPv6Packet):
+        entry = fib.lookup(packet.dst)
+        if (
+            entry is None
+            or entry.action != fw.SRV6_LOCAL
+            or fw.steering_policy(view, packet) is not None
+        ):
+            break
+        result = fw.local_sid(dataclasses.replace(packet, hop_limit=255), entry.sid)
+        if (
+            result.packet is None
+            or result.action != fw.DECAP_LOOKUP
+            and (
+                result.action != fw.RELOOKUP
+                # A packet that arrives is steered, and one moved on here is not.
+                or fw.steering_policy(view, result.packet) is not None
+            )
+        ):
+            break
+        packet = result.packet
+    return packet
 
 
 def _forward_edges(
@@ -688,29 +712,31 @@ def _forward_edges(
                     (choices + (i,), share * Fraction(branch.weights[i], total))
                 )
             continue
-        history = tuple(
-            sorted(set(packet_state.policies) | {(device, c, e) for c, e in observed})
-        )
+        applied = tuple(sorted({(device, c, e) for c, e in observed}))
         if result.edge_id is None:
             reason = (
                 fw.DELIVER
                 if result.outcome == fw.DELIVER
                 else result.reason or fw.NO_ROUTE
             )
-            drops.append(_Terminal(reason, share, history, choices))
+            drops.append(_Terminal(reason, share, choices, applied))
             continue
         assert result.packet is not None and result.peer is not None
         output = result.packet
-        successor = _state_from_packet(output, TRANSIT, history)
+        blocked = result.reason if result.outcome == fw.DROP else None
+        arriving = output
+        if blocked is None:
+            arriving = _taken_up(_View(state, result.peer[0], endpoints), output)
         edges.append(
             _Edge(
                 result.edge_id,
                 result.peer[0],
                 share,
-                result.reason if result.outcome == fw.DROP else None,
+                blocked,
                 frame_size(output),
-                successor,
+                _state_from_packet(arriving, TRANSIT),
                 choices,
+                applied,
             )
         )
     return fw.TRANSMIT, entry, edges, drops
@@ -897,6 +923,26 @@ def _accumulate(totals: dict[_Key, Fraction], key: _Key, share: Fraction) -> Non
     totals[key] = share if prior is None else prior + share
 
 
+def _policy_shares(
+    shares: _Shares, part: Fraction, whole: Fraction, applied: _Policies = ()
+) -> _Shares:
+    """The shares of a *part* that leaves a *whole*, after the policies *applied*.
+
+    Traffic that has met is alike, so each part of it has the same mixture.
+    """
+    if not shares and not applied:
+        return shares
+    scaled = {past: share * part / whole for past, share in shares.items()}
+    if not applied:
+        return scaled
+    result: _Shares = {}
+    untouched = part - sum(scaled.values(), Fraction(0))
+    for past, share in (*scaled.items(), ((), untouched)):
+        if share:
+            _accumulate(result, tuple(sorted({*past, *applied})), share)
+    return result
+
+
 def walk_class(
     state: NetworkState,
     af: int,
@@ -960,6 +1006,7 @@ def walk_class(
         if len(comp) > 1 or (comp and comp[0] in succ.get(comp[0], ())):
             cyclic.add(i)
     inflow = {(s, initial): f for s, f in sources.items()}
+    inflow_shares: dict[_Vertex, _Shares] = {}
     edges: dict[int, Fraction] = {}
     carried: dict[int, Fraction] = {}
     transmissions: list[_Transmission] = []
@@ -968,9 +1015,10 @@ def walk_class(
         Fraction
     )
 
-    def observe(history, reason, where, fraction):
-        for device, color, endpoint in history:
-            policy_outcomes[(device, color, endpoint, reason, where)] += fraction
+    def observe(shares: _Shares, reason: str, where: str) -> None:
+        for policies, fraction in shares.items():
+            for device, color, endpoint in policies:
+                policy_outcomes[(device, color, endpoint, reason, where)] += fraction
 
     delivered = zero
     drops: dict[tuple[str, str], Fraction] = defaultdict(Fraction)
@@ -981,17 +1029,17 @@ def walk_class(
         arrivals: dict[_Vertex, int] = {}
         allocations: dict[_Vertex, list[int]] = {}
         paths: set[tuple[_Vertex, ...]] = set()
-        work: list[tuple[_Vertex, Fraction, tuple[_Vertex, ...]]] = [
-            (v, q, (v,) if ci in cyclic else ())
+        work: list[tuple[_Vertex, Fraction, tuple[_Vertex, ...], _Shares]] = [
+            (v, q, (v,) if ci in cyclic else (), inflow_shares.get(v, {}))
             for v in reversed(comps[ci])
             if (q := inflow.get(v, zero))
         ]
         while work:
-            v, q, trail = work.pop()
+            v, q, trail, shares = work.pop()
             action, _, egress, node_drops = decisions[v]
             if action == fw.DELIVER:
                 delivered += q
-                observe(v[1].policies, fw.DELIVER, v[0], q)
+                observe(shares, fw.DELIVER, v[0])
                 if trail and units is not None:
                     paths.add(trail)
                 continue
@@ -1019,7 +1067,11 @@ def walk_class(
                     continue
                 if trail and units is not None:
                     paths.add(trail)
-                observe(terminal.history, terminal.reason, v[0], share)
+                observe(
+                    _policy_shares(shares, share, q, terminal.policies),
+                    terminal.reason,
+                    v[0],
+                )
                 if terminal.reason == fw.DELIVER:
                     delivered += share
                 else:
@@ -1031,13 +1083,14 @@ def walk_class(
                     continue
                 entry = v, leg
                 _accumulate(edges, e.edge_id, share)
+                sent = _policy_shares(shares, share, q, e.policies)
                 successor = (e.peer, e.packet_state)
                 where = _edge_loc(e.edge_id)
                 if e.blocked is not None:
                     if trail and units is not None:
                         paths.add(trail)
                     drops[(e.blocked, where)] += share
-                    observe(e.packet_state.policies, e.blocked, where, share)
+                    observe(sent, e.blocked, where)
                     transmissions.append(
                         _Transmission(e.edge_id, e.frame_size, share, zero)
                     )
@@ -1052,7 +1105,9 @@ def walk_class(
                     excess = share - carried_share
                     if excess:
                         drops[(fw.CONGESTION, where)] += excess
-                        observe(e.packet_state.policies, fw.CONGESTION, where, excess)
+                        observe(
+                            _policy_shares(sent, excess, share), fw.CONGESTION, where
+                        )
                 _accumulate(carried, e.edge_id, carried_share)
                 transmissions.append(
                     _Transmission(e.edge_id, e.frame_size, share, carried_share, entry)
@@ -1061,15 +1116,20 @@ def walk_class(
                     paths.add(trail)
                 if not carried_share:
                     continue
+                sent = _policy_shares(sent, carried_share, share)
                 if successor in trail:
                     drops[(fw.LOOP, where)] += carried_share
-                    observe(e.packet_state.policies, fw.LOOP, where, carried_share)
+                    observe(sent, fw.LOOP, where)
                     if units is not None:
                         paths.add((*trail, successor))
                 elif comp_of.get(successor) == ci:
-                    work.append((successor, carried_share, (*trail, successor)))
+                    work.append((successor, carried_share, (*trail, successor), sent))
                 else:
                     _accumulate(inflow, successor, carried_share)
+                    if sent:
+                        met = inflow_shares.setdefault(successor, {})
+                        for past, part in sent.items():
+                            _accumulate(met, past, part)
                     if trail and units is not None:
                         paths.add((*trail, successor))
         if paths and (group := _ambiguous_group(paths)) is not None:
@@ -2001,9 +2061,7 @@ def _packet_from_token(token: tuple):
     )
 
 
-def _state_from_packet(
-    packet: Any, stage: int, policies: tuple[tuple[str, int, int], ...] = ()
-) -> _PacketState:
+def _state_from_packet(packet: Any, stage: int) -> _PacketState:
     inner = packet
     while isinstance(inner.payload, (IPv4Packet, IPv6Packet)):
         inner = inner.payload
@@ -2016,6 +2074,5 @@ def _state_from_packet(
         len(srh.entries) if srh else 0,
         packet.dst,
         stage,
-        policies,
         _packet_token(packet),
     )

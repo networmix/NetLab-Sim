@@ -660,34 +660,117 @@ def test_the_name_of_a_link_decides_no_tie_on_a_shared_one(swap):
     assert volumes(run) == {'one': (1 + 2) * 20}
 
 
+def two_exits(ends, demands, *, slow=None):
+    """An AS of R, E and any P, and an AS each for the others. D is reached over
+    equal AS paths, and a router's name decides between them. A link is named by
+    its ends unless *ends* says otherwise, and 'cut' fails at 0. No router has a
+    new table before 80, and *slow* has none before the end."""
+    names = sorted({node for pair in ends.values() for node in pair})
+    inside = {name for name in names if name in 'RE' or name[0] == 'P'}
+    systems = {
+        name: 65000 if name in inside else 65001 + ord(name[0]) for name in names
+    }
+    doc = document()
+    doc['network'] = {
+        'nodes': {
+            name: {'asn': systems[name], **FACTS}
+            | ({'fib_update_time': 20000} if name == slow else {})
+            for name in names
+        },
+        'links': {
+            name: {'ends': list(pair), 'capacity': 40, 'delay': 1}
+            | ({'metric': 1} if inside.issuperset(pair) else {})
+            for name, pair in ends.items()
+        },
+    }
+    doc['demands'] = {
+        name: {'source': a, 'destination': b, 'rate': rate}
+        for name, (a, b, rate) in demands.items()
+    }
+    return outages(doc, ('cut', 0, None))
+
+
+def through(doc, mesh, paths, count=1, *, horizon=60, start=None):
+    """The run with demand 'one' in tunnels, or with only 'other' in them."""
+    members = 'one' if mesh else 'other'
+    doc['domains']['wan']['meshes'] = {
+        'gold': {'demands': members, 'count': count, **MESH}
+    }
+    if start is not None:
+        doc['demands']['one']['scale'] = {'values': [0, 1], 'every': start}
+        doc['domains']['wan']['meshes']['gold']['traffic_matrix'] = 'measured'
+    doc['questions']['loss']['horizon'] = horizon
+    outputs = frontend.Outputs(delivery=True, loads=True)
+    return ask(doc, paths, count={'gold': count}, outputs=outputs)
+
+
+ONE_EXIT = {('gold', 'R', 'E'): ('R E',)}
+
+
 @pytest.mark.parametrize('mesh', [False, True])
 @pytest.mark.parametrize('swap', [False, True])
 @pytest.mark.parametrize(('rate', 'lost'), [(1, 1), (3, 2)])
 def test_the_name_of_a_link_decides_no_tie_beyond_a_tunnel(mesh, swap, rate, lost):
     """E has two equal routes to D. The odd unit goes by B, whose name sorts first,
-    whether the traffic reached E in a tunnel or not, and is lost beyond B. No
-    router has a new table before 80."""
-    systems = {'R': 65000, 'E': 65000, 'B': 65100, 'C': 65200, 'D': 65300}
-    ends = {'R-E': 'RE', 'zz' if swap else 'aa': 'EB', 'mm': 'EC', 'cut': 'BD'}
-    doc = document()
-    doc['network'] = {
-        'nodes': {name: {'asn': asn, **FACTS} for name, asn in systems.items()},
-        'links': {
-            name: {'ends': list(pair), 'capacity': 40, 'delay': 1}
-            | ({'metric': 1} if pair == 'RE' else {})
-            for name, pair in (ends | {'C-D': 'CD'}).items()
-        },
-    }
-    doc['demands'] = {
-        'one': {'source': 'R', 'destination': 'D', 'rate': rate},
-        'other': {'source': 'R', 'destination': 'E', 'rate': 1},
-    }
-    demand = 'one' if mesh else 'other'
-    doc['domains']['wan']['meshes'] = {'gold': {'demands': demand, 'count': 1, **MESH}}
-    doc['questions']['loss']['horizon'] = 60
-    outages(doc, ('cut', 0, None))
-    run, _ = ask(doc, {('gold', 'R', 'E'): ('R E',)}, count={'gold': 1})
+    whether the traffic reached E in a tunnel or not, and is lost beyond B."""
+    ends = {'R-E': 'RE', 'zz' if swap else 'aa': 'EB', 'mm': 'EC'}
+    ends |= {'cut': 'BD', 'C-D': 'CD'}
+    doc = two_exits(ends, {'one': ('R', 'D', rate), 'other': ('R', 'E', 1)})
+    run, _ = through(doc, mesh, ONE_EXIT)
     assert volumes(run) == {'one': lost * 60, 'other': 0}
+
+
+# -- loops -------------------------------------------------------------------------
+
+
+def closing(controller):
+    """The directions that close a loop, with the time and the units lost there."""
+    return {
+        (place, where.link, where.from_): [(i.start, i.end, i.value) for i in intervals]
+        for (place, where, cause, _), intervals in located(controller.study).items()
+        if cause == 'loop'
+    }
+
+
+@pytest.mark.parametrize('mesh', [False, True])
+@pytest.mark.parametrize(
+    ('exit_', 'rate', 'slow', 'start', 'horizon', 'volume', 'loop', 'downtime'),
+    [
+        # E sends 2 of 3 to B. They are lost beyond it until 80 and come back
+        # from B until 91, when E has a new table.
+        ('C', 3, None, None, 60000, 2 * 91, (80, 91, 2), 91),
+        # E keeps its table, so the unit for B comes back until the end. The one
+        # that goes by A, whose name sorts first, is never lost.
+        ('A', 2, 'E', None, 10000, 10000, (80, 10000, 1), 10000),
+        # No other loss hides the loop.
+        ('A', 2, None, 80, 91, 11, (80, 91, 1), 11),
+    ],
+)
+def test_traffic_that_returns_to_the_end_of_its_tunnel_is_lost(
+    mesh, exit_, rate, slow, start, horizon, volume, loop, downtime
+):
+    ends = {'R-E': 'RE', 'aa': 'EB', 'mm': 'E' + exit_, 'cut': 'BD', 'ok': exit_ + 'D'}
+    demands = {'one': ('R', 'D', rate), 'other': ('R', 'E', 1)}
+    doc = two_exits(ends, demands, slow=slow)
+    run, controller = through(doc, mesh, ONE_EXIT, horizon=horizon, start=start)
+    assert volumes(run) == {'one': volume, 'other': 0}
+    assert closing(controller) == {('in', 'aa', 'B'): [loop]}
+    assert run.loads[0].loop_intervals == (loop[:2],)
+    assert {
+        row['demand']: row['duration'] for row in run.downtime if row['demand'] == 'one'
+    } == {'one': downtime}
+
+
+@pytest.mark.parametrize('mesh', [False, True])
+def test_a_router_splits_what_comes_in_a_tunnel_and_beside_it(mesh):
+    """S sends one unit to E, and one to R, whose way out is a tunnel to E. Of the
+    two, E sends one to B and one to C."""
+    ends = {'R-E': 'RE', 'S-R': 'SR', 'S-E': 'SE'}
+    ends |= {'E-B': 'EB', 'E-C': 'EC', 'cut': 'BD', 'C-D': 'CD'}
+    demands = {'one': ('S', 'D', 2), 'other': ('R', 'E', 1)}
+    doc = two_exits(ends, demands)
+    run, _ = through(doc, mesh, ONE_EXIT)
+    assert volumes(run) == {'one': 60, 'other': 0}
 
 
 # -- what it refuses ---------------------------------------------------------------

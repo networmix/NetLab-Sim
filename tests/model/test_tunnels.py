@@ -7,6 +7,7 @@ from netlab_sim._base.core import Environment
 from netlab_sim._model import flows
 from netlab_sim._model import forwarding as fw
 from netlab_sim._model import srv6 as sr
+from netlab_sim._model.addressing import to_network
 from netlab_sim._model.contracts import STATIC
 from netlab_sim._model.igp import oracle_igp
 from netlab_sim._model.network import Network
@@ -316,3 +317,42 @@ def test_a_binding_sid_names_its_policy_and_nothing_else_does():
         dev['P'].add_local_sid(sr.END_DT46, structure=sr.F3216_LIB, policy=(1, 2))
     with pytest.raises(ValueError, match='only End.X'):
         dev['P'].add_local_sid(sr.END_DT46, structure=sr.F3216_LIB, persistent=True)
+
+
+def test_a_packet_back_at_the_head_of_its_tunnel_closes_the_loop():
+    """E gives the packet back to R in plain form. R meets it a second time."""
+    net, dev = backbone('RE', [('R', 'E', 1)])
+    steer = sr.PolicyByClass(tail(net, 'E'), ((1, GOLD),))
+    dev['R'].policy_client().add(group(net, GOLD, 'E', along('R', 'E')))
+    dev['R'].add_route('10.9.0.1/32', [Nexthop(policy=steer)])
+    dev['E'].add_route('10.9.0.1/32', [Nexthop(interface='R')])
+    net.add_demand('d', 'R', '10.9.0.1', 10, dscp=1)
+    net.converge()
+    assert edges(net, 'd') == {'R>E': 10, 'E>R': 10}
+    assert lost(net) == {(fw.LOOP, 'E>R'): 10}
+    ((seen,),) = (demand.policies for demand in net.placement.demands.values())
+    assert (seen.device, seen.color, seen.delivered) == ('R', GOLD, 0)
+    assert [(reason, units) for reason, _, units in seen.drops] == [(fw.LOOP, 10)]
+
+
+def test_a_packet_back_at_a_segment_it_has_passed_closes_the_loop():
+    """G ends the first segment and splits the traffic to E over A and H. H gives
+    its half back to G, which must not split it again."""
+    links = [('R', 'G', 1), ('G', 'A', 1), ('G', 'H', 1), ('A', 'E', 1), ('H', 'E', 1)]
+    net, dev = backbone('RGAHE', links)
+    for name in 'GE':
+        dev[name].add_local_sid(sr.END, structure=sr.F3216_GIB, flavors=sr.NEXT_CSID)
+    segments = sr.SegmentList((sr.NodeSeg('G'), sr.NodeSeg('E'), sr.TermSeg('E')))
+    dev['R'].policy_client().add(group(net, GOLD, 'E', segments))
+    dev['E'].add_loopback('svc', ipv4=('10.9.0.1/32',))
+    steer = sr.PolicyByClass(tail(net, 'E'), ((1, GOLD),))
+    dev['R'].add_route('10.9.0.1/32', [Nexthop(policy=steer)])
+    net.add_demand('d', 'R', '10.9.0.1', 2, dscp=1)
+    net.converge()
+    assert net.placement.delivered_total == 2
+    prefix = str(to_network(*dev['E'].node.srv6_sids.locators['sr'].prefix, 6))
+    dev['H'].add_route(prefix, [Nexthop(interface='G')], distance=0)
+    net.converge()
+    assert edges(net, 'd') == {'R>G': 2, 'G>A': 1, 'A>E': 1, 'G>H': 1, 'H>G': 1}
+    assert lost(net) == {(fw.LOOP, 'H>G'): 1}
+    assert net.placement.delivered_total == 1

@@ -27,6 +27,15 @@
 
 ### Fixed
 
+- Traffic that left a tunnel and came back to the router where the tunnel ends
+  or starts is lost there, as traffic outside tunnels is. Sim let it go on, so
+  in 0.3.0 a `loss_over_time` question with a mesh could report too little loss
+  and downtime, down to none, leave out `loop_intervals` and put too much load
+  on the links of the loop. Ask again where traffic of a mesh can turn back
+  while routers install new tables.
+- A router splits all traffic to one destination together, whether it came in
+  one tunnel, in several or in none. It split each part alone, so the odd units
+  could all take the same next hop and change the loss.
 - Traffic that leaves a tunnel gives an exact next-hop tie to the router
   whose name sorts first, as other traffic does. Renaming a link could move
   the odd unit to another path and change the loss.

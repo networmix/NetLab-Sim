@@ -695,7 +695,11 @@ network and broadcast addresses on prefixes shorter than /31 are not
 forwarded.
 
 An arriving share that revisits a router is lost after charging the closing
-direction once. Other shares keep going. If the assignment of histories at a
+direction once. Other shares keep going. A router knows a packet by what it
+looks up there. Traffic that reached it in a tunnel ending there and comes back
+outside one is lost, and so is traffic that comes back to the head of its
+tunnel. A router that only carried the tunnel has not looked up the packet
+inside. If the assignment of histories at a
 merge can change where shares loop, the run is refused and names the router
 and demand.
 
