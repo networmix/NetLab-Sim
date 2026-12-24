@@ -80,7 +80,7 @@ Path = tuple[str, ...]
 ``('fibs', '6')``, ``('nht',)``, ``('srv6_sids',)``, ``('config',)``.
 A prefix subscribes to the subtree; an ancestor change (replacement or
 removal) wakes descendant subscriptions and a descendant change wakes
-ancestor subscriptions (contract principle 4)."""
+ancestor subscriptions."""
 
 # Cause kinds (why an agent run was scheduled).
 CAUSE_INIT = 'init'

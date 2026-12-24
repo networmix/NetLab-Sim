@@ -224,8 +224,8 @@ def _topology(
 
 
 def _paths(topology: _Topology, source: int, *, clean: bool = False):
-    # Integer indices avoid per-source string-keyed dictionaries. Name order
-    # preserves the old heap tie-break and route ordering exactly.
+    # Integer indices avoid per-source string-keyed dictionaries. They follow
+    # name order, which decides heap ties and the order of routes.
     dist = [-1] * len(topology.names)
     dist[source] = 0
     first_hops: list[set[tuple[str, int | None, int | None, int]]] = [

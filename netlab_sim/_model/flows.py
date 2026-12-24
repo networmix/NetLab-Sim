@@ -134,7 +134,7 @@ class Demand:
     def class_key(self) -> tuple:
         base = (self.af, self.dst, self.dscp, self.payload_size)
         if self.template is None and self.steer is None:
-            return base  # Plain-IP keys keep their original shape.
+            return base
         template = _ordered_value(self.template) if self.template is not None else ()
         steer = (
             (self.steer.color, self.steer.endpoint) if self.steer is not None else ()
@@ -203,7 +203,7 @@ class SourceResult:
     policy_outcomes: tuple[tuple[str, int, int, str, str, Fraction], ...] = field(
         default=(), repr=False
     )
-    """Internal accounting metadata; omitted from the stable plain-IP repr."""
+    """Internal accounting metadata; not part of the repr."""
 
 
 @record

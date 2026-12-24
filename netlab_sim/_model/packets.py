@@ -51,7 +51,7 @@ class SRH:
     ``segments_left == last_entry + 1`` (RFC 8754 §4.3.1.1).
 
     The following header is stored in ``IPv6Packet.payload``; ``next_header``
-    identifies it. Its UDP default preserves the five positional arguments.
+    identifies it. The default is UDP.
     TLVs are not represented by this fixed-size header model.
     """
 
