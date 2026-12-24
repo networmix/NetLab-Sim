@@ -3506,3 +3506,43 @@ def test_health_clock_preserves_authored_intervals(outages, delay, withdrawals, 
             (end, 'outage_end', [start, end]),
         )
     )
+
+
+def test_future_gate_refusal_records_its_own_instant_and_stops_at_admission():
+    doc = maintenance_document()
+    plan = doc['maintenance']['upgrade']
+    plan['select'] = {'nodes': 'B'}
+    plan['windows'] = [{'start': 10, 'end': 200}]
+    plan['phases'].append({'after': 2.5, 'effect': 'down'})
+    model = n.build_model(doc)
+    request = n.ask(model, 'time')
+
+    def refusal(at):
+        return (
+            {
+                'kind': 'gate_refused',
+                'at': at,
+                'question': 'operating/one-more',
+                'message': 'unproved',
+                'q': 1,
+                'cases': ({'state': (), 'study': 'any-link', 'case': 1},),
+            },
+        )
+
+    def gate(call):
+        assert [at for at, _ in call.states] == [10, Fraction(25, 2), 70]
+        at, case = call.states[1]
+        assert [model.nodes.addresses[i] for i in case.failures.nodes] == ['B']
+        return refusal(at)
+
+    with pytest.raises(ValueError, match='projected instant'):
+        run(request, gate=lambda _: refusal(11))
+    result = run(request, gate=gate)
+    raw = result.studies[0].runs[0]
+    assert raw.run['reason']['checks'][0]['at'] == Fraction(25, 2)
+    answer = n.attach(model, request, result)
+    row = answer.studies[0].runs[0]
+    assert (row.run['status'], row.covered) == ('gate_refused', (0, 10))
+    assert row.run['reason']['checks'][0]['at'] == '25/2'
+    (study,) = projected_studies(model, answer)
+    assert study['runs'][0]['run']['reason']['checks'][0]['at'] == '25/2'

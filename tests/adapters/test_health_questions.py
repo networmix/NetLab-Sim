@@ -330,3 +330,57 @@ def test_health_gate_rechecks_a_shutdown_and_finishes_after_it_commits():
         limit=1,
     )
     assert row.tasks[0]['end'] == 10
+
+
+def test_repair_avoids_a_dispute_that_only_the_projection_saw():
+    from copy import deepcopy
+
+    doc = network()
+    links = doc['network']['links']
+    links['cd'] = deepcopy(links['ab'])
+    doc['domains']['teams'] = {
+        'max_unavailable': {'domains': 1},
+        'domains': {'west': {'links': 'ab/line'}, 'east': {'links': 'cd/line'}},
+    }
+    doc['health'] = {
+        'protect': {
+            'domains': 'teams/*',
+            'require': {'min_up': [{'links': '**', 'limit': '100%'}]},
+            'for': 60,
+            'respect_limits': 'teams',
+            'phases': [{'drain': 'soft'}],
+        }
+    }
+    doc['failures']['second'] = {'links': 'cd/line[1]'}
+    doc['questions']['q'].update(
+        horizon=100,
+        maintenance=['work'],
+        outages=[dict(failures=f, start=1, end=30) for f in doc['failures']],
+    )
+    doc['questions']['safe'] = {
+        'questions': {'up': {'type': 'placement', 'demands': 'd', 'max_loss': 0}}
+    }
+    doc['maintenance'] = {
+        'work': {
+            'select': {'links': 'spare'},
+            'duration': 10,
+            'phases': [{'drain': 'hard'}],
+            'windows': [{'start': 10, 'end': 90}],
+            'gate': ['safe'],
+        }
+    }
+    _, row = answer(doc, gate=lambda call: ())
+    assert row.run['status'] == 'converged'
+    assert row.covered == (0, 100)
+    assert row.tasks[0]['end'] == 40
+    assert [e['instant'] for e in row.events if e['kind'] == 'task_start'] == [30]
+    (wait,) = [e for e in row.events if e['kind'] == 'task_wait' and e['instant'] == 10]
+    assert wait['reason'] == {
+        'kind': 'order',
+        'at': 61,
+        'members': (
+            ('protect', 'domains', 'teams/east'),
+            ('protect', 'domains', 'teams/west'),
+        ),
+    }
+    assert all(not group['drained'] for group in row.health)
