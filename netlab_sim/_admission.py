@@ -2,12 +2,31 @@
 
 from __future__ import annotations
 
+import math
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from fractions import Fraction
 from typing import TypeVar
 
-from netlab_sim._runtime.maintenance import RankValue, _rank_key
+RankValue = str | int | float | Fraction
+
+
+def rank_key(rank: tuple[RankValue, ...] | None) -> tuple[tuple[int, RankValue], ...]:
+    result: list[tuple[int, RankValue]] = []
+    for value in rank or ():
+        if isinstance(value, bool):
+            result.append((0, value))
+        elif (
+            isinstance(value, (int, Fraction))
+            or isinstance(value, float)
+            and math.isfinite(value)
+        ):
+            result.append((1, value))
+        elif isinstance(value, str):
+            result.append((2, value))
+        else:
+            raise ValueError(f'invalid rank value: {value!r}')
+    return tuple(result)
 
 
 def opening(
@@ -70,7 +89,7 @@ def admit(
     Test a denied action before all tied winners at once. Two independent
     winners can each fill a different limit that the action would need.
     """
-    ranks = {t.key: (t.ready, _rank_key(t.rank)) for t in tickets}
+    ranks = {t.key: (t.ready, rank_key(t.rank)) for t in tickets}
     queue = sorted(ranks, key=ranks.__getitem__)
     winners: list[int] = []
     for key in queue:

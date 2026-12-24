@@ -411,3 +411,50 @@ def test_sim_reads_netlab_model_only_through_its_public_names():
             ):
                 found.append(f'{where} .{node.attr}')
     assert found == []
+
+
+def test_imports_keep_the_clock_and_work_rules_independent_of_the_network():
+    """Check imports inside functions and under TYPE_CHECKING as well."""
+    import ast
+    import sys
+    from importlib.util import resolve_name
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[1] / 'netlab_sim'
+    allowed = {
+        '_exceptions': set(),
+        '_core': {'_exceptions'},
+        '_resources': {'_core'},
+        '_changes': {'_core'},
+        '_admission': set(),
+        '_health': {'_core'},
+        '_operations': {'_admission', '_health', 'netlab_model'},
+        '_model': {'_model', '_core'},
+        '_agents': {'_agents', '_model', '_core'},
+    }
+    violations = []
+    for path in sorted(root.rglob('*.py')):
+        relative = path.relative_to(root)
+        layer = relative.with_suffix('').parts[0]
+        if layer not in allowed:
+            continue
+        package = '.'.join(('netlab_sim', *relative.parent.parts))
+        for node in ast.walk(ast.parse(path.read_text())):
+            if isinstance(node, ast.Import):
+                names = [entry.name for entry in node.names]
+            elif isinstance(node, ast.ImportFrom):
+                base = resolve_name('.' * node.level + (node.module or ''), package)
+                names = [f'{base}.{entry.name}' for entry in node.names]
+            else:
+                continue
+            for name in names:
+                module, _, member = name.partition('.')
+                if module == 'netlab_sim':
+                    dependency = member.split('.')[0]
+                elif module in sys.stdlib_module_names:
+                    continue
+                else:
+                    dependency = module
+                if dependency not in allowed[layer]:
+                    violations.append(f'{relative}:{node.lineno} imports {name}')
+    assert not violations

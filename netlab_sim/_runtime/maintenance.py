@@ -2,21 +2,19 @@
 
 from __future__ import annotations
 
-import math
 from collections import Counter
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
-from fractions import Fraction
 from itertools import combinations
 from typing import Any, Literal
 
 from netlab_sim import _core as core
+from netlab_sim._admission import RankValue, rank_key
 from netlab_sim._core import SimTime
 from netlab_sim._runtime.failures import Drain, LeaseRegistry, Target, _nonnegative
 from netlab_sim._runtime.pipeline import StageEvent
 from netlab_sim._runtime.timeline import origin_from
 
-RankValue = str | int | float | Fraction
 WorkId = tuple[str, str]
 
 
@@ -79,24 +77,6 @@ class GateRefused(RuntimeError):
             'cases': list(verdict.violating_cases),
         }
         super().__init__(f'gate {gate!r} refused: {verdict.reason}')
-
-
-def _rank_key(rank: tuple[RankValue, ...] | None) -> tuple[tuple[int, RankValue], ...]:
-    result: list[tuple[int, RankValue]] = []
-    for value in rank or ():
-        if isinstance(value, bool):
-            result.append((0, value))
-        elif (
-            isinstance(value, (int, Fraction))
-            or isinstance(value, float)
-            and math.isfinite(value)
-        ):
-            result.append((1, value))
-        elif isinstance(value, str):
-            result.append((2, value))
-        else:
-            raise ValueError(f'invalid rank value: {value!r}')
-    return tuple(result)
 
 
 def _check_ranks(left: WorkId, right: WorkId, ranks: Mapping[WorkId, tuple]) -> None:
@@ -275,7 +255,7 @@ class Maintenance:
                         (limit.group_by, values[limit.group_by], limit.per_group)
                     )
                 self.groups[(plan.name, work.name)] = tuple(groups)
-        ranks = {key: _rank_key(w.order) for key, w in self.works.items()}
+        ranks = {key: rank_key(w.order) for key, w in self.works.items()}
         self.admission = PlanAdmission(
             {
                 key: WorkSlot(

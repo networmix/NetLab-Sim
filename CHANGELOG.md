@@ -10,6 +10,9 @@
 
 ### Changed
 
+- The time queue and work admission rules can run independently of
+  the network and routing agents.
+
 - The time calendar applies simultaneous work completions, repairs and
   new faults together before health and admission decisions.
 - Fluid placement now records the first traffic share directly and sums

@@ -2,7 +2,7 @@
 
 from fractions import Fraction
 
-from netlab_sim._runtime.health import HealthClock
+from netlab_sim._health import HealthClock
 
 
 def test_change_of_boundary_keeps_the_clock_and_repair_wins_a_tie():

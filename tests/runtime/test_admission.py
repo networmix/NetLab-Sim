@@ -4,7 +4,7 @@ from fractions import Fraction
 
 import pytest
 
-from netlab_sim._runtime.admission import Contention, Ticket, admit, opening
+from netlab_sim._admission import Contention, Ticket, admit, opening
 
 
 def test_repeating_window_fits_the_whole_task_and_skips_empty_periods():

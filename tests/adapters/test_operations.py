@@ -299,7 +299,7 @@ def test_running_gate_blocks_a_new_start_until_repair():
 
 
 def test_common_queue_disputes_unranked_reaction_and_work():
-    from netlab_sim._runtime.admission import Contention
+    from netlab_sim._admission import Contention
 
     plans = [plan('os', [task('os', 'b', 9)])]
     ops, _ = calendar(
@@ -380,7 +380,7 @@ def test_another_plans_unhealthy_group_does_not_block_an_untouched_task():
 
 @pytest.mark.parametrize('ranked', [False, True])
 def test_pre_shutdown_review_preserves_order_or_disputes(ranked):
-    from netlab_sim._runtime.admission import Contention
+    from netlab_sim._admission import Contention
 
     jobs = [
         task('os', node, 9, (i,) if ranked else (), (phase(), phase(2, True)))
@@ -411,7 +411,7 @@ def test_pre_shutdown_review_preserves_order_or_disputes(ranked):
 
 
 def test_two_slots_one_ranked_and_one_unranked_winner():
-    from netlab_sim._runtime.admission import Contention
+    from netlab_sim._admission import Contention
 
     jobs = [
         task('os', node, 9, rank)
@@ -492,7 +492,7 @@ def test_running_policy_can_recover_when_the_drain_is_released(monkeypatch):
 
 
 def test_a_denied_task_can_need_two_unranked_winners_to_step_aside():
-    from netlab_sim._runtime.admission import Contention
+    from netlab_sim._admission import Contention
 
     jobs = [task('os', node, 10) for node in 'abc']
     limits = [(set('ac'), 1), (set('bc'), 1)]

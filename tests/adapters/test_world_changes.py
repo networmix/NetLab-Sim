@@ -17,7 +17,7 @@ class Timeline:
         self.calendar = calendar
         self.steps = steps
         self.visits = []
-        calendar.offers(self)
+        calendar.changes.offers(self)
 
     def next_change(self, after):
         self.visits.append(self.calendar.sim.env.now)

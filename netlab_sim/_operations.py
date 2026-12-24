@@ -13,8 +13,8 @@ from fractions import Fraction
 
 import netlab_model as nm  # pyright: ignore[reportMissingImports]
 
-from netlab_sim._runtime.admission import Contention, Ticket, admit, opening
-from netlab_sim._runtime.health import HealthClock
+from netlab_sim._admission import Contention, Ticket, admit, opening
+from netlab_sim._health import HealthClock
 
 
 @dataclass(frozen=True, slots=True)

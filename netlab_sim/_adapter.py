@@ -6,15 +6,15 @@ from collections import defaultdict
 from collections.abc import Iterable, Iterator
 from copy import copy
 from dataclasses import dataclass
-from dataclasses import field as data_field
 from fractions import Fraction
 from heapq import heapify, heappop, heappush
 from ipaddress import IPv4Address, IPv6Address
 from math import ceil
-from typing import TYPE_CHECKING, NoReturn, Protocol, cast
+from typing import TYPE_CHECKING, NoReturn, cast
 
 import netlab_model as nm  # pyright: ignore[reportMissingImports]
 
+from netlab_sim._admission import Contention
 from netlab_sim._agents import (
     BgpAgent,
     BgpConfig,
@@ -23,6 +23,7 @@ from netlab_sim._agents import (
     TunnelSteering,
 )
 from netlab_sim._agents.open_r import TimerError
+from netlab_sim._changes import Changes
 from netlab_sim._core import SimTime
 from netlab_sim._model import derive
 from netlab_sim._model import forwarding as fw
@@ -41,7 +42,6 @@ from netlab_sim._model.network import Network, _View
 from netlab_sim._model.routing import Nexthop
 from netlab_sim._model.state import PMap
 from netlab_sim._operations import Action, Gate, Operations
-from netlab_sim._runtime.admission import Contention
 
 if TYPE_CHECKING:
     from netlab_sim._loads import _DirectedEdge
@@ -1232,26 +1232,6 @@ class ModelNetwork:
                 )
 
 
-_AuthoredInterval = tuple[nm.Number, nm.Number] | None
-
-
-class _Timeline(Protocol):
-    def next_change(self, after: Fraction) -> nm.Number | None: ...
-
-    def amounts(self, at: Fraction) -> tuple[nm.Number, ...]: ...
-
-
-@dataclass(slots=True)
-class _Changes:
-    """Inputs at one instant. Only faults and work timers wake Operations."""
-
-    faults: list[tuple[str, int, nm.TimedFault, _AuthoredInterval]] = data_field(
-        default_factory=list
-    )
-    work: bool = False
-    offers: _Timeline | None = None
-
-
 class _Schedule:
     """Combine bound faults, group health and work on one exact model clock."""
 
@@ -1273,10 +1253,10 @@ class _Schedule:
         self.events: list[Event] = []
         self.changed_at: SimTime | None = None
         self.active: dict[int, nm.TimedFault] = {}
-        self.changes: dict[Fraction, _Changes] = {}
-        self._fault_id = 0
+        self.changes = Changes[nm.TimedFault](
+            Fraction(model.time.horizon), self._reserve
+        )
         self._flows = model.flows
-        self.horizon = Fraction(model.time.horizon)
         self.operations: Operations | None = None
         self.actions: list[tuple[Action, nm.EffectiveTimeCase | None]] = []
         self.competition: dict[tuple, tuple[int, frozenset[int]]] = {}
@@ -1300,7 +1280,7 @@ class _Schedule:
                         k,
                         frozenset(i for i, count in enumerate(usage) if count),
                     )
-            self._queue(Fraction(0)).work = True
+            self.changes.work(Fraction(0))
         faults = (
             run.initial,
             *model.time.outages,
@@ -1310,31 +1290,12 @@ class _Schedule:
             authored = 0 < i <= len(model.time.outages)
             self.add_fault(fault, authored=authored)
 
-    def _queue(self, instant: Fraction) -> _Changes:
-        if instant not in self.changes:
-            self.sim.at(self.model.seconds(instant), lambda: self._advance(instant))
-            self.changes[instant] = _Changes()
-        return self.changes[instant]
+    def _reserve(self, instant: Fraction) -> None:
+        self.sim.at(self.model.seconds(instant), lambda: self._advance(instant))
 
     def add_fault(self, fault: nm.TimedFault, *, authored: bool = False) -> None:
-        """A fault can begin now, including at the completion of a job."""
-        start, end = Fraction(fault.start), Fraction(fault.end)
-        if not fault.causes or start == end or start >= self.horizon:
-            return
-        self._fault_id += 1
-        interval = (fault.start, fault.end) if authored else None
-        self._queue(start).faults.append(('start', self._fault_id, fault, interval))
-        if end < self.horizon:
-            self._queue(end).faults.append(('end', self._fault_id, fault, interval))
-
-    def offers(self, timeline: _Timeline, after: Fraction = Fraction(0)) -> None:
-        """Queue just the next boundary, even when rounded units stay equal."""
-        at = timeline.next_change(after)
-        if at is None or at >= self.horizon:
-            return
-        if at <= after:
-            raise ValueError('offer instants must be strictly increasing')
-        self._queue(Fraction(at)).offers = timeline
+        if fault.causes:
+            self.changes.fault(fault.start, fault.end, fault, authored=authored)
 
     def _apply(
         self,
@@ -1604,20 +1565,20 @@ class _Schedule:
         self.actions.clear()
         self._broken_tunnels(instant, before)
 
+    def _finish(self, instant: Fraction) -> None:
+        assert self.operations is not None
+        self.operations.finish(instant)
+        self._publish(instant)
+
     def _advance(self, instant: Fraction) -> None:
-        batch = self.changes[instant]
         ops = self.operations
         before = self.case
-        if ops is not None and (batch.work or batch.faults):
-            # Keep the batch open: a completion can add a fault at this instant.
-            ops.finish(instant)
-            self._publish(instant)
+        batch = self.changes.take(instant, self._finish if ops is not None else None)
         flows = None
         if batch.offers is not None:
             current = self.model.split_amounts(batch.offers.amounts(instant))
             if current != self._flows:
                 flows = self._flows = current
-        del self.changes[instant]
         finished = before is not self.case
         diff = self._faults(batch.faults, instant) if batch.faults else {}
         # Keep individual observations but commit the final inputs together.
@@ -1625,8 +1586,8 @@ class _Schedule:
             diff = self.model.case_change(before, self.case)
         self._apply(before, diff, flows)
         if batch.offers is not None:
-            self.offers(batch.offers, instant)
-        if ops is None or not (batch.work or batch.faults):
+            self.changes.offers(batch.offers, instant)
+        if ops is None or not batch.wakes_work:
             return
         try:
             wake = ops.advance(instant, tuple(self.active.values()))
@@ -1635,8 +1596,7 @@ class _Schedule:
                 dict(kind='order', instant=instant, members=ops.members(conflict))
             ) from None
         self._publish(instant)
-        if wake is not None and wake < self.horizon:
-            self._queue(wake).work = True
+        self.changes.work(wake)
 
     def visible_events(self, end: Fraction) -> tuple[Event, ...]:
         """Events inside coverage, then a report at its end for each task not done."""
