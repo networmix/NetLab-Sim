@@ -46,3 +46,14 @@ def test_a_demand_step_alone_leaves_work_asleep():
     assert not batch.wakes_work
     changes.offers(timeline, Fraction(1))
     assert wakes == [1]
+
+
+def test_a_fault_of_no_length_reserves_no_instant():
+    wakes = []
+    changes = Changes[str](Fraction(5), wakes.append)
+    changes.fault(1, 1, 'blink')
+    assert wakes == []
+    changes.fault(1, 2, 'cut')
+    assert wakes == [1, 2]
+    batch = changes.take(Fraction(1), None)
+    assert [fault for _, _, fault, _ in batch.faults] == ['cut']

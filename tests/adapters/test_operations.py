@@ -1005,3 +1005,54 @@ def test_unrelated_announced_cut_owns_its_own_deadline_past_the_horizon():
     ops.announced = (Fault('y', 10, start=2),)
     ops.advance(Fraction(0), ())
     assert [event.kind for event in events] == ['task_start']
+
+
+def one_at_a_time(call):
+    """Refuse any second work beside a running one."""
+    works = [task.identity for task in (*call.admitted, call.candidate) if task]
+    if len(works) < 2:
+        return ()
+    violation = {
+        'state': tuple(works),
+        'study': None,
+        'case': 0,
+        'bound': 'max_loss',
+        'key': 0,
+        'value': 1,
+        'limit': 0,
+    }
+    return ({'question': 'safe', 'at': call.time, 'violations': (violation,)},)
+
+
+def test_rank_orders_gated_works_whatever_the_order_of_their_plans():
+    west = plan('west', [task('west', 'b', 60, (2,))], gate=('safe',))
+    east = plan('east', [task('east', 'c', 60, (1,))], gate=('safe',))
+    for plans in ([west, east], [east, west]):
+        ops, events = calendar(Counts(), plans, gate=one_at_a_time, horizon=200)
+        for t in (0, 60, 120):
+            ops.advance(Fraction(t), ())
+        assert [
+            (e.instant, e.kind, e.identity[-1])
+            for e in events
+            if e.kind in ('task_start', 'task_end')
+        ] == [
+            (0, 'task_start', 'c'),
+            (60, 'task_end', 'c'),
+            (60, 'task_start', 'b'),
+            (120, 'task_end', 'b'),
+        ]
+
+
+def test_the_gate_of_a_running_work_holds_back_a_candidate_without_one():
+    plans = [
+        plan('g', [task('g', 'b', 60, (1,))], gate=('safe',)),
+        plan('u', [task('u', 'c', 60, (2,))]),
+    ]
+    ops, events = calendar(Counts(), plans, gate=one_at_a_time, horizon=200)
+    for t in (0, 60):
+        ops.advance(Fraction(t), ())
+    assert [
+        (e.instant, e.kind, e.identity[-1])
+        for e in events
+        if e.kind in ('task_start', 'task_wait')
+    ] == [(0, 'task_start', 'b'), (0, 'task_wait', 'c'), (60, 'task_start', 'c')]

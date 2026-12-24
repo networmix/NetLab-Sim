@@ -415,3 +415,81 @@ class TestOracleReuse:
         assert oracle_igp(net.state, 0) is net.state
         assert not egresses.called
         assert oracle_igp(Network().state, 0).devices == Network().state.devices
+
+
+def drain_square(source, *wires):
+    """A square A-B-D-C with one loopback per router; returns its links too."""
+    net = Network()
+    routers = {name: net.add_device(name) for name in 'ABCD'}
+    for i, router in enumerate(routers.values(), 1):
+        router.add_loopback('lo', ipv4=[f'10.0.0.{i}/32'])
+    links = {
+        a + b: net.add_p2p(routers[a], b, routers[b], a, unnumbered=True)
+        for a, b in wires
+    }
+    net.add_source(source)
+    net.converge()
+    return net, links
+
+
+def route_cost(net, source, address):
+    return next(
+        row.metric
+        for row in shortest_path_routes(net.state, source, AddressFamily.IPV4)
+        if row.prefix == (A(address), 32)
+    )
+
+
+def test_a_node_metric_drain_raises_what_it_sends_and_its_own_loopback():
+    net, _ = drain_square(oracle_igp, 'AB', 'BD', 'AC', 'CD')
+    net.device('B').configure(drain_metric=99)
+    net.converge()
+    assert route_cost(net, 'B', '10.0.0.1') == 1 + 99
+    assert route_cost(net, 'A', '10.0.0.2') == 1 + 99
+    assert route_cost(net, 'A', '10.0.0.4') == 2  # past C
+    assert net.device('A').interface('B').node.config.metric == 1
+    net.device('B').configure(drain_metric=0)
+    net.converge()
+    assert route_cost(net, 'A', '10.0.0.2') == route_cost(net, 'B', '10.0.0.1') == 1
+
+
+def test_node_and_link_metric_drains_take_the_larger_on_a_sending_port():
+    net, links = drain_square(oracle_igp, 'BD')
+    net.device('B').configure(drain_metric=50)
+    # B sends to D for max(50, 70). D adds B's loopback, which only the node raises.
+    for link, outgoing, incoming in [(70, 71, 121), (30, 51, 81), (0, 51, 51)]:
+        links['BD'].configure(drain_metrics=(link, link))
+        net.converge()
+        assert route_cost(net, 'B', '10.0.0.4') == outgoing
+        assert route_cost(net, 'D', '10.0.0.2') == incoming
+
+
+def test_each_router_chooses_its_last_resort_links_for_itself():
+    net = Network()
+    routers = {name: net.add_device(name) for name in 'STXY'}
+    routers['T'].add_loopback('lo', ipv4=['10.0.0.1/32'])
+    links = {
+        a + b: net.add_p2p(routers[a], b, routers[b], a, metric=metric, unnumbered=True)
+        for (a, b), metric in [
+            ('SX', 1),
+            ('XT', 1),
+            ('ST', 5),
+            ('XY', 10),
+            ('YT', 10),
+        ]
+    }
+    net.add_source(oracle_igp)
+    net.add_demand('s', 'S', '10.0.0.1', 1e9)
+    net.add_demand('x', 'X', '10.0.0.1', 2e9)
+    for name in ('SX', 'XT', 'ST'):
+        links[name].configure(last_resort=3)
+    net.converge()
+    # S has only marked links and takes the shorter. X has an unmarked one, so
+    # it does not follow the path that S counted on.
+    assert route_cost(net, 'S', '10.0.0.1') == 2
+    assert route_cost(net, 'X', '10.0.0.1') == 20
+    carried = {
+        name: net.placement.carried[link.edge(name[0])] / 1e9
+        for name, link in links.items()
+    }
+    assert carried == pytest.approx({'SX': 1, 'XT': 0, 'ST': 0, 'XY': 3, 'YT': 3})

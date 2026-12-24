@@ -8,7 +8,7 @@ from netlab_sim._model.contracts import STATIC, NhtKey
 from netlab_sim._model.igp import oracle_igp
 from netlab_sim._model.network import Network
 from netlab_sim._model.routing import Nexthop
-from netlab_sim._runtime import FaultEvent, Schedule, Simulation
+from netlab_sim._runtime import Simulation
 from netlab_sim._runtime.timeline import FibEvent
 
 DIAMOND = ('AB', 'AC', 'BD', 'CD')
@@ -151,7 +151,7 @@ def test_pending_fib_does_not_consume_a_table_spf_has_not_produced():
 
 def test_node_failure_is_learned_one_link_at_a_time():
     sim, _ = build(DIAMOND + ('BX',), detection={'A': 0.5, 'D': 0.5, 'X': 0.05}, fib=0)
-    sim.failures(Schedule([FaultEvent((('device', 'B'),), CUT, None)]), 2)
+    sim.at(CUT, lambda: sim.network.device('B').configure(enabled=False))
     sim.run_until(2)
     a = [(e.time, e.prefix, e.nexthops) for e in changes(sim) if e.device == 'A']
     assert a == [

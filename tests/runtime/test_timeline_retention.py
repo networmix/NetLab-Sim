@@ -67,22 +67,13 @@ def test_explicit_retention_overrides_survive_all_constructor_paths(keep):
     simulation = Simulation(
         Environment(), Network(), keep_records=keep, keep_events=keep
     )
-    study = Study(Network(), keep={'records': keep, 'events': keep})._simulation()
-    for tl in (timeline, simulation.timeline, study.timeline):
+    for tl in (timeline, simulation.timeline):
         assert tl.keep_records == tl.keep_events == keep
 
 
-def test_standalone_timeline_and_agent_study_share_bounded_defaults():
-    tl = Timeline()
-    assert tl.keep_records == 10_000 and tl.keep_events == 100_000
-    net = Network(seed=1)
-    net.add_device('r')
-    net.add_agent('r', _Ticker())
-    study = Study(net)
-    sim = study._simulation(warmup=1)
-    sim.run_until(1)
-    assert sim.timeline.keep_records == 10_000
-    assert sim.timeline.keep_events == 100_000
+def test_standalone_timeline_and_simulation_share_bounded_defaults():
+    for tl in (Timeline(), Simulation(Environment(), Network()).timeline):
+        assert tl.keep_records == 10_000 and tl.keep_events == 100_000
 
 
 @pytest.mark.parametrize(

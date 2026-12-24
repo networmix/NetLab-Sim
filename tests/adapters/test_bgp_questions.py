@@ -496,3 +496,29 @@ def test_internal_restart_is_independent_of_loopback_order(
         80 * installed,
         [(0, down, 'down'), (down, installed, 'no_route')],
     )
+
+
+def test_the_event_budget_has_one_boundary_with_agents():
+    doc = document(FABRIC, {'L1-S1': 0})
+    free = solve(doc)
+    stops = {}
+    for budget in (25, 26, 27):
+        study = solve(doc, event_budget=budget)
+        stops[budget] = study.runs[-1].run['status'], study.runs[-1].covered
+        if budget > 25:
+            assert losses(study) == losses(free)
+    # The last table, at 91, needs event 26. The timers are cancelled by then.
+    assert stops == {
+        25: ('budget_exceeded', (0, 91)),
+        26: ('converged', (0, 1000)),
+        27: ('converged', (0, 1000)),
+    }
+
+
+def test_sessions_and_tables_of_the_warm_up_are_not_part_of_the_answer():
+    study = solve(document(FABRIC))
+    (row,) = study.runs
+    assert losses(study) == (0, [])
+    assert row.events == () and row.covered == (0, 1000)
+    assert row.convergence == {'start': 0}
+    assert {item['interval'] for item in row.delivery} == {(0, 1000)}

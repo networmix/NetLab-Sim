@@ -12,9 +12,7 @@ from netlab_sim._model.interfaces import OperState
 from netlab_sim._model.network import Network
 from netlab_sim._model.routing import Nexthop, Route
 from netlab_sim._runtime import Simulation
-from netlab_sim._runtime.failures import FaultEvent, Schedule
 from netlab_sim._runtime.timeline import FibEvent
-from netlab_sim._study import Study
 from tests.agents.fixtures import topology
 from tests.runtime.test_transport_integration import Plugin as QuietAgent
 
@@ -213,11 +211,27 @@ def test_unchanged_igp_table_does_not_open_fib_window(remote_failure):
 
 def test_reference_agent_flap_before_run_settles_without_new_table():
     net = topology(numbered=False, families=(4,), fib_update_time=0.05)
-    lid = sorted(net.links)[0]
-    schedule = Schedule((FaultEvent((('link', lid),), 2.0, 2**-11),))
-    result = Study(net).process(schedule, 10.0, warmup=5.0, quiet=1.0)
-    assert result.sim['status'] == 'converged'
-    assert result.sim['converged_at'] == pytest.approx(2.051)
+    link = net.links[sorted(net.links)[0]]
+    sim = Simulation(Environment(), net)
+    sim.at(7, link.fail)
+    sim.at(7 + 2**-11, link.restore)
+
+    # The agent runs 0.001 after the cut, when the port is back. Its routes stay,
+    # so the window it opened ends without another table.
+    def installed():
+        return all(
+            device.resolver_outcomes[af].processed_epoch == epoch
+            for device in net.state.devices.values()
+            for af, epoch in device.resolver_input_epoch.items()
+        )
+
+    sim.run_until(7.0505)
+    assert not installed()
+    sim.run_until(7.0515)
+    assert installed()
+    sim.run_until(15)
+    assert installed()
+    assert not sim.timeline.select(kind=FibEvent, since=7)
 
 
 def _loss(sim, end):

@@ -886,3 +886,11 @@ def test_planned_shutdown_names_the_broken_tunnel():
     assert [(e['instant'], e['cause']) for e in events(row, 'tunnel_down')] == [
         (10, {'link': 'A0-A8'})
     ]
+
+
+def test_reads_that_change_nothing_do_not_delay_convergence():
+    run, controller = ask(document(horizon=200000))
+    # Six reads fall into the run. Each finds the network of the first one.
+    assert len(controller.asked) == 1
+    assert run.run['status'] == 'converged'
+    assert run.convergence == {'start': 0}

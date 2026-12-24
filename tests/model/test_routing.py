@@ -919,3 +919,22 @@ def test_dependencies_are_per_prefix_not_cumulative():
     recursive = fib.lookup(to_int('10.0.0.4')[0])
     assert recursive is not None and len(recursive.depends_on.prefixes) >= 2
     assert derive.DeviceContext is not None
+
+
+def test_routes_use_a_port_that_any_step_of_their_recursion_consults():
+    af = AddressFamily.IPV4
+    rows = (
+        static('10.0.1.0/24', [Nexthop.via('eth2')]),
+        static('10.0.2.0/24', [Nexthop.recursive(A('10.0.3.1'), af)]),
+        static('10.0.3.0/24', [Nexthop.via('eth3')]),
+    )
+    rib = rib_apply(RibState.empty(af), sync=(STATIC, rows))
+    # No port is usable here: an unusable one decides the result as well.
+    ctx = _Ctx({af: rib})
+
+    def uses(row, *ports):
+        return rt.routes_use_ports((row,), ctx, ResolutionPolicy(), set(ports))
+
+    assert uses(rows[0], 'eth2') and not uses(rows[0], 'eth3')
+    assert uses(rows[1], 'eth3') and not uses(rows[1], 'eth2')
+    assert not uses(rows[1])

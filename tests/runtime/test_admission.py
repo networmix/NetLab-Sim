@@ -4,7 +4,13 @@ from fractions import Fraction
 
 import pytest
 
-from netlab_sim._admission import Contention, Ticket, admit, opening
+from netlab_sim._admission import (
+    Contention,
+    Ticket,
+    admit,
+    opening,
+    rank_key,
+)
 
 
 def test_repeating_window_fits_the_whole_task_and_skips_empty_periods():
@@ -81,3 +87,22 @@ def test_unranked_independent_start_does_not_make_ordered_contention_a_dispute()
         without=lambda k, w: 'busy' if k == 2 and 1 in set(running) - w else None,
     )
     assert running == [0, 1] and waiting == {2: 'busy'}
+
+
+def test_rank_compares_values_of_one_kind_and_orders_the_kinds():
+    ranks = [('a',), (Fraction(3, 2),), (True,), (2,), (False,), (1.25,)]
+    assert sorted(ranks, key=rank_key) == [
+        (False,),
+        (True,),
+        (1.25,),
+        (Fraction(3, 2),),
+        (2,),
+        ('a',),
+    ]
+    assert rank_key(None) == rank_key(()) == ()
+
+
+@pytest.mark.parametrize('value', [float('nan'), float('inf'), (1,), b'a'])
+def test_rank_refuses_a_value_without_an_order(value):
+    with pytest.raises(ValueError, match='invalid rank value'):
+        rank_key((value,))

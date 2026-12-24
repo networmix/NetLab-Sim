@@ -3,6 +3,7 @@
 import json
 import multiprocessing
 import os
+import random
 import subprocess
 import sys
 from dataclasses import replace
@@ -3592,3 +3593,430 @@ def test_future_gate_refusal_records_its_own_instant_and_stops_at_admission():
     assert row.run['reason']['checks'][0]['at'] == '25/2'
     (study,) = projected_studies(model, answer)
     assert study['runs'][0]['run']['reason']['checks'][0]['at'] == '25/2'
+
+
+def outcome(doc, **options):
+    """The run of a document with one run, and its total loss."""
+    model = n.build_model(doc)
+    request = n.ask(model, 'time')
+    outputs = options.pop('outputs', Outputs(delivery=True))
+    result = run(request, outputs=outputs, **options)
+    (study,) = n.attach(model, request, result).studies
+    (row,) = study.runs
+    return row, study.value('lost', 0)
+
+
+def delivered(row, demand):
+    """``(start, end, delivered)`` of one demand, equal neighbours joined."""
+    spans = []
+    for item in row.delivery:
+        if item['leaf']['demand'] != demand:
+            continue
+        (start, end), amount = item['interval'], item['delivered']
+        if spans and spans[-1][1:] == (start, amount):
+            start = spans.pop()[0]
+        spans.append((start, end, amount))
+    return spans
+
+
+def lost_volume(row, demand):
+    return sum(
+        (end - start) * (item['offered'] - item['delivered'])
+        for item in row.delivery
+        if item['leaf']['demand'] == demand
+        for start, end in [item['interval']]
+    )
+
+
+def work_on(doc, *works):
+    """Plans ``(select, drain, duration)``, each with one work from the start."""
+    doc['maintenance'] = {
+        f'w{i}': {'select': select, 'phases': [{'drain': drain}], 'duration': duration}
+        for i, (select, drain, duration) in enumerate(works)
+    }
+    doc['questions']['time']['maintenance'] = list(doc['maintenance'])
+    return doc
+
+
+@pytest.mark.parametrize(
+    'kind,target,delay,end,loss,installed',
+    [
+        ('nodes', 'B', 30, None, 5 * 30, Fraction('30.2')),
+        # The drained port stops its own traffic until A installs the new table.
+        ('links', 'B-D', 30, None, 5 * 30 + 1, Fraction('30.2')),
+        ('links', 'B-D', 3, None, 5 * 3 + 1, Fraction('3.2')),
+        ('nodes', 'B', None, None, 5 * 60, None),
+        ('nodes', 'B', 3, 2, 5 * 2, None),
+    ],
+)
+def test_a_drop_leaves_routing_alone_until_its_withdrawal_is_installed(
+    kind, target, delay, end, loss, installed
+):
+    doc = model_document(horizon=60, fib=0.2)
+    doc['failures'] = {'gray': {kind: target, 'effect': 'drop'}}
+    doc['questions']['time']['outages'] = [
+        {'failures': 'gray', 'start': 0, **({} if end is None else {'end': end})}
+    ]
+    if delay is not None:
+        doc['health'] = passing(kind, target, delay)
+        doc['domains']['net']['drain'] = {'hard': 'exclude'}
+    row, lost = outcome(doc)
+    assert lost == loss
+    assert row.convergence.get('last_fib_update') == installed
+    assert not any('down' in e.get('change', {}) for e in row.events)
+
+
+def test_a_dropping_node_loses_what_it_sends_and_what_is_sent_to_it():
+    doc = model_document(horizon=10)
+    doc['demands'].update(
+        own={'source': 'B', 'destination': 'D', 'rate': 2},
+        to_b={'source': 'A', 'destination': 'B', 'rate': 1},
+    )
+    doc['failures'] = {'gray': {'nodes': 'B', 'effect': 'drop'}}
+    doc['questions']['time']['outages'] = [{'failures': 'gray', 'start': 0}]
+    row, _ = outcome(doc)
+    assert {d: lost_volume(row, d) for d in ('d', 'own', 'to_b')} == {
+        'd': 5 * 10,
+        'own': 2 * 10,
+        'to_b': 1 * 10,
+    }
+
+
+@pytest.mark.parametrize('cause', ['drop', 'drain'])
+def test_one_direction_of_a_link_leaves_the_other_working(cause):
+    doc = model_document(
+        ('A-B',),
+        horizon=6,
+        fib=0,
+        demands={
+            'go': {'source': 'A', 'destination': 'B', 'rate': 5},
+            'back': {'source': 'B', 'destination': 'A', 'rate': 5},
+        },
+    )
+    if cause == 'drop':
+        doc['failures'] = {'gray': {'links': 'A-B', 'from': 'A', 'effect': 'drop'}}
+        doc['questions']['time']['outages'] = [
+            {'failures': 'gray', 'start': start, 'end': start + 2} for start in (1, 3)
+        ]
+        lost = (1, 5)
+    else:
+        doc['domains']['net']['drain'] = {'hard': 'exclude'}
+        work_on(doc, ({'links': 'A-B', 'from': 'A'}, 'hard', 2))
+        lost = (0, 2)
+    row, total = outcome(doc)
+    assert delivered(row, 'back') == [(0, 6, 5)]
+    assert (*lost, 0) in delivered(row, 'go')
+    assert total == lost_volume(row, 'go') == 5 * (lost[1] - lost[0])
+
+
+def test_a_hard_node_drain_returns_its_own_traffic_after_the_table():
+    doc = model_document(horizon=70, fib=0.2)
+    doc['demands']['own'] = {'source': 'B', 'destination': 'D', 'rate': 2}
+    doc['domains']['net']['drain'] = {'hard': 'exclude'}
+    row, _ = outcome(work_on(doc, ({'nodes': 'B'}, 'hard', 60)))
+    # A moves transit off B at once. B sends again once it has a new table.
+    back = Fraction('60.2')
+    assert delivered(row, 'd') == [(0, 70, 10)]
+    assert delivered(row, 'own') == [(0, back, 0), (back, 70, 2)]
+
+
+def test_a_hard_link_drain_costs_the_far_sender_one_table_installation():
+    doc = model_document(horizon=70, fib=0.2)
+    doc['domains']['net']['drain'] = {'hard': 'exclude'}
+    row, lost = outcome(work_on(doc, ({'links': 'B-D'}, 'hard', 60)))
+    assert delivered(row, 'd') == [(0, Fraction('0.2'), 5), (Fraction('0.2'), 70, 10)]
+    assert lost == 1
+
+
+@pytest.mark.parametrize('alone', [True, False])
+def test_uneven_installation_loops_only_for_the_work_that_moves_traffic_back(alone):
+    # A prefers B. B installs in 0.05 and A in 0.2. If only B-D costs more, B
+    # sends back to A, which still sends to B. If both paths cost more, A stays.
+    doc = model_document(horizon=120, fib=0.2)
+    doc['network']['nodes']['B']['fib_update_time'] = 0.05
+    doc['network']['links']['A-C']['metric'] = 2
+    doc['domains']['net']['drain'] = {'soft': {'metric': 99}}
+    work_on(doc, ({'links': ['B-D', 'C-D']}, 'soft', 60))
+    if alone:
+        doc['questions']['time']['maintenance'] = {'w0': {'any': 1}}
+    model = n.build_model(doc)
+    request = n.ask(model, 'time')
+    studies = n.attach(model, request, run(request)).studies
+    assert [study.value('lost', 0) for study in studies] == (
+        [10 * Fraction('0.15'), 0] if alone else [0]
+    )
+
+
+@pytest.mark.parametrize('spare,loss', [(60, (0, 0)), (40, (4 * 60, 4 * 10))])
+def test_a_link_and_its_direction_raise_the_metric_once(spare, loss):
+    # The wire costs 1 + 50 while drained: below 60, but not below 40. The spare
+    # link takes 4 of 8. After 10 only the direction from A is still drained.
+    doc = model_document(
+        ('A-B',),
+        horizon=80,
+        fib=0,
+        capacity=10,
+        demands={
+            'go': {'source': 'A', 'destination': 'B', 'rate': 8},
+            'back': {'source': 'B', 'destination': 'A', 'rate': 8},
+        },
+    )
+    doc['network']['links']['spare'] = {
+        'ends': ['A', 'B'],
+        'capacity': 4,
+        'metric': spare,
+    }
+    doc['domains']['net']['drain'] = {'soft': {'metric': 50}}
+    row, _ = outcome(
+        work_on(
+            doc,
+            ({'links': 'A-B'}, 'soft', 10),
+            ({'links': 'A-B', 'from': 'A'}, 'soft', 60),
+        )
+    )
+    assert (lost_volume(row, 'go'), lost_volume(row, 'back')) == loss
+
+
+@pytest.mark.parametrize('select', [{'nodes': 'B'}, {'links': 'A-B'}])
+@pytest.mark.parametrize('other,loss', [(60, 0), (40, 4 * 60)])
+def test_two_works_on_one_element_raise_its_metric_once_until_the_last_ends(
+    select, other, loss
+):
+    # Through B the way costs 2, and 52 while either work runs. Past C it costs
+    # one more than `other` and has room for 4 of 8.
+    doc = model_document(horizon=80, fib=0, capacity=10)
+    doc['demands']['d']['rate'] = 8
+    doc['network']['links']['A-C'].update(metric=other, capacity=4)
+    doc['domains']['net']['drain'] = {'soft': {'metric': 50}}
+    row, lost = outcome(work_on(doc, (select, 'soft', 10), (select, 'soft', 60)))
+    assert lost == loss
+    if loss:
+        assert delivered(row, 'd') == [(0, 60, 4), (60, 80, 8)]
+
+
+def test_loss_counts_contention_but_not_a_failed_source():
+    doc = model_document(
+        ('A-B',),
+        horizon=2,
+        fib=0,
+        capacity=10,
+        demands={d: {'source': 'A', 'destination': 'B', 'rate': 8} for d in 'xy'},
+    )
+    doc['failures'] = {'source': {'nodes': 'A'}}
+    doc['questions']['time']['outages'] = [{'failures': 'source', 'start': 1, 'end': 2}]
+    # Each demand passes 5 of 8 for one second. Then the failed source excuses
+    # both. The repair falls on the horizon and is not seen.
+    row, lost = outcome(doc)
+    assert lost == 6
+    assert [
+        (d['interval'], d['offered'], d['delivered'], d['loss'], d['excused'])
+        for d in row.delivery
+    ] == [((0, 1), 8, 5, {'capacity': 3}, 0)] * 2 + [((1, 2), 0, 0, {}, 8)] * 2
+    assert [row['volume'] for row in row.loss] == [3, 3]
+    assert [row['duration'] for row in row.downtime] == [1, 1]
+    assert row.peak['directions'] == ({'link': 'A-B', 'from': 'A'},)
+    assert row.peak['start'] == 0
+    assert [(e['instant'], e['kind']) for e in row.events] == [(1, 'outage_start')]
+
+
+def test_overlapping_failures_of_both_ends_excuse_their_whole_union():
+    doc = model_document(horizon=6, fib=0)
+    doc['failures'] = {'source': {'nodes': 'A'}, 'sink': {'nodes': 'D'}}
+    doc['questions']['time']['outages'] = [
+        {'failures': 'source', 'start': 1, 'end': 4},
+        {'failures': 'source', 'start': 2, 'end': 3},
+        {'failures': 'sink', 'start': 3, 'end': 5},
+    ]
+    row, lost = outcome(doc)
+    assert lost == 0
+    assert [item['duration'] for item in row.downtime] == [0]
+    assert [item['interval'] for item in row.delivery if item['excused'] == 10] == [
+        (1, 3),
+        (3, 4),
+        (4, 5),
+    ]
+    assert delivered(row, 'd') == [(0, 1, 10), (1, 5, 0), (5, 6, 10)]
+
+
+def test_a_failed_transit_node_does_not_excuse_the_traffic():
+    doc = model_document(('A-B', 'B-D'), fib=0)
+    doc['failures'] = {'transit': {'nodes': 'B'}}
+    doc['questions']['time']['outages'] = [{'failures': 'transit', 'start': 0}]
+    row, lost = outcome(doc)
+    assert lost == 1
+    assert row.downtime[0]['duration'] == Fraction('0.1')
+    (item,) = row.delivery
+    assert (item['offered'], item['delivered'], item['excused']) == (10, 0, 0)
+
+
+@pytest.mark.parametrize('seed', range(3))
+def test_random_overlapping_outages_lose_the_union_of_their_intervals(seed):
+    rng = random.Random(seed)
+    doc = model_document(
+        ('A-B',),
+        horizon=60,
+        fib=0,
+        demands={'d': {'source': 'A', 'destination': 'B', 'rate': 5}},
+    )
+    doc['failures'] = {
+        'cut': {'links': 'A-B'},
+        'also-cut': {'links': 'A-B'},
+        'gray': {'links': 'A-B', 'effect': 'drop'},
+    }
+    names = tuple(doc['failures'])
+    outages = [
+        (rng.choice(names), start, start + rng.randrange(1, 6))
+        for start in (rng.randrange(55) for _ in range(15))
+    ]
+    doc['questions']['time']['outages'] = [
+        {'failures': name, 'start': start, 'end': end} for name, start, end in outages
+    ]
+    row, lost = outcome(doc)
+    broken = {t for _, start, end in outages for t in range(start, min(end, 60))}
+    assert 10 < len(broken) < 50
+    assert lost == 5 * len(broken)
+    assert {
+        t for a, b, amount in delivered(row, 'd') if not amount for t in range(a, b)
+    } == broken
+
+
+def test_a_failure_of_no_length_neither_cuts_nor_starts_a_health_deadline():
+    doc = model_document(
+        ('A-B',),
+        horizon=16,
+        fib=0,
+        demands={'d': {'source': 'A', 'destination': 'B', 'rate': 5}},
+    )
+    doc['network']['links']['A-B'].update(
+        time_to_failure={'mean': 5, 'distribution': 'constant'},
+        time_to_repair={'mean': 0, 'distribution': 'constant'},
+    )
+    doc['health'] = passing('links', 'A-B', 0)
+    doc['domains']['net']['drain'] = {'hard': 'exclude'}
+    doc['questions']['time'].update(
+        random_failures={'links': 'A-B'}, seed=1, iterations=1
+    )
+    request = n.ask(n.build_model(doc), 'time')
+    for row in time_runs(request, outputs=Outputs(delivery=True)):
+        assert row.events == () and lost_volume(row, 'd') == 0
+
+
+def test_the_event_budget_counts_up_to_the_last_event_and_no_further():
+    doc = model_document(time='ms', horizon=100, fib=50)
+    doc['failures'] = {'cut': {'links': 'B-D'}}
+    doc['questions']['time']['outages'] = [{'failures': 'cut', 'start': 20}]
+    free, _ = outcome(doc)
+    stops = {}
+    for budget in (8, 9, 10):
+        row, lost = outcome(doc, event_budget=budget)
+        assert lost == 250
+        stops[budget] = row.run['status'], row.covered
+        if budget > 8:
+            assert (row.events, row.delivery) == (free.events, free.delivery)
+    assert stops == {
+        8: ('budget_exceeded', (0, 70)),
+        9: ('converged', (0, 100)),
+        10: ('converged', (0, 100)),
+    }
+
+
+def test_a_gate_sees_an_outage_that_starts_as_another_work_ends():
+    doc = maintenance_document()
+    doc['questions']['time']['outages'] = [{'failures': 'ae', 'start': 60, 'end': 70}]
+    model = n.build_model(doc)
+    request = n.ask(model, 'time')
+    calls = []
+
+    def gate(call):
+        cut = {model.links.addresses[row] for row in call.case.failures.links}
+        drained = {
+            model.nodes.addresses[row] for row in call.states[0][1].drains.exclude.nodes
+        }
+        calls.append(
+            (
+                call.time,
+                call.candidate and call.candidate.identity[-1],
+                tuple(sorted(cut)),
+                tuple(task.identity[-1] for task in call.admitted),
+            )
+        )
+        return gold_violations(
+            call,
+            tuple(
+                node
+                for node in 'BCE'
+                if node not in drained and not {f'A-{node}', f'{node}-D'} & cut
+            ),
+        )
+
+    (study,) = n.attach(model, request, run(request, gate=gate)).studies
+    (row,) = study.runs
+    # Without C only the path through B is left. The path through E is cut
+    # already, so E can go and C has to wait.
+    assert (60, 'C', ('A-E',), ()) in calls
+    assert [
+        (e['instant'], e['kind'], e['element']['task'][-1])
+        for e in row.events
+        if e['kind'] in ('task_start', 'task_end')
+    ] == [
+        (0, 'task_start', 'B'),
+        (60, 'task_end', 'B'),
+        (60, 'task_start', 'E'),
+        (120, 'task_end', 'E'),
+        (120, 'task_start', 'C'),
+        (180, 'task_end', 'C'),
+    ]
+
+
+def test_a_released_reaction_leaves_the_drain_of_a_running_work():
+    doc = model_document(horizon=8, fib=0)
+    doc['demands']['own'] = {'source': 'B', 'destination': 'D', 'rate': 2}
+    doc['failures'] = {'gray': {'nodes': 'B', 'effect': 'drop'}}
+    doc['health'] = passing('nodes', 'B', 0)
+    doc['domains']['net']['drain'] = {'hard': 'exclude'}
+    work_on(doc, ({'nodes': 'B'}, 'hard', 4))
+    doc['maintenance']['w0']['windows'] = [{'start': 1, 'end': 5}]
+    doc['questions']['time']['outages'] = [{'failures': 'gray', 'start': 0, 'end': 2}]
+    row, _ = outcome(doc)
+    assert (2, 'health_end') in [(e['instant'], e['kind']) for e in row.events]
+    assert delivered(row, 'own') == [(0, 5, 0), (5, 8, 2)]
+
+
+def test_a_timer_that_changes_nothing_does_not_prevent_convergence(monkeypatch):
+    from netlab_sim._adapter import ModelNetwork
+
+    ticks = []
+    schedule = ModelNetwork.schedule
+
+    def with_timer(self, sim, *args):
+        def tick():
+            ticks.append(sim.env.now)
+            sim.at(sim.env.now + 0.25, tick)
+
+        sim.at(sim.env.now + 0.25, tick)
+        return schedule(self, sim, *args)
+
+    monkeypatch.setattr(ModelNetwork, 'schedule', with_timer)
+    doc = model_document(horizon=5)
+    doc['questions']['time']['quiet_time'] = 1
+    row, lost = outcome(doc)
+    assert ticks == [0.25 * i for i in range(1, 20)]
+    assert lost == 0
+    assert (row.run['status'], row.convergence) == ('converged', {'start': 0})
+
+
+@pytest.mark.parametrize('unit,rate', [(1, 10), (2**-32, 2**-12)])
+def test_a_loss_of_one_unit_of_the_resolution_is_a_loss(unit, rate):
+    # The link carries one unit less than the demand offers. No tolerance hides it.
+    doc = model_document(
+        ('A-B',),
+        horizon=10,
+        fib=0,
+        capacity=rate - unit,
+        resolution=unit,
+        demands={'d': {'source': 'A', 'destination': 'B', 'rate': rate}},
+    )
+    row, lost = outcome(doc)
+    assert lost == 10 * unit
+    assert row.downtime[0]['duration'] == 10
+    assert [item['loss'] for item in row.delivery] == [{'capacity': unit}]

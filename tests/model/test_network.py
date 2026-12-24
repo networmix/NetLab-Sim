@@ -345,3 +345,34 @@ class TestFork:
         assert f.devices['R1'].fib(4) is not net.devices['R1'].fib(4)
         # handles belong to their network
         assert R['R1'].network is net and f.devices['R1'].network is f
+
+
+def test_validate_reports_a_bundle_member_whose_far_port_is_not_bundled():
+    net = Network()
+    a, b = net.add_device('A'), net.add_device('B')
+    net.add_lag(a, 'po', ('m1', 'm2'), b, 'po', ('m1', 'm2'), unnumbered=True)
+    a.add_ethernet('idle', aggregate_id='po')  # no link, so nothing to report
+    assert net.validate() == []
+    net.add_link(a.add_ethernet('m3', aggregate_id='po'), b.add_ethernet('plain'))
+    assert net.validate() == ['A:m3 peer port is not bundled']
+
+
+def test_an_unknown_device_is_a_key_error():
+    with pytest.raises(KeyError, match='R9'):
+        build_diamond()[0].device('R9')
+
+
+@pytest.mark.parametrize(
+    'config,reason',
+    [
+        ({}, None),
+        ({'dropped': True}, fw.ELEMENT_DROP),
+        ({'excluded': True}, fw.HARD_DRAIN),
+        ({'excluded': True, 'dropped': True}, fw.HARD_DRAIN),
+        ({'enabled': False, 'excluded': True}, None),
+    ],
+)
+def test_a_node_drain_gives_its_reason_before_a_drop(config, reason):
+    net, routers = build_diamond()
+    routers['R1'].configure(**config)
+    assert net.view('R1').blocked() == reason
