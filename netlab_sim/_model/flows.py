@@ -21,7 +21,7 @@ from dataclasses import field
 from fractions import Fraction
 from functools import partial
 from itertools import groupby
-from typing import Any, Iterator, Literal, NamedTuple, Protocol
+from typing import Any, Iterator, Literal, NamedTuple, Protocol, TypeVar
 
 from netlab_sim._model import derive
 from netlab_sim._model import forwarding as fw
@@ -1059,6 +1059,15 @@ def _tarjan(
     return comps
 
 
+_Key = TypeVar('_Key')
+
+
+def _accumulate(totals: dict[_Key, Fraction], key: _Key, share: Fraction) -> None:
+    """Most directions see just one share. Add only where paths meet."""
+    prior = totals.get(key)
+    totals[key] = share if prior is None else prior + share
+
+
 def walk_class(
     state: NetworkState,
     af: int,
@@ -1156,11 +1165,9 @@ def walk_class(
             comp_of[v] = i
         if len(comp) > 1 or (comp and comp[0] in succ.get(comp[0], ())):
             cyclic.add(i)
-    inflow: dict[_Vertex, Fraction] = defaultdict(Fraction)
-    for s, f in sources.items():
-        inflow[(s, initial)] += f
-    edges: dict[int, Fraction] = defaultdict(Fraction)
-    carried: dict[int, Fraction] = defaultdict(Fraction)
+    inflow = {(s, initial): f for s, f in sources.items()}
+    edges: dict[int, Fraction] = {}
+    carried: dict[int, Fraction] = {}
     transmissions: list[_Transmission] = []
     zero = Fraction(0)
     policy_outcomes: dict[tuple[str, int, int, str, str], Fraction] = defaultdict(
@@ -1229,7 +1236,7 @@ def walk_class(
                 if not share:
                     continue
                 entry = v, leg
-                edges[e.edge_id] += share
+                _accumulate(edges, e.edge_id, share)
                 successor = (e.peer, e.packet_state)
                 where = _edge_loc(e.edge_id)
                 if e.blocked is not None:
@@ -1252,7 +1259,7 @@ def walk_class(
                     if excess:
                         drops[(fw.CONGESTION, where)] += excess
                         observe(e.packet_state.policies, fw.CONGESTION, where, excess)
-                carried[e.edge_id] += carried_share
+                _accumulate(carried, e.edge_id, carried_share)
                 transmissions.append(
                     _Transmission(e.edge_id, e.frame_size, share, carried_share, entry)
                 )
@@ -1268,7 +1275,7 @@ def walk_class(
                 elif comp_of.get(successor) == ci:
                     work.append((successor, carried_share, (*trail, successor)))
                 else:
-                    inflow[successor] += carried_share
+                    _accumulate(inflow, successor, carried_share)
                     if trail and units is not None:
                         paths.add((*trail, successor))
         if paths and (group := _ambiguous_group(paths)) is not None:

@@ -4,6 +4,8 @@
 
 ### Changed
 
+- Fluid placement now records the first traffic share directly and sums
+  subsequent shares where paths meet.
 - Each time run uses its own demand draw throughout the run. The same
   whole units feed delivery, loss and forwarding captures.
 - Model time questions use group `health` policies in place of
