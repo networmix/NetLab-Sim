@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from fractions import Fraction
 from hashlib import sha256
+from importlib.metadata import PackageNotFoundError, distribution
 from math import isfinite
 from typing import Literal, cast
 
@@ -118,6 +120,39 @@ def _warm_up(
     return None
 
 
+def _release(version: str) -> tuple[int, ...]:
+    """The numbers of a version. A build made before a release counts as the release."""
+    found = re.match(r'\d+(\.\d+)*', version)
+    assert found is not None, version
+    numbers = [int(number) for number in found[0].split('.')]
+    while numbers and not numbers[-1]:
+        numbers.pop()
+    return tuple(numbers)
+
+
+def _require_model_version() -> None:
+    """Refuse a NetLab-Model outside the bounds of the `model` extra.
+
+    NetLab-Model is optional, so pip can change it alone, and `pip check` does not
+    report it. The bounds are read from the metadata of the installed NetLab-Sim.
+    """
+    try:
+        sim = distribution('netlab-sim')
+        installed = distribution('netlab-model').version
+    except PackageNotFoundError:
+        return  # A bare source tree has no bounds.
+    (needed,) = (
+        entry for entry in sim.requires or () if entry.startswith('netlab-model')
+    )
+    bounds = dict(re.findall(r'(>=|<)([\d.]+)', needed))
+    low, high = bounds['>='], bounds['<']
+    if not _release(low) <= _release(installed) < _release(high):
+        raise ValueError(
+            f'NetLab-Sim {sim.version} requires NetLab-Model >={low},<{high}, and '
+            f"{installed} is installed. Run `pip install 'netlab-sim[model]'`"
+        )
+
+
 def run(
     request: nm.Request,
     *,
@@ -136,6 +171,7 @@ def run(
     dispatched events per run after preparation. Check each run's covered
     interval before using its measurements for the full horizon.
     """
+    _require_model_version()
     if request.solver != 'netlab-sim' or request.time is None:
         raise ValueError('run expects a NetLab-Sim time request')
     if outputs is None:

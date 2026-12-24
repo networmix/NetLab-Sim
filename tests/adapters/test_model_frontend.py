@@ -4,12 +4,16 @@ import json
 import multiprocessing
 import os
 import random
+import re
 import subprocess
 import sys
+import tomllib
 from dataclasses import replace
 from fractions import Fraction
 from importlib.metadata import version
 from importlib.util import find_spec
+from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -24,6 +28,53 @@ DIAMOND = ('A-B', 'A-C', 'B-D', 'C-D')
 requires_netgraph = pytest.mark.skipif(
     find_spec('ngraph') is None, reason='recorded-table replay requires NetGraph'
 )
+
+
+def install(directory, name, version, *requires):
+    info = directory / f'{name}-{version}.dist-info'
+    info.mkdir()
+    lines = ['Metadata-Version: 2.4', f'Name: {name}', f'Version: {version}']
+    lines += [f'Requires-Dist: {requirement}' for requirement in requires]
+    (info / 'METADATA').write_text('\n'.join(lines) + '\n')
+
+
+@pytest.mark.parametrize(
+    'version, accepted',
+    [
+        ('0.6.9', False),
+        ('0.7.1', False),
+        ('0.7.2', True),
+        ('0.7.2.dev3', True),  # A build made before the release it leads to.
+        ('0.7.10', True),
+        ('0.8', False),
+        ('0.8.0', False),
+        ('0.10.0', False),
+    ],
+)
+def test_run_checks_the_version_of_the_model(monkeypatch, tmp_path, version, accepted):
+    needed = 'netlab-model<0.8,>=0.7.2; extra == "model"'
+    install(tmp_path, 'netlab_sim', '0.99.0', needed, 'ruff==0.11.13; extra == "dev"')
+    install(tmp_path, 'netlab_model', version)
+    monkeypatch.syspath_prepend(tmp_path)
+    # The request of another Model can lack any field, so none is read before.
+    expected = (
+        'run expects a NetLab-Sim time request'
+        if accepted
+        else 'NetLab-Sim 0.99.0 requires NetLab-Model >=0.7.2,<0.8, and '
+        f"{version} is installed. Run `pip install 'netlab-sim[model]'`"
+    )
+    request = SimpleNamespace(solver='ngraph') if accepted else object()
+    with pytest.raises(ValueError) as caught:
+        run(request)
+    assert str(caught.value) == expected
+
+
+def test_the_bounds_of_the_model_have_the_form_that_run_reads():
+    project = tomllib.loads((Path(__file__).parents[2] / 'pyproject.toml').read_text())[
+        'project'
+    ]
+    (needed,) = project['optional-dependencies']['model']
+    assert re.fullmatch(r'netlab-model>=\d+(\.\d+)*,<\d+(\.\d+)*', needed)
 
 
 def targets(*, nodes=(), links=(), edges=()):

@@ -67,6 +67,10 @@
 
 ### Changed
 
+- `run` and `netlab-sim run` refuse an installed NetLab-Model that this
+  NetLab-Sim does not take. The message gives both versions and the install
+  command. `pip install -U netlab-model` keeps an earlier NetLab-Sim, and such
+  a run failed with an internal error.
 - Runs with demand profiles reuse recent placements for identical offers
   on unchanged forwarding, with bounded storage per run.
 
