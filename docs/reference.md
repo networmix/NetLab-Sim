@@ -560,7 +560,10 @@ question's `forwarding.table`. Pass the result to `netlab_model.ask` as
 `results=` and run the placement with NetGraph. A transient loop, a
 hard drain or a delivery-only drop can prevent a capture. The run keeps
 its measurements. Insufficient link capacity does not make a table unavailable.
-Replay applies link capacity to the recorded offers.
+Replay applies the original model's link capacities to the recorded
+offers. While a campaign has changed a nominal capacity, the table
+format cannot reproduce the live state. Such offsets report
+`unsupported_capture_action`. Delivery and load measurements continue.
 
 An event's effective drain change names the hard and soft targets in force.
 The model's drain policy determines their metric changes and last-resort
@@ -773,8 +776,10 @@ actions in the same order at that instant. For example, another shutdown
 can move traffic onto a spare path and clear a loss check. With `for: 0`,
 that shutdown can also withdraw a whole group. Another member of the
 group can then start work without using another place under the limit.
-Sim repeats admission after each such withdrawal, keeping the original
-ticket order and wait reason, until no further action starts.
+A final health check can also restore a group or end its withdrawal.
+Sim retries waiting actions after each such change, keeping the original
+ticket order and wait reason. If a new shutdown breaks the group again,
+its observation clock starts afresh at that instant.
 
 The event log gives phase changes and wait reasons. A wait separates
 independent batches of starts. A task may return to the queue before
@@ -808,18 +813,35 @@ repair times stay hidden. A notice during preparation leaves the task
 running until its check before shutdown. A task that cannot finish or leaves a new
 reaction deadline beyond the horizon waits.
 
-The check includes the return to service and any remaining effects of
-the task on group withdrawals and their timers. Sim compares these
-reactions with a replay without the work under review. For example,
-work from 4 to 6 that leaves another group's withdrawal at 26 unchanged
-has its final check at 6. A peak at 20 or a dispute at 26 cannot block
-that work. A hold caused by the task extends the check through release.
+Sim compares the network with and without the proposed task at each
+projected instant. A gate checks the states where the work makes a
+difference. A second identical soft drain only starts to matter when
+the first one ends. A peak starting at 6 cannot block work from 4 to 6
+if the network would be the same at 6 without that work. For a live
+installation (`phases: []`), the gate applies throughout the task,
+including its start and excluding its end.
 
-At each projected instant Sim checks whether failures alone would
-already disable the entire target. If so, that task contributes no
-questions there. A known repair can bring its questions back into
-scope. Other tasks can still require the same question. When the set
-changes, Sim sends separate calls for the applicable states.
+Both forecasts follow health timers and announced outages. Different
+timers alone do not trigger questions. They can still lead to different
+withdrawals after the task ends.
+
+Suppose a group withdraws after four seconds down and stays out for
+three seconds after recovery. An announced cut from 17 to 21 ends just
+in time to avoid withdrawal. Work from 15 to 17 on the same target
+makes the group withdraw at 19. Even with no timer running at 19,
+the gate checks the repair at 21 and the hold up to, but excluding, 24.
+
+A target with `effect: drop` still attracts traffic. Withdrawing it
+can overload a neighbor. If failures or other shutdowns already take
+the entire target down, even a live installation contributes no
+questions there. A known repair can bring its questions back into scope. If only the
+task's own installation clears a matching failure, its target would
+still be down without that task. Other tasks see the repair.
+
+While the candidate affects the network, Sim also asks the questions
+of running tasks that still affect it. When checking running work
+together, Sim compares against a forecast without those tasks.
+Changes in the applicable questions produce separate calls.
 
 For each `(at, case)` in `call.states`, ask each question using
 `netlab_model.ask(model, name, base=case, at=at)` on the producing model.
@@ -850,12 +872,12 @@ a known repair at 9 can allow a start at 7. This also applies after a
 task returns to the queue at shutdown. Its next attempt includes the
 full preparation again. A new forecast time alone does not repeat a
 wait for the same violation.
-For another job's completion, Sim
-waits for the actual event. An interruption can change that deadline.
+For another job's completion, Sim waits for the actual event. An interruption can change that deadline.
 
 ### Campaigns
 
-A campaign sets desired attribute values on successive groups of targets.
+A campaign sets desired attribute values or link capacities on
+successive groups of targets.
 The plan selected through `via` supplies the windows, duration, phases
 and admission rules. A target can run one installation at a time.
 The job takes all eligible changes for that target and plan at its
@@ -863,6 +885,20 @@ start. Only completion changes the installed values. A later campaign
 can take over a field while the job runs. Sim checks what still needs
 installing after completion. A new failure of the target interrupts
 the job and leaves the old values in place.
+
+For a link, `set: {capacity: 20}` installs the same positive nominal
+rate in both directions. Use the model's rate units. Sim checks each
+proposed rate against the resolution and its whole-unit limit before
+the run. An equal rate needs no installation. A link with half its
+circuits working carries 10 of the new 20. Repair restores the full
+20. The controller reads the effective rate on its next cycle.
+
+A gate sees the new rate at completion, including an installation
+with `phases: []`. A reduction extends the forecast through the
+horizon. For example, a reduction from 20 to 10 takes four seconds.
+Demand rises from 8 to 12 at 6 and returns to 8 at 12. A zero-loss
+gate can allow work to start at 8 and complete at 12. An increase
+does not extend the forecast beyond the task and its reactions.
 
 At equal readiness and plan rank, the earlier campaign goes first.
 Within one campaign, `first` and `any` give the selection order.

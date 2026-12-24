@@ -3577,7 +3577,7 @@ def test_future_gate_refusal_records_its_own_instant_and_stops_at_admission():
         )
 
     def gate(call):
-        assert [at for at, _ in call.states] == [10, Fraction(25, 2), 70]
+        assert [at for at, _ in call.states] == [10, Fraction(25, 2)]
         at, case = call.states[1]
         assert [model.nodes.addresses[i] for i in case.failures.nodes] == ['B']
         return refusal(at)

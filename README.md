@@ -148,18 +148,23 @@ Use `-r -` to write the answer to stdout. [Standalone command options](https://g
   several plans. A gate can check group health
   or ask a caller to test static questions throughout a proposed task,
   including cuts that matter only if another component fails.
-  A start or an immediate group withdrawal can let a waiting task
-  start at the same instant. An unrelated health timer cannot extend
-  a gate check beyond the effects of the work.
+  A start, a group withdrawal or a recovery can let a waiting task
+  start at the same instant. Gates check a withdrawal even when the
+  target drops traffic, since its neighbors may take the load. A peak
+  starting just as the network returns to normal cannot block the work.
   Schedule demand changes and check work against a separate forecast.
   Give a scheduled outage a `notice` period so the gate can plan around
   the cut and its repair. With `notice: 0` the repair becomes known
   when the outage starts. A task returned to the queue can restart
-  preparation in time for that repair.
+  preparation in time for that repair. The gate follows a withdrawal
+  through its effects after repair. A timer that never changes the
+  network cannot extend the check.
   Repeated offers can reuse a placement while the network stays unchanged.
-  A campaign can install a version in stages, pause on unhealthy targets
-  and roll back. Running tasks keep their order during a pause. Work
-  on a failed target can outlast an unannounced repair even with a zero-loss gate.
+  A campaign can install a version or replace link capacity in stages,
+  pause on unhealthy targets and roll back. A reduction in capacity
+  makes the gate check demand through the horizon. Running tasks keep
+  their order during a pause. Work on a failed target can outlast an
+  unannounced repair even with a zero-loss gate.
   [Demand over time](docs/reference.md#demand-over-time) ·
   [Campaigns](docs/reference.md#campaigns) ·
   [Maintenance and gates](docs/reference.md#maintenance-and-gates) ·

@@ -76,7 +76,7 @@ def test_campaign_withdraws_only_the_waiter_after_suspension():
     ] == [(2, {'value': 41}), (6, {'value': 40})]
 
 
-def test_a_failed_target_skips_its_gate_and_its_replacement_repairs_the_forecast():
+def test_a_failed_target_skips_its_gate_even_when_the_replacement_repairs_it():
     doc = rollout(2)
     doc['questions']['ok'] = dict(
         questions=dict(up=dict(type='placement', demands='d', max_loss=0))
@@ -87,7 +87,28 @@ def test_a_failed_target_skips_its_gate_and_its_replacement_repairs_the_forecast
     assert [r['done'] for r in row.tasks] == [2, 2]
     (check,) = checks
     assert check.candidate.target == 1
-    assert [(t, len(case.causes)) for t, case in check.states] == [(4, 1), (6, 0)]
+    assert [(t, len(case.causes)) for t, case in check.states] == [(4, 1)]
+
+
+def test_another_task_sees_the_repair_in_its_forecast():
+    doc = rollout(2)
+    doc['maintenance']['inspect'] = dict(
+        select={'links': 'spare'},
+        duration=3,
+        phases=[],
+        windows=[dict(start=5, end=8)],
+        gate=['ok'],
+    )
+    doc['questions']['ok'] = dict(
+        questions=dict(up=dict(type='placement', demands='d', max_loss=0))
+    )
+    doc['questions']['q']['maintenance'] = ['inspect']
+    checks = []
+    solve(doc, lambda call: checks.append(call) or ())
+    (check,) = [
+        c for c in checks if c.candidate and c.candidate.identity[0] == 'inspect'
+    ]
+    assert [(t, len(case.causes)) for t, case in check.states] == [(5, 1), (6, 0)]
 
 
 def test_a_new_stage_waits_for_the_pilot_and_holds_again():
@@ -186,14 +207,18 @@ def test_an_ordinary_plan_also_limits_parallel_work_and_checks_its_requirement()
     )
 
 
-def test_unrelated_changes_do_not_recheck_the_gate_of_a_failed_target():
+@pytest.mark.parametrize('notice', [None, 5])
+def test_unrelated_changes_do_not_recheck_the_gate_of_a_failed_target(notice):
     doc = rollout()
     doc['questions']['ok'] = dict(
         questions=dict(up=dict(type='placement', demands='d', max_loss=0))
     )
     doc['maintenance']['undo'].update(gate=['ok'], duration=4)
     doc['failures']['other'] = {'links': 'spare'}
-    doc['questions']['q']['outages'].append(dict(failures='other', start=5, end=7))
+    other = dict(failures='other', start=5, end=7)
+    if notice is not None:
+        other['notice'] = notice
+    doc['questions']['q']['outages'].append(other)
     checks = []
     row = solve(doc, lambda call: checks.append(call) or ())
     assert not checks

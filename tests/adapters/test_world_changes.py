@@ -314,7 +314,9 @@ def checked_run(model):
 
     def gate(call):
         for at, case in call.states:
-            q = n.ask(model, 'safe/load', base=case, at=at)
+            q = n.ask(
+                model, 'safe/load', base=case, at=at, before=at == request.time.horizon
+            )
             answer = n.attach(model, q, solve(q, workers=1))
             if answer.verdict == 'violated':
                 return (
@@ -498,4 +500,95 @@ def test_return_at_shutdown_retries_a_full_preparation_before_the_known_repair()
         (7, 'task_start'),
         (9, 'task_phase'),
         (12, 'task_end'),
+    ]
+
+
+@pytest.mark.parametrize('effect', ['drop', 'down'])
+def test_withdrawing_a_dropping_link_can_overload_its_neighbor(effect):
+    doc = outage_line(effect, 1, 9, None)
+    doc['network']['links']['other'] = dict(ends=['A', 'C'], capacity=10)
+    doc['domains']['ip']['drain'] = {'soft': {'metric': 100}}
+    doc['demands']['use']['rate'] = 12
+    doc['maintenance'] = {
+        'os': dict(
+            select={'links': 'wire'},
+            duration=2,
+            phases=[{'drain': 'soft'}],
+            windows=[dict(start=2, end=4)],
+            gate=['safe'],
+        )
+    }
+    doc['questions']['safe'] = dict(
+        questions=dict(load=dict(type='placement', demands='use', max_utilization=0.9))
+    )
+    doc['questions']['q']['maintenance'] = ['os']
+    row = checked_run(n.build_model(doc))
+    # With a drop both paths still attract six. A withdrawal sends all
+    # twelve to the neighbor. With a down link it already has that load.
+    if effect == 'drop':
+        assert row.tasks[0]['not_started'] == 1
+        reason = next(e['reason'] for e in row.events if e['instant'] == 2)
+        assert reason['checks'][0]['at'] == 2
+        assert reason['checks'][0]['violations'][0]['value'] == 1
+    else:
+        assert row.tasks[0]['end'] == 4
+
+
+@pytest.mark.parametrize('phases', [[], [{'effect': 'down'}]])
+def test_peak_at_the_exact_return_cannot_veto_work(phases):
+    doc = outage_line('down', 1, 2, None)
+    doc['network']['links']['other'] = dict(ends=['A', 'C'], capacity=10)
+    doc['demands']['use'].update(rate=8, scale=dict(values=[1, 3], every=6))
+    doc['maintenance'] = {
+        'os': dict(
+            select={'links': 'wire'},
+            duration=2,
+            phases=phases,
+            windows=[dict(start=4, end=6)],
+            gate=['safe'],
+        )
+    }
+    doc['questions']['safe'] = dict(
+        questions=dict(load=dict(type='placement', demands='use', max_loss=0))
+    )
+    doc['questions']['q'].update(maintenance=['os'], outages=[])
+    row = checked_run(n.build_model(doc))
+    assert row.tasks[0]['end'] == 6
+    assert row.loss[0]['volume'] == 16
+
+
+@pytest.mark.parametrize(
+    'early, late',
+    [
+        ([{'drain': 'soft'}], [{'drain': 'soft'}]),
+        ([{'effect': 'down'}], [{'drain': 'soft'}]),
+        ([{'effect': 'down'}], [{'effect': 'down'}]),
+        ([{'effect': 'down'}], []),
+    ],
+)
+def test_a_second_job_has_no_effect_until_the_first_one_ends(early, late):
+    doc = outage_line('down', 1, 2, None)
+    doc['domains']['ip']['drain'] = {'soft': {'metric': 100}}
+    doc['maintenance'] = {
+        'early': dict(select={'links': 'wire'}, duration=4, phases=early),
+        'late': dict(
+            select={'links': 'wire'},
+            duration=5,
+            phases=late,
+            windows=[dict(start=2, end=7)],
+            gate=['safe'],
+        ),
+    }
+    doc['questions']['safe'] = dict(
+        questions=dict(load=dict(type='placement', demands='use', max_loss=0))
+    )
+    doc['questions']['q'].update(maintenance=['early', 'late'], outages=[])
+    model = n.build_model(doc)
+    request = n.ask(model, 'q')
+    calls = []
+    result = run(request, gate=lambda call: calls.append(call) or ())
+    row = n.attach(model, request, result).studies[0].runs[0]
+    assert [t['end'] for t in row.tasks] == [4, 7]
+    assert [(r.time, [t for t, _ in r.states]) for r in calls if r.candidate] == [
+        (2, [4])
     ]

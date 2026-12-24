@@ -3,6 +3,7 @@
 from dataclasses import dataclass, replace
 from fractions import Fraction
 from types import SimpleNamespace as Row
+from typing import NamedTuple
 
 import pytest
 
@@ -17,6 +18,7 @@ def phase(after=0, down=False):
 def task(plan, member, duration, rank=(), phases=None):
     return Row(
         identity=(plan, 'nodes', member),
+        cause=None,
         duration=duration,
         bounds=(),
         rank=rank,
@@ -40,6 +42,23 @@ class Fault:
     member: str
     end: int
     start: int = 0
+    causes: tuple = (('down', None),)
+
+
+@dataclass(frozen=True)
+class Actions:
+    tasks: tuple
+    effects: tuple
+
+
+class Snapshot(NamedTuple):
+    faults: tuple
+    jobs: tuple
+    withdrawals: tuple
+
+    @property
+    def drains(self):
+        return Actions(self.jobs, (self.jobs, self.withdrawals))
 
 
 class Counts:
@@ -70,8 +89,9 @@ class Counts:
         taken = {a.member for a in active} | {x.identity[2] for x, _ in tasks}
         return (0,) if t.identity[2] in self.members - taken else ()
 
-    def resolve(self, active, *, tasks, drains):
-        return (
+    def resolve(self, active, *, tasks, drains, capacities=()):
+        assert not capacities
+        return Snapshot(
             tuple(active),
             tuple((t.identity[2], p) for t, p in tasks),
             tuple((g.identity[2], p) for g, p in drains),
@@ -153,13 +173,12 @@ def test_audit_sees_due_reaction_and_recovery_but_not_sampled_repair():
     )
     ops.advance(Fraction(0), (Fault('x', 3),))
     (call,) = calls
-    assert [t for t, _ in call.states] == [0, 5, 8, 9, 10]
+    assert [t for t, _ in call.states] == [0, 5, 8, 9]
     assert [s[2] for _, s in call.states] == [
         (),
         (('g', 0),),
         (('g', 0),),
         (('g', 0),),
-        (),
     ]
     assert call.case[0][0].end == 100
     assert all(s[0][0].end == 100 for _, s in call.states)
@@ -460,7 +479,7 @@ def test_unrelated_escalation_after_the_horizon_does_not_block_work():
         (840, 'task_start'),
         (850, 'task_end'),
     ]
-    assert [t for t, _ in calls[0].states] == [840, 850]
+    assert [t for t, _ in calls[0].states] == [840]
 
 
 def test_wait_does_not_repeat_a_static_question_until_the_state_changes(monkeypatch):
@@ -567,7 +586,7 @@ def test_forecast_uses_mean_boundaries_and_retries_only_the_relevant_gate(monkey
     monkeypatch.setattr(ops, '_check', verdict)
     assert ops.advance(Fraction(0), ()) == 3
     assert ops.advance(Fraction(3), ()) == 8
-    assert seen == [[0, 3, 5], [3, 8]]
+    assert seen == [[0, 3], [3]]
     assert [(e.instant, e.kind) for e in events] == [
         (0, 'task_wait'),
         (3, 'task_start'),
@@ -609,7 +628,7 @@ def test_shifted_forecast_boundary_is_the_only_feasible_start(monkeypatch):
     assert ops.advance(Fraction(0), ()) == 20
     assert ops.advance(Fraction(20), ()) == 21
     assert ops.advance(Fraction(21), ()) == 22
-    assert seen == [[20, 21, 22], [21, 22, 23]]
+    assert seen == [[20, 21], [21, 22]]
     assert [e.instant for e in events if e.kind == 'task_start'] == [21]
 
 
@@ -629,7 +648,6 @@ def test_gate_reads_mean_during_health_hold_after_work_only():
         (0, True),
         (2, True),
         (3, True),
-        (5, False),
     ]
 
 
@@ -771,10 +789,10 @@ def test_notice_moves_a_shutdown_to_the_announced_repair(monkeypatch):
 
     monkeypatch.setattr(ops, '_check', check)
     ops.advance(Fraction(3), (cut,))
-    assert seen == [[(3, True), (5, True), (8, True)]]
+    assert seen == [[(3, True), (5, True)]]
     assert ops.wake == 7
     ops.advance(Fraction(7), (cut,))
-    assert seen[-1] == [(7, True), (9, False), (12, False)]
+    assert seen[-1] == [(7, True), (9, False)]
     assert [(e.instant, e.kind) for e in events] == [
         (3, 'task_wait'),
         (7, 'task_start'),
@@ -798,7 +816,6 @@ def test_gate_sees_only_announced_edges_within_the_work_and_its_reactions():
         (0, [('unknown', 100)]),
         (2, [('unknown', 100), ('y', 4)]),
         (4, [('unknown', 100)]),
-        (5, [('unknown', 100)]),
     ]
 
 
@@ -816,7 +833,7 @@ def test_repair_opens_only_the_affected_question():
         (c.questions, [t for t, _ in c.states])
         for c in calls
         if c.candidate.identity[0] == 'fw'
-    ] == [(('one',), [0]), (('one', 'two'), [3, 8])]
+    ] == [(('one', 'two'), [3])]
 
 
 def test_known_repair_reopens_a_health_policy_at_the_shifted_start():
@@ -908,7 +925,6 @@ def test_announced_end_at_horizon_never_presents_a_repaired_state():
     assert [(t, bool(faults)) for t, (faults, _, _) in call.states] == [
         (0, False),
         (2, True),
-        (10, True),
     ]
 
 
@@ -928,7 +944,6 @@ def test_a_known_outage_during_health_hold_is_checked_until_release():
         (0, False, True),
         (2, False, True),
         (4, True, True),
-        (5, True, False),
     ]
 
 
@@ -990,7 +1005,7 @@ def test_a_strangers_health_clock_does_not_extend_the_gate_into_peak_demand():
     ops.advance(Fraction(1), (cut,))
     ops.advance(Fraction(4), (cut,))
     (call,) = calls
-    assert [t for t, _ in call.states] == [4, 6]
+    assert [t for t, _ in call.states] == [4]
 
 
 def test_unrelated_announced_cut_owns_its_own_deadline_past_the_horizon():
@@ -1056,3 +1071,88 @@ def test_the_gate_of_a_running_work_holds_back_a_candidate_without_one():
         for e in events
         if e.kind in ('task_start', 'task_wait')
     ] == [(0, 'task_start', 'b'), (0, 'task_wait', 'c'), (60, 'task_start', 'c')]
+
+
+def test_gate_follows_announced_repair_even_with_no_timer_on_the_drained_group():
+    job = task('os', 'x', 2, phases=(phase(down=True),))
+    calls = []
+    ops, _ = calendar(
+        Counts('x', 1),
+        [plan('os', [job], gate=('safe',))],
+        policy(4, hold=3),
+        lambda call: calls.append(call) or (),
+    )
+    ops.announced = (Fault('x', 21, start=17),)
+    ops.advance(Fraction(15), ())
+    (call,) = calls
+    # Without work the fault ends just as withdrawal would have started.
+    # With work the group drains at 19 and stays out through the hold.
+    assert [(t, bool(case[2])) for t, case in call.states] == [
+        (15, False),
+        (21, True),
+    ]
+
+
+def test_gate_drops_timer_only_tail_cancelled_by_announced_repair():
+    job = task('os', 'x', 1, phases=(phase(down=True),))
+    calls = []
+    ops, _ = calendar(
+        Counts('x', 1),
+        [plan('os', [job], gate=('safe',))],
+        policy(3, 1, (phase(), phase(4))),
+        lambda call: calls.append(call) or (),
+    )
+    ops.announced = (Fault('x', 25, start=19),)
+    ops.advance(Fraction(18), ())
+    (call,) = calls
+    # Both branches drain by 22. Repair at 25 cancels both escalations.
+    # The target is already down from 19 to 22, so only 18 needs a check.
+    assert [t for t, _ in call.states] == [18]
+
+
+def test_another_cut_during_hold_can_reactivate_different_escalation_times():
+    job = task('os', 'x', 1, phases=(phase(down=True),))
+    calls = []
+    ops, _ = calendar(
+        Counts('xy', 2),
+        [plan('os', [job], gate=('safe',))],
+        policy(3, 3, (phase(), phase(5))),
+        lambda call: calls.append(call) or (),
+    )
+    ops.announced = (Fault('x', 24, start=19), Fault('y', 28, start=25))
+    ops.advance(Fraction(18), ())
+    (call,) = calls
+    # Both holds expire at 27. The second cut cancels release. Escalation
+    # uses the original withdrawals at 21 and 22, so only 26..27 differs.
+    assert [(t, case[2]) for t, case in call.states] == [
+        (18, ()),
+        (26, (('g', 1),)),
+    ]
+
+
+def test_release_after_admission_retries_with_a_fresh_health_clock(monkeypatch):
+    work = task('os', 'b', 1, phases=(phase(down=True),))
+    ops, events = calendar(
+        Counts('ab', 2),
+        [plan('os', [work], (Row(start=5, end=9, period=None),), gate=('safe',))],
+        policy(1, hold=3),
+        lambda _: (),
+    )
+    seen = []
+
+    def check(request):
+        seen.append((request.time, bool(request.states[0][1][2])))
+        if any(case[2] for _, case in request.states):
+            return {'kind': 'gate'}
+
+    monkeypatch.setattr(ops, '_check', check)
+    cut = Fault('a', 5, start=1)
+    for t in (1, 2, 5, 8, 9):
+        ops.advance(Fraction(t), (cut,) if t < 5 else ())
+    assert seen == [(5, True), (5, True), (8, True), (8, False)]
+    assert [e.kind for e in events if e.instant == 8] == [
+        'health_end',
+        'task_start',
+        'health_broken',
+    ]
+    assert [e.kind for e in events if e.instant == 9] == ['task_end', 'health_restored']

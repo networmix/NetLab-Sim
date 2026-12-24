@@ -4,6 +4,11 @@
 
 ### Added
 
+- A campaign can change link `capacity` at completion. Lost circuits
+  reduce the installed rate. Gates check a reduction through the
+  horizon. A table capture reports `unsupported_capture_action` while
+  the installed rate differs from the original model.
+
 - Scheduled outages can give advance `notice`. Gates see announced cuts
   and repairs, and can admit preparation in time for a known repair.
   Each element gets an `outage_notice` event without resetting quiet time.
@@ -21,6 +26,16 @@
   before starting and use `phases: []` for work that leaves traffic up.
 
 ### Fixed
+
+- A gate checks a withdrawal that shifts traffic off a dropping target.
+  It skips states where the network would be the same without the work,
+  including the instant the last effect ends.
+- Waiting work can start as soon as a group recovers or its withdrawal
+  ends, even when the first admission attempt at that instant failed.
+
+- A gate follows withdrawals past an announced repair and stops when
+  only timer differences remain. An unrelated notice no longer makes a
+  replacement answer for a target that would stay down without it.
 
 - When a shutdown check returns work to the queue, Sim includes the
   full preparation time when scheduling the next attempt.
