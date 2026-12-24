@@ -3162,12 +3162,14 @@ def test_outage_at_zero_joins_each_run_case_as_in_the_static_case():
     # The static cases of the same causes have the same consequences.
     both, alone = n.ask(model, 's').studies
     assert model.links.address(both.cases.links.targets_at(1)) == ['l3']
-    assert both.cases.causes[1] == (
+    assert n.cause_labels(model, both.cases.causes[1]) == (
         ('rail1', 'path-a/rail[1]'),
         ('rail2', 'path-a/rail[2]'),
     )
     assert model.links.address(alone.cases.links.targets_at(0)) == []
-    assert alone.cases.causes[0] == (('rail1', 'path-a/rail[1]'),)
+    assert n.cause_labels(model, alone.cases.causes[0]) == (
+        ('rail1', 'path-a/rail[1]'),
+    )
 
 
 def test_running_gate_sees_a_cause_that_leaves_forwarding_unchanged():

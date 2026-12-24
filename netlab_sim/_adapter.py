@@ -713,7 +713,7 @@ class ModelNetwork:
         return value
 
     def check_weights(
-        self, state: NetworkState, at: SimTime, causes: Iterable[tuple[str, str]]
+        self, state: NetworkState, at: SimTime, cases: nm.Cases, case: int
     ) -> None:
         """Check next-hop entries at routers the demand can reach."""
         if not self.unweighted:
@@ -742,24 +742,25 @@ class ModelNetwork:
                 )
                 for wire, weight in sorted(wires, key=lambda pair: pair[0].row):
                     if (wire.row, node) in self.unweighted:
-                        self._refuse_weight(wire.row, node, at, causes)
+                        self._refuse_weight(wire.row, node, at, cases, case)
                     end = wire.b if wire.a == node else wire.a
                     if weight and end not in seen:
                         seen.add(end)
                         pending.append(end)
 
     def _refuse_weight(
-        self, row: int, node: int, at: SimTime, causes: Iterable[tuple[str, str]]
+        self, row: int, node: int, at: SimTime, cases: nm.Cases, case: int
     ) -> NoReturn:
         assert self.weights is not None and self.weight_place is not None
         router, links = self.nodes[node], self.request.model.links
         name, link = links.identity(row), links.addresses[row]
         shown = link if len(links.rows((link,))) == 1 else name
+        causes = nm.cause_labels(self.request.model, cases.causes[case])
         down = ', '.join(repr(element) for _, element in causes)
-        case = f' at {self.offset(at)} {self.time.unit}'
-        case += f' with {down} failed' if down else ''
+        when = f' at {self.offset(at)} {self.time.unit}'
+        when += f' with {down} failed' if down else ''
         _refuse(
-            f'router {router!r} has weights but none for its next hop {shown!r}{case}. '
+            f'router {router!r} has weights but none for its next hop {shown!r}{when}. '
             'Write one',
             self.weight_place,
             router,

@@ -228,7 +228,7 @@ def run(
                 row, carried = _run_one(
                     bound,
                     timed,
-                    study.cases.causes[timed.case],
+                    study.cases,
                     context,
                     digest,
                     f'study-{study_index}-run-{run_index}',
@@ -369,7 +369,7 @@ def _event_rows(events: tuple[Event, ...]) -> tuple[dict[str, nm.RecordValue], .
 def _run_one(
     model: ModelNetwork,
     timed: nm.TimedRun,
-    causes: tuple[tuple[str, str], ...],
+    cases: nm.Cases,
     context: dict[str, nm.RecordValue],
     digest: str,
     name: str,
@@ -572,7 +572,7 @@ def _run_one(
     start: SimTime = 0
     # Events at 0 replace this state before any time passes. The loop judges what they leave.
     if sim.env.peek() > start:
-        model.check_weights(sim.state, start, causes)
+        model.check_weights(sim.state, start, cases, timed.case)
     interval_state = sim.state
     report = interval_state.placement
     remaining = iter(sorted(captures))
@@ -609,7 +609,7 @@ def _run_one(
             current_report = sim.state.placement
             assert report is not None and current_report is not None
             model.check_repair(sim.state, current_report, tunnels)
-            model.check_weights(sim.state, instant, causes)
+            model.check_weights(sim.state, instant, cases, timed.case)
             placement_changed = previous.placement is not current_report
             if placement_changed or scheduler.changed_at == instant:
                 measure(start, instant)
