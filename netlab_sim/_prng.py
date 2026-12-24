@@ -29,16 +29,9 @@ _T = TypeVar('_T')
 _MASK = 0xFFFFFFFFFFFFFFFF
 
 
-def _field(value: bytes) -> bytes:
+def length_prefixed(value: bytes) -> bytes:
+    """A field that joins others without two sequences sharing an encoding."""
     return len(value).to_bytes(8, 'big') + value
-
-
-def _integer(value: int) -> bytes:
-    value = index(value)
-    magnitude = abs(value)
-    return bytes((value < 0,)) + _field(
-        magnitude.to_bytes((magnitude.bit_length() + 7) // 8, 'big')
-    )
 
 
 def _splitmix64(stream: int, counter: int) -> int:
@@ -112,12 +105,11 @@ class _Bank:
 class Prng:
     """A family of independent named streams under one base key.
 
-    ``Prng(key, counters=())`` creates a family, ``for_agent`` derives the key
-    from an agent's seeds, and ``restore(state)`` resumes a committed state
-    under its own key. ``stream(name)`` returns a handle that shares the
-    family's counters. Within one invocation the same name returns the same
-    handle, and getting a handle draws nothing. Names nest as length-delimited
-    paths, so ``stream('a/b')`` differs from ``stream('a').stream('b')``.
+    ``Prng(key, counters=())`` creates a family and ``restore(state)`` resumes
+    a committed state under its own key. ``stream(name)`` returns a handle that
+    shares the family's counters. Within one invocation the same name returns
+    the same handle, and getting a handle draws nothing. Names nest as
+    length-delimited paths, so ``stream('a/b')`` differs from ``stream('a').stream('b')``.
 
     ``getstate`` returns the restored object itself until something is drawn.
     Handles, and lists passed to ``shuffle``, belong to one invocation. The
@@ -156,33 +148,6 @@ class Prng:
         self._attach(key, _Bank(state))
         return self
 
-    @classmethod
-    def for_agent(
-        cls,
-        network_seed: int,
-        device_seed: int,
-        agent_name: str,
-        generation: int,
-    ) -> Prng:
-        """A fresh family keyed by an 8-byte BLAKE2b digest of the four fields.
-
-        Integers are a sign byte and a length-prefixed big-endian magnitude;
-        the name is length-prefixed UTF-8 without normalization. No two field
-        tuples share an encoding. The runtime keys a generation here until its
-        first publication and restores the committed state after that.
-        """
-        encoded = (
-            _integer(network_seed)
-            + _integer(device_seed)
-            + _field(agent_name.encode('utf-8'))
-            + _integer(generation)
-        )
-        key = int.from_bytes(
-            blake2b(encoded, digest_size=8, person=b'ngraph_sim.prng1').digest(),
-            'big',
-        )
-        return cls(key)
-
     def stream(self, name: str) -> Prng:
         """The handle for ``name`` nested under this one; creating it draws nothing."""
         if not isinstance(name, str):
@@ -194,7 +159,7 @@ class Prng:
             return child
         child = object.__new__(Prng)
         child._key = self._key
-        child._path = self._path + _field(name.encode('utf-8'))
+        child._path = self._path + length_prefixed(name.encode('utf-8'))
         child._bank = self._bank
         child._id = None
         child._children = None

@@ -8,9 +8,10 @@ from netlab_sim import _core as core
 from netlab_sim._model import derive
 from netlab_sim._model.network import Network
 from netlab_sim._model.state import NetworkState
+from netlab_sim._rounds import Pipeline
 from netlab_sim._runtime.agents import AgentRuntime
 from netlab_sim._runtime.events import EventBus, Stats
-from netlab_sim._runtime.pipeline import Pipeline, build_kinds, dirty_everything
+from netlab_sim._runtime.pipeline import build_kinds, dirty_everything
 from netlab_sim._runtime.timeline import Timeline
 from netlab_sim._runtime.transport import TransportRuntime
 
@@ -178,7 +179,7 @@ class Simulation:
         return self.env.call_at(time, lambda _: fn())
 
     def dirty_all(self) -> None:
-        dirty_everything(self.pipeline, self.network.state, self.env.now)
+        dirty_everything(self.pipeline, self.network, self.env.now)
 
     @property
     def state(self) -> NetworkState:

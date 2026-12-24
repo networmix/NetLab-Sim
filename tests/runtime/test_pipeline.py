@@ -7,8 +7,9 @@ import pytest
 from netlab_sim._core import Environment, Timeout
 from netlab_sim._model.network import Network
 from netlab_sim._model.state import StateDelta
+from netlab_sim._rounds import COALESCE, DEBOUNCE, Kind, Pipeline
 from netlab_sim._runtime import pipeline as coordinator
-from netlab_sim._runtime.pipeline import COALESCE, DEBOUNCE, Kind, Pipeline, build_kinds
+from netlab_sim._runtime.pipeline import build_kinds
 
 
 def pipeline(mode=DEBOUNCE, run=None):

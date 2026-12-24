@@ -7,8 +7,8 @@ from netlab_sim._model.contracts import STATIC
 from netlab_sim._model.interfaces import OperState, StateReason
 from netlab_sim._model.network import Network
 from netlab_sim._model.packets import PacketTemplate
+from netlab_sim._rounds import ConvergenceError
 from netlab_sim._runtime import Simulation
-from netlab_sim._runtime.pipeline import ConvergenceError
 from tests.model.test_flows import _loads
 from tests.model.test_network import build_diamond
 
@@ -202,7 +202,7 @@ def test_kind_that_dirties_itself_runs_again_in_a_successor_round():
     import dataclasses
 
     from netlab_sim._model.network import Network
-    from netlab_sim._runtime.pipeline import COALESCE, Kind, Pipeline
+    from netlab_sim._rounds import COALESCE, Kind, Pipeline
 
     net = Network()
     net.add_device('A')
@@ -241,9 +241,10 @@ def test_observer_failure_after_commit_does_not_re_execute_the_run():
     retry() has nothing to re-run and the committed state stands."""
     import dataclasses
 
+    from netlab_sim._exceptions import published_failure
     from netlab_sim._model import derive
-    from netlab_sim._model.network import Network, published_failure
-    from netlab_sim._runtime.pipeline import COALESCE, Kind, Pipeline
+    from netlab_sim._model.network import Network
+    from netlab_sim._rounds import COALESCE, Kind, Pipeline
 
     net = Network()
     net.add_device('R')

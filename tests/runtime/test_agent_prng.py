@@ -4,10 +4,9 @@ import pytest
 
 from netlab_sim._core import Environment
 from netlab_sim._model import contracts as c
-from netlab_sim._model.prng import Prng
 from netlab_sim._model.state import validate_admitted, validate_immutable
 from netlab_sim._runtime import Simulation
-from netlab_sim._runtime.agents import AgentBatchError
+from netlab_sim._runtime.agents import AgentBatchError, agent_prng
 from tests.runtime.inbox import deliver_now
 from tests.runtime.test_agents import Plugin, fixture
 
@@ -88,7 +87,7 @@ def test_reset_and_fresh_simulation_clear_all_streams():
 
     def callback(ctx):
         actual = (ctx.rng.random(), ctx.rng.stream('jitter').random())
-        expected = Prng.for_agent(0, ctx.config.seed, ctx.agent, ctx.generation)
+        expected = agent_prng(0, ctx.config.seed, ctx.agent, ctx.generation)
         assert actual == (expected.random(), expected.stream('jitter').random())
         observed.append((ctx.generation, actual))
         return c.AgentOutput()
@@ -126,7 +125,7 @@ def test_seed_edit_before_first_publication_is_honored():
     sim.network.device('r').configure(seed=7)
     assert node(sim).rng is None
     sim.settle()
-    expected = Prng.for_agent(0, 7, 'test', node(sim).generation)
+    expected = agent_prng(0, 7, 'test', node(sim).generation)
     assert values == [expected.random()]
     assert node(sim).rng == expected.getstate()
 
@@ -169,7 +168,7 @@ def test_seed_edit_after_idle_first_publication_keeps_the_committed_key():
     sim = fixture(Plugin(callback=callback))
     sim.settle()  # The first publication commits the key before any draw.
     seed = sim.state.devices['r'].config.seed
-    family = Prng.for_agent(0, seed, 'test', node(sim).generation)
+    family = agent_prng(0, seed, 'test', node(sim).generation)
     assert node(sim).rng == (family.getstate()[0], ())
     sim.network.device('r').configure(seed=seed + 5)
     draw = True
@@ -201,7 +200,7 @@ def test_rejected_run_then_seed_edit_continues_the_family_until_reset():
     fail = False
     sim.pipeline.retry()
     sim.settle()
-    family = Prng.for_agent(0, seed, 'test', first.generation)
+    family = agent_prng(0, seed, 'test', first.generation)
     one, two = family.random(), family.random()
     assert [value for _, value in values] == [one, two, two]
     sim.agents.reset_agent('r', 'test')
@@ -209,7 +208,7 @@ def test_rejected_run_then_seed_edit_continues_the_family_until_reset():
     sim.settle()
     generation = node(sim).generation
     assert generation != first.generation
-    fresh = Prng.for_agent(0, seed + 1, 'test', generation)
+    fresh = agent_prng(0, seed + 1, 'test', generation)
     assert values[-1] == (generation, fresh.random())
     assert node(sim).rng == fresh.getstate()
 
@@ -227,7 +226,7 @@ def test_restart_adopts_the_current_network_seed_for_the_new_generation():
     sim.network.seed = 42  # Ignored by the committed generation...
     _tick(sim)
     generation = node(sim).generation
-    family = Prng.for_agent(0, seed, 'test', generation)
+    family = agent_prng(0, seed, 'test', generation)
     assert [v for g, v in values if g == generation] == [
         family.random(),
         family.random(),
@@ -238,5 +237,5 @@ def test_restart_adopts_the_current_network_seed_for_the_new_generation():
     assert restarted != generation
     assert values[-1] == (
         restarted,
-        Prng.for_agent(42, seed, 'test', restarted).random(),
+        agent_prng(42, seed, 'test', restarted).random(),
     )

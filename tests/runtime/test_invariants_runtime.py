@@ -2,13 +2,14 @@
 
 import inspect
 
+from netlab_sim import _rounds
 from netlab_sim._core import DEFERRED, NORMAL, Environment, Event
-from netlab_sim._runtime import events, pipeline
+from netlab_sim._runtime import events
 
 
 def _event_subclasses():
     found = []
-    for module in (pipeline, events):
+    for module in (_rounds, events):
         for _, cls in inspect.getmembers(module, inspect.isclass):
             if issubclass(cls, Event) and cls.__module__ == module.__name__:
                 found.append(cls)
@@ -18,7 +19,7 @@ def _event_subclasses():
 def test_runtime_event_types_declare_slots_and_set_every_slot():
     env = Environment()
     instances = [
-        pipeline.StageEvent(env, DEFERRED, 0, lambda e: None, 0, 0.0, 0),
+        _rounds.StageEvent(env, DEFERRED, 0, lambda e: None, 0, 0.0, 0),
         events._Delivery(env, lambda e: None, None),
     ]
     covered = {type(i) for i in instances}
@@ -32,6 +33,6 @@ def test_runtime_event_types_declare_slots_and_set_every_slot():
 
 
 def test_band_constants():
-    assert NORMAL < DEFERRED < pipeline.ROUND_END < events.SETTLED
+    assert NORMAL < DEFERRED < _rounds.ROUND_END < events.SETTLED
     # One settle priority, defined where deliveries are scheduled.
-    assert not hasattr(pipeline, 'SETTLED')
+    assert not hasattr(_rounds, 'SETTLED')

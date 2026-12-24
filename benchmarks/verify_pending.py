@@ -16,11 +16,12 @@ import statistics
 import sys
 import time
 
+from netlab_sim import _rounds
 from netlab_sim._core import Environment
 from netlab_sim._model.lpm import FrozenPrefixTable
 from netlab_sim._model.network import Network
 from netlab_sim._model.state import FloatArray, PMap
-from netlab_sim._runtime import pipeline, simulation
+from netlab_sim._runtime import simulation
 
 
 def freeze(value):
@@ -60,8 +61,8 @@ def isolated(n):
         calls += len(entities)
         return state
 
-    kind = pipeline.Kind(0, pipeline.DEBOUNCE, run, lambda d, s: set())
-    pipe = pipeline.Pipeline(env, net, [kind])
+    kind = _rounds.Kind(0, _rounds.DEBOUNCE, run, lambda d, s: set())
+    pipe = _rounds.Pipeline(env, net, [kind])
     for i in range(n):
         pipe.schedule_entity(kind, i, i + 1, 0)
     start = time.perf_counter()

@@ -56,14 +56,15 @@ from __future__ import annotations
 import math
 from collections import deque
 from dataclasses import dataclass, fields, replace
+from hashlib import blake2b
+from operator import index
 from typing import TYPE_CHECKING, Any
 
 from netlab_sim._core import Call, SimTime
+from netlab_sim._exceptions import mark_published
 from netlab_sim._model import contracts as c
 from netlab_sim._model import derive, interfaces, nht, routing, srv6
 from netlab_sim._model.addressing import MacAddress
-from netlab_sim._model.network import mark_published
-from netlab_sim._model.prng import Prng
 from netlab_sim._model.state import (
     NetworkState,
     PMap,
@@ -71,7 +72,8 @@ from netlab_sim._model.state import (
     validate_admitted,
     validate_immutable,
 )
-from netlab_sim._runtime.pipeline import COALESCE, Kind
+from netlab_sim._prng import Prng, length_prefixed
+from netlab_sim._rounds import COALESCE, Kind
 from netlab_sim._runtime.subscriptions import SubscriptionIndex
 
 if TYPE_CHECKING:
@@ -194,6 +196,34 @@ class AgentInboxOverflow(RuntimeError):
         )
 
 
+def _integer(value: int) -> bytes:
+    value = index(value)
+    magnitude = abs(value)
+    return bytes((value < 0,)) + length_prefixed(
+        magnitude.to_bytes((magnitude.bit_length() + 7) // 8, 'big')
+    )
+
+
+def agent_prng(
+    network_seed: int, device_seed: int, agent_name: str, generation: int
+) -> Prng:
+    """A fresh family keyed by an 8-byte BLAKE2b digest of the four fields.
+
+    Integers are a sign byte and a length-prefixed big-endian magnitude;
+    the name is length-prefixed UTF-8 without normalization. No two field
+    tuples share an encoding. The runtime keys a generation here until its
+    first publication and restores the committed state after that.
+    """
+    encoded = (
+        _integer(network_seed)
+        + _integer(device_seed)
+        + length_prefixed(agent_name.encode('utf-8'))
+        + _integer(generation)
+    )
+    digest = blake2b(encoded, digest_size=8, person=b'ngraph_sim.prng1').digest()
+    return Prng(int.from_bytes(digest, 'big'))
+
+
 class AgentRuntime:
     def __init__(self, sim: Simulation) -> None:
         self.sim = sim
@@ -218,6 +248,7 @@ class AgentRuntime:
             self._delay,
             after_run=self._after_run,
             park_retries=True,
+            name='agent',
         )
         # Bind every subscription before preparing the network can queue work.
         for device, name in sorted(sim.network.agents):
@@ -589,7 +620,7 @@ class AgentRuntime:
         rng = (
             Prng.restore(node.rng)
             if node.rng is not None
-            else Prng.for_agent(
+            else agent_prng(
                 self.sim.network.seed, dev.config.seed, name, node.generation
             )
         )

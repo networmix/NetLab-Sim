@@ -18,6 +18,7 @@ from fractions import Fraction
 from typing import Any, Callable, Iterable, Iterator, Sequence, TypeVar
 
 from netlab_sim._core import SimTime
+from netlab_sim._exceptions import mark_published, published_failure
 from netlab_sim._model import derive, routing, srv6
 from netlab_sim._model.addressing import LOCAL_ADMIN_BASE, AddressFamily, mac_from_index
 from netlab_sim._model.contracts import (
@@ -298,20 +299,6 @@ class _Edits:
             ),
         )
         return canon(self.base, candidate)
-
-
-def mark_published(error: BaseException) -> None:
-    """Mark *error* as raised by an observer after the commit was published:
-    the new root stands and the work that produced it is consumed."""
-    try:
-        error.netlab_sim_published = True  # type: ignore[attr-defined]
-    except Exception:  # pragma: no cover - exotic exception types
-        pass
-
-
-def published_failure(error: BaseException) -> bool:
-    """Whether *error* came from an observer after a successful publication."""
-    return bool(getattr(error, 'netlab_sim_published', False))
 
 
 def _members(where: str, members: object) -> list[str]:
@@ -1377,4 +1364,4 @@ def _fnv1a(text: str) -> int:
     return h
 
 
-__all__ = ['Network', 'RouteSource', 'DeltaHook', 'mark_published', 'published_failure']
+__all__ = ['Network', 'RouteSource', 'DeltaHook']

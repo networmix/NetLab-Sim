@@ -49,8 +49,8 @@
 - Runs with demand profiles reuse recent placements for identical offers
   on unchanged forwarding, with bounded storage per run.
 
-- The time queue and work admission rules can run independently of
-  the network and routing agents.
+- The time queue, repeated recomputation, random streams and work
+  admission rules can run independently of the network and routing agents.
 
 - The time calendar applies simultaneous work completions, repairs and
   new faults together before health and admission decisions.

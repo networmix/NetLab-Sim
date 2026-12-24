@@ -1,6 +1,6 @@
 # Agent random streams
 
-[The agent generator](../../netlab_sim/_model/prng.py) implements `Prng`, version 1. Every stream is
+[The agent generator](../../netlab_sim/_prng.py) implements `Prng`, version 1. Every stream is
 [SplitMix64](https://prng.di.unimi.it/splitmix64.c) (Steele, Lea and Flood,
 [2014](https://doi.org/10.1145/2714064.2660195)): word n of a stream is the
 reference generator seeded with the stream id after n increments, and counters
@@ -28,7 +28,9 @@ a run that draws nothing reuses the committed state object. A rejected run
 commits nothing.
 
 The API is `random`, `uniform`, `randrange`, `randint`, `choice`, `sample`,
-`shuffle`, `getrandbits`, `stream`, `getstate`, `restore` and `for_agent`.
+`shuffle`, `getrandbits`, `stream`, `getstate` and `restore`.
+`agent_prng` in the [agent runtime](../../netlab_sim/_runtime/agents.py)
+derives the family key.
 Rejection sampling avoids modulo bias. Drawing k samples uses a sparse
 Fisher-Yates shuffle with O(k) extra space. Other `random.Random` methods raise `AttributeError`. Handles and
 their counters belong to one invocation; only tuples of ints enter the tree.

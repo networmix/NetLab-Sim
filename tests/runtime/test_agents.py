@@ -422,7 +422,7 @@ def test_timers_reset_removal_and_stale_generation(monkeypatch):
 
 
 def test_same_time_loop_and_positive_delay_event_budget():
-    from netlab_sim._runtime.pipeline import ConvergenceError
+    from netlab_sim._rounds import ConvergenceError
     from netlab_sim._runtime.simulation import BudgetExceeded
 
     loop = Plugin(paths=(('agents', 'test', 'state'),))

@@ -425,7 +425,7 @@ planned work, not a fault of the current API.
   golden vectors, one counter per declared stream persisted across accepted
   runs and advanced only when drawn, stream keys from a fixed encoding hashed
   with BLAKE2b, every counter restored on a rejected run. The implementation is
-  `netlab_sim/_model/prng.py`; its design and evidence are in the
+  `netlab_sim/_prng.py`; its design and evidence are in the
   [agent random streams note](../history/s0-w3-prng.md).
 
 Run the agent and transport tests. Also check random draws in a run

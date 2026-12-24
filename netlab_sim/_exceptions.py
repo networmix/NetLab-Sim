@@ -25,3 +25,17 @@ class Interrupt(Exception):
     def cause(self) -> Any:
         """The cause of the interrupt, or ``None``."""
         return self.args[0]
+
+
+def mark_published(error: BaseException) -> None:
+    """Mark *error* as raised by an observer after the commit was published:
+    the new root stands and the work that produced it is consumed."""
+    try:
+        error.netlab_sim_published = True  # type: ignore[attr-defined]
+    except Exception:  # pragma: no cover - exotic exception types
+        pass
+
+
+def published_failure(error: BaseException) -> bool:
+    """Whether *error* came from an observer after a successful publication."""
+    return bool(getattr(error, 'netlab_sim_published', False))

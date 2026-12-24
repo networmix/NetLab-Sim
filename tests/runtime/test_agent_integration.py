@@ -9,10 +9,10 @@ from dataclasses import dataclass, field, replace
 import pytest
 
 from netlab_sim._core import Environment
+from netlab_sim._exceptions import published_failure
 from netlab_sim._model import contracts as c
 from netlab_sim._model import nht
 from netlab_sim._model.addressing import MacAddress
-from netlab_sim._model.network import published_failure
 from netlab_sim._model.routing import Nexthop, ResolutionPolicy, Route
 from netlab_sim._model.state import PMap, validate_immutable
 from netlab_sim._runtime.agents import AgentBatchError, AgentRuntime

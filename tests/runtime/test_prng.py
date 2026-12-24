@@ -10,8 +10,9 @@ from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
-from netlab_sim._model.prng import Prng, _splitmix64
 from netlab_sim._model.state import validate_admitted, validate_immutable
+from netlab_sim._prng import Prng, _splitmix64
+from netlab_sim._runtime.agents import agent_prng
 
 
 def test_splitmix64_reference_known_answers():
@@ -27,7 +28,7 @@ def test_splitmix64_reference_known_answers():
 
 
 def test_v1_seed_encoding_and_public_known_answers():
-    rng = Prng.for_agent(1, -2, 'a:β', 3)
+    rng = agent_prng(1, -2, 'a:β', 3)
     assert rng.VERSION == 1
     assert [rng.getrandbits(64) for _ in range(4)] == [
         16440846219140366713,
@@ -47,14 +48,14 @@ def test_v1_seed_encoding_and_public_known_answers():
         key,
         ((9432525448728321128, 4), (15117691806246290744, 4)),
     )
-    assert Prng.for_agent(1, -2, 'a:β', 3).getstate() == (key, ())
+    assert agent_prng(1, -2, 'a:β', 3).getstate() == (key, ())
 
 
 def test_each_seed_field_and_name_path_is_distinct():
     seeds = [(1, 2, 'agent', 3), (-1, 2, 'agent', 3), (1, -2, 'agent', 3)]
     seeds += [(1, 2, 'Agent', 3), (1, 2, 'agent', 4), (12, 3, 'agent', 4)]
     seeds += [(1, 23, 'agent', 4), (1 << 200, 2, 'agent', 3)]
-    assert len({Prng.for_agent(*seed).getrandbits(64) for seed in seeds}) == len(seeds)
+    assert len({agent_prng(*seed).getrandbits(64) for seed in seeds}) == len(seeds)
     rng = Prng(0)
     streams = [rng, rng.stream(''), rng.stream('a/b'), rng.stream('a').stream('b')]
     streams += [rng.stream('ab').stream('c'), rng.stream('a').stream('bc')]
@@ -308,19 +309,19 @@ def test_invalid_key_or_version():
 
 
 def test_restore_resumes_by_key_alone():
-    original = Prng.for_agent(1, 2, 'agent', 3)
+    original = agent_prng(1, 2, 'agent', 3)
     original.random()
     original.stream('jitter').getrandbits(96)
     state = original.getstate()
     resumed = Prng.restore(state)
-    reference = Prng.for_agent(1, 2, 'agent', 3)
+    reference = agent_prng(1, 2, 'agent', 3)
     reference.random()
     reference.stream('jitter').getrandbits(96)
     assert resumed.random() == reference.random()
     assert resumed.stream('jitter').random() == reference.stream('jitter').random()
     assert resumed.getstate() == reference.getstate()
-    assert state[0] == Prng.for_agent(1, 2, 'agent', 3).getstate()[0]
-    assert state[0] != Prng.for_agent(1, 3, 'agent', 3).getstate()[0]
+    assert state[0] == agent_prng(1, 2, 'agent', 3).getstate()[0]
+    assert state[0] != agent_prng(1, 3, 'agent', 3).getstate()[0]
 
 
 def test_randbelow_rejects_non_positive_bounds_without_drawing():
@@ -345,11 +346,12 @@ def test_independent_instances_are_thread_local():
 def test_subprocess_hash_seed_does_not_change_streams():
     script = """
 import json
-from netlab_sim._model.prng import Prng
+from netlab_sim._prng import Prng
+from netlab_sim._runtime.agents import agent_prng
 state = None
 values = []
 for run in range(3):
-    r = Prng.for_agent(17, -9, 'module:β', 2) if state is None else Prng.restore(state)
+    r = agent_prng(17, -9, 'module:β', 2) if state is None else Prng.restore(state)
     values.append([r.random(), r.randrange(-10, 12, 3), r.choice('abc'),
                    r.sample(range(30), 4), r.getrandbits(101),
                    r.stream('jitter').uniform(1, 5)])

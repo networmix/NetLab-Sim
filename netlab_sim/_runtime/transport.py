@@ -68,6 +68,7 @@ from netlab_sim._model.state import (
     diff_pmap,
     validate_immutable,
 )
+from netlab_sim._rounds import COALESCE, Kind
 from netlab_sim._runtime.channels import (
     Wire,
     configured,
@@ -78,7 +79,6 @@ from netlab_sim._runtime.channels import (
     source_address,
     wires,
 )
-from netlab_sim._runtime.pipeline import COALESCE, Kind
 
 if TYPE_CHECKING:
     from netlab_sim._runtime.simulation import Simulation
@@ -259,7 +259,9 @@ class TransportRuntime:
 
     def __init__(self, sim: Simulation, *, down_retention: int = 64) -> None:
         self.sim = sim
-        self._kind = Kind(derive.TRANSPORT, COALESCE, self._run, self.affected)
+        self._kind = Kind(
+            derive.TRANSPORT, COALESCE, self._run, self.affected, name='transport'
+        )
         self._channels: dict[tuple[str, str, int, str, int], deque[_Datagram]] = {}
         self._owners: dict[
             tuple[str, str, int], set[tuple[str, str, int, str, int]]
