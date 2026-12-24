@@ -163,11 +163,7 @@ class Simulation:
     def run_until(self, time: core.SimTime) -> None:
         if time > self.env.now:
             # The urgent horizon marker also advances an otherwise idle clock.
-            from netlab_sim._runtime.pipeline import StageEvent
-
-            StageEvent(
-                self.env, core.URGENT, time - self.env.now, lambda _: None, -1, time, 0
-            )
+            self.env.call_at(time, lambda _: None, core.URGENT)
             while self.env.peek() < time:
                 self._step()
             self._step()  # horizon marker, before NORMAL/DEFERRED work at time
@@ -177,15 +173,9 @@ class Simulation:
         while self.env.peek() != float('inf'):
             self._step()
 
-    def at(self, time: core.SimTime, fn: Callable[[], Any]) -> core.Event:
+    def at(self, time: core.SimTime, fn: Callable[[], Any]) -> core.Call:
         """Schedule an operation at *time* (a NORMAL event)."""
-        delay = time - self.env.now
-        if delay < 0:
-            raise ValueError('cannot schedule in the past')
-        ev = core.Timeout(self.env, delay)
-        assert ev.callbacks is not None
-        ev.callbacks.append(lambda e: fn())
-        return ev
+        return self.env.call_at(time, lambda _: fn())
 
     def dirty_all(self) -> None:
         dirty_everything(self.pipeline, self.network.state, self.env.now)

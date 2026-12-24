@@ -464,8 +464,6 @@ def test_agent_lifecycle_mid_session_cleans_old_incarnation(device, operation):
         assert not entries(sim, device, c.TimerFired)
         assert observations(sim, device)[0].initial
     assert sim.transport.budget()['queued_messages'] == 0
-    assert sim.transport.budget()['stale_events'] == 0
-    assert sim.agents.budget()['stale_timer_events'] == 0
     validate_immutable(sim.state)
 
 

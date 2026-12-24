@@ -418,8 +418,7 @@ def test_timers_reset_removal_and_stale_generation(monkeypatch):
     assert sim.agents.budget()['agents'] == 0
     assert sim.agents.budget()['armed_timers'] == 0
     assert not deliver_now(sim, 'r', 'test', c.TimerFired(3, 'gone'))
-    sim.run_until(10)
-    assert sim.agents.budget()['scheduled_timer_events'] == 0
+    assert sim.env.peek() == float('inf')
 
 
 def test_same_time_loop_and_positive_delay_event_budget():
@@ -663,9 +662,8 @@ def test_timer_rearm_cancel_and_compaction():
         outputs[:] = [c.TimerOp('t', 20 + index)]
         deliver_now(sim, 'r', 'test', c.Delivery(0, index, connection=1))
         sim.settle()
-    budget = sim.agents.budget()
-    assert budget['armed_timers'] == 1
-    assert budget['scheduled_timer_events'] <= 64
+    assert sim.agents.budget()['armed_timers'] == 1
+    assert len(sim.env._queue) <= 64
     outputs[:] = [c.TimerOp('t')]
     deliver_now(sim, 'r', 'test', c.Delivery(0, 'cancel', connection=1))
     sim.settle()

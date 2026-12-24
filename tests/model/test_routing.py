@@ -115,7 +115,7 @@ def routing_fingerprints(kind):
             (
                 'f8472dab530cfa9108d7159e1d4b1e3f8da91df5fbe87bf4a8a81c744f3d71bb',
                 '2da5c49ade09c5a47a378bb4189c406cf2361f3662f6aeef8f885a07dcf89081',
-                '853afb7d4b4ce1fee1067197b8d141233eae1f46e81efbd4b6819c7e08910a58',
+                '92ee721236bb865f9738f9e11e7244c85a0dcb37cef649bf91e295d595233c27',
             ),
         ),
         (
@@ -124,7 +124,7 @@ def routing_fingerprints(kind):
                 'd561a9ad210cc36feb1492809a0fc48c505a492b504ea862400590f5d0b28baa',
                 'fcc1001bbd1599c8b83658212a85e94f9ba969da09b59a1d62c9be388fa6cbfd',
                 # L3 publishes ready interface eligibility before each SPF commit.
-                '473cb732ead8084f2b3ae43d28de1fb972cc9bd8b8ac0494c1117fd1899cdb7b',
+                '87ac790c9cad1528d42a0a3ebeb10a7e00e7afdda4cb8466f96b1170261fb81e',
             ),
         ),
     ],

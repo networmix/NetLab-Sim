@@ -355,7 +355,7 @@ def test_a_class_without_a_path_is_dropped_at_the_head():
     assert bulk['loss'] == {'no_route': 40}
 
 
-def test_a_router_that_restarts_waits_for_the_next_cycle():
+def restart():
     """X sends to R by way of E1, which is off from 0 to 5000."""
     doc = document(horizon=100000)
     del doc['demands']['bulk'], doc['demands']['x1']
@@ -365,7 +365,11 @@ def test_a_router_that_restarts_waits_for_the_next_cycle():
     doc['questions']['loss']['outages'] = [
         {'failures': 'off', 'start': 0, 'end': 5000},
     ]
-    run, controller = ask(doc)
+    return doc
+
+
+def test_a_router_that_restarts_waits_for_the_next_cycle():
+    run, controller = ask(restart())
     assert [request.cycle for request in controller.asked] == [0]
     (cycle,) = events(run, 'tunnels_installed')
     assert (cycle['cycle'], cycle['instant'], cycle['removed']) == (1, 31050, ())
@@ -374,6 +378,20 @@ def test_a_router_that_restarts_waits_for_the_next_cycle():
         ('E1', 'R', 'P2-E1 R-P2'),
     ]
     assert volumes(run) == {'gold': 40 * 31050}
+
+
+def test_the_event_budget_has_one_boundary_with_a_controller():
+    # The last event is the read at 90000. Four cancelled timers are not counted.
+    stops = {}
+    for budget in (116, 117, 118):
+        run, _ = ask(restart(), event_budget=budget)
+        stops[budget] = run.run['status'], run.covered
+        assert volumes(run) == {'gold': 40 * 31050}
+    assert stops == {
+        116: ('budget_exceeded', (0, 90000)),
+        117: ('converged', (0, 100000)),
+        118: ('converged', (0, 100000)),
+    }
 
 
 def long_ring():

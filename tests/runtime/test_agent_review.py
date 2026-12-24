@@ -13,7 +13,6 @@ from netlab_sim._model.network import published_failure
 from netlab_sim._model.routing import Nexthop, Route
 from netlab_sim._model.state import NetworkState, PMap, StateDelta
 from netlab_sim._runtime import agents
-from netlab_sim._runtime import agents as agents_module
 from netlab_sim._runtime.events import Stats
 from netlab_sim._runtime.pipeline import ConvergenceError
 from netlab_sim._runtime.simulation import Simulation
@@ -494,15 +493,15 @@ def test_timer_finalization_failure_does_not_skip_other_outboxes(monkeypatch):
         )
 
     sim = fixture(*(Plugin(c.ClientId(name), callback=callback) for name in ('a', 'b')))
-    timeout = agents_module.Timeout
+    call_at = sim.env.call_at
 
-    def fail_once(env, delay, *args, **kwargs):
-        attempts.append(delay)
+    def fail_once(time, *args):
+        attempts.append(time)
         if len(attempts) == 1:
             raise RuntimeError('timer creation')
-        return timeout(env, delay, *args, **kwargs)
+        return call_at(time, *args)
 
-    monkeypatch.setattr(agents_module, 'Timeout', fail_once)
+    monkeypatch.setattr(sim.env, 'call_at', fail_once)
     monkeypatch.setattr(
         sim.transport, 'send_message', lambda *args: sent.append(args[-1].payload)
     )

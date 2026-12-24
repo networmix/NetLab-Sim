@@ -515,6 +515,23 @@ def test_the_event_budget_has_one_boundary_with_agents():
     }
 
 
+def test_cancelled_timers_do_not_use_the_event_budget():
+    # The repair and the second cut cancel three timers before the last table.
+    net, outages, drains, settings, total, spans = CASES['repair and second cut']
+    doc = document(net, outages, drains, **settings)
+    stops = {}
+    for budget in (84, 85, 86):
+        study = solve(doc, event_budget=budget)
+        stops[budget] = study.runs[-1].run['status'], study.runs[-1].covered
+        if budget > 84:
+            assert losses(study) == (total, spans)
+    assert stops == {
+        84: ('budget_exceeded', (0, 691)),
+        85: ('converged', (0, 1000)),
+        86: ('converged', (0, 1000)),
+    }
+
+
 def test_sessions_and_tables_of_the_warm_up_are_not_part_of_the_answer():
     study = solve(document(FABRIC))
     (row,) = study.runs

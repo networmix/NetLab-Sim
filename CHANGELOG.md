@@ -69,6 +69,9 @@
   several works at once. Static checks now receive the distinct
   projected cases in `GateRequest.states` and identify each blocking check
   by its projected time. See [maintenance and gates](docs/reference.md#maintenance-and-gates).
+- `event_budget` no longer counts timers and deliveries that were cancelled
+  before their time. A run under a budget can cover more of its horizon.
+  Runs that stay within the budget give the same answers.
 - The internal study executor (`netlab_sim._study`) and its own failure
   and maintenance types are gone. Time questions never used them.
 

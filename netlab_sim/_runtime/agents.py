@@ -58,7 +58,7 @@ from collections import deque
 from dataclasses import dataclass, fields, replace
 from typing import TYPE_CHECKING, Any
 
-from netlab_sim._core import SimTime, Timeout
+from netlab_sim._core import Call, SimTime
 from netlab_sim._model import contracts as c
 from netlab_sim._model import derive, interfaces, nht, routing, srv6
 from netlab_sim._model.addressing import MacAddress
@@ -207,10 +207,7 @@ class AgentRuntime:
         self._inbox_counts: dict[tuple[str, str, int], list[int]] = {}
         self._causes: dict[tuple[str, str, int], set[c.Cause]] = {}
         self._captures: dict[tuple[str, str, int], _Capture] = {}
-        self._timers: dict[tuple[str, str, int], dict[str, tuple[SimTime, int]]] = {}
-        self._timer_ticket = 0
-        self._armed_count = 0
-        self._timer_events: dict[int, Any] = {}
+        self._timers: dict[tuple[str, str, int], dict[str, tuple[SimTime, Call]]] = {}
         self._published: list[tuple[tuple[str, str, int], c.AgentOutput, tuple]] = []
         self._rejections: list[AgentRejection] = []
         self._kind = Kind(
@@ -923,10 +920,6 @@ class AgentRuntime:
                 self._publish_timer(key, timer, now)
             except Exception as error:
                 errors.append(error)
-        try:
-            self._compact_timers()
-        except Exception as error:
-            errors.append(error)
         # The outbox is published exactly once, after the commit: a transport
         # error is a post-publication error and never replays the receipt.
         transport = self.sim.transport
@@ -953,62 +946,30 @@ class AgentRuntime:
     ) -> None:
         armed = self._timers.setdefault(key, {})
         if timer.delay is None:
-            if armed.pop(timer.name, None) is not None:
-                self._armed_count -= 1
+            old = armed.pop(timer.name, None)
+            if old is not None:
+                old[1].cancel()
         else:
             target = _future(now, timer.delay)
-            self._timer_ticket += 1
-            ticket = self._timer_ticket
-            # Create the event before changing the armed timer, so a failure
+            # Create the call before changing the armed timer, so a failure
             # here cannot leave an unserviceable armed entry.
-            event = Timeout(self.sim.env, target - now)
-            assert event.callbacks is not None
-            event.callbacks.append(
-                lambda _, k=key, n=timer.name, t=ticket: self._fire(k, n, t)
+            call = self.sim.env.call_at(
+                target, lambda _, k=key, n=timer.name: self._fire(k, n)
             )
-            self._timer_events[ticket] = event
-            if timer.name not in armed:
-                self._armed_count += 1
-            armed[timer.name] = (target, ticket)
+            old = armed.get(timer.name)
+            if old is not None:
+                old[1].cancel()
+            armed[timer.name] = (target, call)
 
-    def _fire(self, key: tuple[str, str, int], name: str, ticket: int) -> None:
-        self._timer_events.pop(ticket, None)
-        armed = self._timers.get(key, {})
-        entry = armed.get(name)
-        if entry is None or entry[1] != ticket or self.generation(*key[:2]) != key[2]:
-            return
+    def _fire(self, key: tuple[str, str, int], name: str) -> None:
+        armed = self._timers[key]
         del armed[name]
-        self._armed_count -= 1
         if not armed:
-            self._timers.pop(key, None)
+            del self._timers[key]
         if not self.deliver(
             key[0], key[1], c.TimerFired(self.sim.env.now, name, key[2])
         ):
             raise RuntimeError(f'timer inbox overflow: {key[:2]}/{name}')
-
-    def _compact_timers(self) -> None:
-        if len(self._timer_events) <= max(64, 2 * self._armed_count):
-            return
-        live = {
-            ticket for armed in self._timers.values() for _, ticket in armed.values()
-        }
-        # Remove only our lazy timer events, preserving the engine's ordering.
-        from heapq import heapify
-
-        stale = {
-            id(event)
-            for ticket, event in self._timer_events.items()
-            if ticket not in live
-        }
-        self.sim.env._queue[:] = [
-            entry for entry in self.sim.env._queue if id(entry[3]) not in stale
-        ]
-        heapify(self.sim.env._queue)
-        self._timer_events = {
-            ticket: event
-            for ticket, event in self._timer_events.items()
-            if ticket in live
-        }
 
     def _cancel(self, device: str, name: str, generation: int) -> None:
         entity = (device, name)
@@ -1019,7 +980,8 @@ class AgentRuntime:
         self._inbox_counts.pop(key, None)
         self._causes.pop(key, None)
         self._captures.pop(key, None)
-        self._armed_count -= len(self._timers.pop(key, {}))
+        for _, call in self._timers.pop(key, {}).values():
+            call.cancel()
         self._kind.pending.pop(entity, None)
         assert self._kind.parked is not None
         self._kind.parked.pop(entity, None)
@@ -1027,7 +989,6 @@ class AgentRuntime:
             entries.pop(entity, None)
         self._kind._compact()
         self.sim.pipeline.successor.get(derive.AGENT, set()).discard(entity)
-        self._compact_timers()
         self.sim.transport.cancel_agent(*key)
 
     def reset_agent(self, device: str, name: str, *, purge: bool = False) -> None:
@@ -1083,7 +1044,6 @@ class AgentRuntime:
         self.sim.network.update(apply, ('reset_agent', device, name))
 
     def budget(self) -> dict[str, Any]:
-        armed = self._armed_count
         deadlines = {deadline for deadline, _ in self._kind.pending.values()}
         scheduled = [
             (time, gen)
@@ -1100,9 +1060,7 @@ class AgentRuntime:
             'pending_runs': len(self._kind.pending),
             'parked_runs': len(self._kind.parked or ()),
             'inbox_entries': sum(map(len, self._inboxes.values())),
-            'armed_timers': armed,
-            'scheduled_timer_events': len(self._timer_events),
-            'stale_timer_events': len(self._timer_events) - armed,
+            'armed_timers': sum(map(len, self._timers.values())),
             'scheduled_runs': len(scheduled),
             'live_run_events': live_runs,
             'stale_run_events': len(scheduled) - live_runs,

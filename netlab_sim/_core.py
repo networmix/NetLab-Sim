@@ -6,7 +6,7 @@ Environment, Event, Timeout, Process, and condition types (AllOf, AnyOf).
 from __future__ import annotations
 
 from fractions import Fraction
-from heapq import heappop, heappush
+from heapq import heapify, heappop, heappush
 from itertools import count
 from typing import Any, Callable, Generator, Iterable, Iterator
 
@@ -219,6 +219,26 @@ class Timeout(Event):
 
     def _desc(self) -> str:
         return f'Timeout({self._delay})'
+
+
+class Call(Event):
+    """A callback at an exact time, made by :meth:`Environment.call_at`."""
+
+    __slots__ = ()
+
+    def __init__(self, env: Environment, callback: EventCallback) -> None:
+        self.env = env
+        self.callbacks: list[EventCallback] | None = [callback]
+        self._triggered = True
+        self._value = None
+        self._ok = True
+        self._defused = False
+
+    def cancel(self) -> None:
+        """Drop the callback. No effect on a call that ran or was cancelled."""
+        if self.callbacks is not None:
+            self.callbacks = None
+            self.env._drop_call()
 
 
 # ---------------------------------------------------------------------------
@@ -575,6 +595,7 @@ class Environment:
         self._queue: list[tuple[SimTime, EventPriority, int, Event]] = []
         self._eid = count()
         self._active_proc: Process | None = None
+        self._cancelled = 0  # cancelled calls still in the queue
 
     @property
     def now(self) -> SimTime:
@@ -600,12 +621,50 @@ class Environment:
             (self._now + delay, priority, next(self._eid), event),
         )
 
+    def call_at(
+        self,
+        time: SimTime,
+        callback: EventCallback,
+        priority: EventPriority = NORMAL,
+    ) -> Call:
+        """Run *callback* at *time*, exactly, unless the call is cancelled.
+
+        Calls keep the order of all events: time, priority, then the order
+        in which they were scheduled. A cancelled call is never dispatched.
+        """
+        # ``not now <= time`` also rejects NaN, which would corrupt heap order.
+        if not self._now <= time < Infinity:
+            raise ValueError(f'cannot schedule a call in the past or at {time!r}')
+        call = Call(self, callback)
+        heappush(self._queue, (time, priority, next(self._eid), call))
+        return call
+
+    def _drop_call(self) -> None:
+        self._cancelled += 1
+        queue = self._queue
+        if self._cancelled >= 64 and 2 * self._cancelled > len(queue):
+            # In place: run() holds the list. Live entries keep their order.
+            queue[:] = [entry for entry in queue if entry[3].callbacks is not None]
+            heapify(queue)
+            self._cancelled = 0
+
+    def _skip(self) -> None:
+        """Remove cancelled calls from the head of the queue."""
+        queue = self._queue
+        while queue and queue[0][3].callbacks is None:
+            heappop(queue)
+            self._cancelled -= 1
+
     def peek_priority(self) -> EventPriority | None:
         """Priority of the next event, or ``None`` when the queue is empty."""
+        if self._cancelled:
+            self._skip()
         return self._queue[0][1] if self._queue else None
 
     def peek(self) -> SimTime:
         """Time of the next scheduled event, or ``Infinity``."""
+        if self._cancelled:
+            self._skip()
         try:
             return self._queue[0][0]
         except IndexError:
@@ -620,6 +679,8 @@ class Environment:
                 callback defused it.
         """
         # Keep in sync with the loop in run().
+        if self._cancelled:
+            self._skip()
         try:
             self._now, _, _, event = heappop(self._queue)
         except IndexError:
@@ -675,6 +736,8 @@ class Environment:
         # all callbacks, so none of the until event's callbacks are skipped.
         queue = self._queue
         while True:
+            if self._cancelled:
+                self._skip()
             try:
                 self._now, _, _, event = heappop(queue)
             except IndexError:

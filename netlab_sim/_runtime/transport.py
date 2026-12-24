@@ -45,15 +45,12 @@ Integration decisions:
   consumed by both owners; removal/reset retires an owner's obligation.
   Unconsumed DOWN events are never compacted. Excess records are removed in
   the next TRANSPORT run. Their queues/timers are retired at DOWN regardless.
-  Budget stale_events counts
-  inert scheduled shells; periodic heap compaction preserves engine ordering.
 """
 
 from __future__ import annotations
 
 from collections import deque
 from dataclasses import dataclass, field, replace
-from heapq import heapify
 from typing import TYPE_CHECKING, Any, Callable
 
 from netlab_sim import _core as core
@@ -88,19 +85,13 @@ if TYPE_CHECKING:
 
 
 @dataclass(slots=True)
-class _Pending:
-    action: Callable[[], None] | None
-    event: core.Event | None = None
-
-
-@dataclass(slots=True)
 class _Datagram:
     wire: Wire
     datagram: c.Datagram
     sender: c.Sender
     receivers: tuple[tuple[str, int], ...]
     release: SimTime
-    event: _Pending | None = None
+    event: core.Call | None = None
 
 
 @dataclass(slots=True)
@@ -116,8 +107,8 @@ class _Direction:
     queue: deque[_Queued] = field(default_factory=deque)
     size: int = 0
     seq: int = 0
-    event: _Pending | None = None
-    timer: _Pending | None = None
+    event: core.Call | None = None
+    timer: core.Call | None = None
     stalled: bool = False
 
 
@@ -126,8 +117,8 @@ class _Session:
     directions: tuple[_Direction, _Direction] = field(
         default_factory=lambda: (_Direction(), _Direction())
     )
-    handshake: _Pending | None = None
-    timer: _Pending | None = None
+    handshake: core.Call | None = None
+    timer: core.Call | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -297,10 +288,6 @@ class TransportRuntime:
         self._lost_physical = 0
         self._rejected = 0
         self._inbox_rejected = 0
-        self._stale = 0
-        self._scheduled = 0
-        self._retired: set[core.Event] = set()
-        self._compacted = 0
 
     def kind(self) -> Kind:
         return self._kind
@@ -311,44 +298,13 @@ class TransportRuntime:
             and self.sim.agents.generation(device, agent) == generation
         )
 
-    def _later(self, target: SimTime, action: Callable[[], None]) -> _Pending:
+    def _later(self, target: SimTime, action: Callable[[], None]) -> core.Call:
         future(self.sim.env.now, target - self.sim.env.now)
-        pending = _Pending(action)
-        self._scheduled += 1
-        event = core.Timeout(self.sim.env, target - self.sim.env.now)
-        pending.event = event
-        assert event.callbacks is not None
+        return self.sim.env.call_at(target, lambda _: action())
 
-        def fire(_: core.Event) -> None:
-            self._scheduled -= 1
-            pending.event = None
-            self._retired.discard(event)
-            callback, pending.action = pending.action, None
-            if callback is None:
-                self._stale -= 1
-            else:
-                callback()
-
-        event.callbacks.append(fire)
-        return pending
-
-    def _cancel(self, pending: _Pending | None) -> None:
-        if pending is not None and pending.action is not None:
-            pending.action = None  # release payloads immediately; heap shell is inert
-            self._stale += 1
-            assert pending.event is not None
-            self._retired.add(pending.event)
-            if self._stale >= 64 and self._stale > self._scheduled - self._stale:
-                # The engine has no cancel API. Remove only our inert events,
-                # preserving the (time, priority, eid) ordering of every live
-                # event. Mutate the heap in place: Environment.run aliases it.
-                queue = self.sim.env._queue
-                queue[:] = [item for item in queue if item[3] not in self._retired]
-                heapify(queue)
-                self._scheduled -= self._stale
-                self._compacted += self._stale
-                self._stale = 0
-                self._retired.clear()
+    def _cancel(self, pending: core.Call | None) -> None:
+        if pending is not None:
+            pending.cancel()
 
     def _reject(
         self,
@@ -1315,7 +1271,7 @@ class TransportRuntime:
 
     def _deadline(
         self, conn: c.ConnectionState, action: Callable[[], None]
-    ) -> _Pending | None:
+    ) -> core.Call | None:
         """Arm the no-progress timeout unless the connection waits for ever."""
         if conn.timeout is None:
             return None
@@ -1525,7 +1481,7 @@ class TransportRuntime:
         )
 
     def budget(self) -> dict[str, Any]:
-        """Live counters; canceled heap entries retain no payload or queue."""
+        """Live counters."""
         per_connection = {}
         messages = size = 0
         for cid, runtime in sorted(self._sessions.items()):
@@ -1544,9 +1500,6 @@ class TransportRuntime:
             'queued_messages': messages,
             'queued_size': size,
             'connections': per_connection,
-            'scheduled_events': self._scheduled,
-            'stale_events': self._stale,
-            'compacted_events': self._compacted,
             'down_awaiting_consumption': len(self._down_waiting),
             'down_retained': len(self._closed_ready),
             'down_pending_compaction': len(self._compact_ids),

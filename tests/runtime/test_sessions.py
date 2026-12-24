@@ -199,9 +199,10 @@ def test_reset_invalidates_incarnation_and_notifies_peer():
     message(sim, ga, cid, 'old')
     sim.transport.cancel_agent('R1', 'ref', ga)
     assert [(d, e.reason) for d, e in events(sim, c.DOWN)] == [('R2', c.RESET)]
+    sim.settle()
+    assert sim.env.peek() == float('inf')  # its delivery and timers went with it
     sim.run_until(6)
     assert not deliveries(sim)
-    assert sim.transport.budget()['stale_events'] == 0
     assert message(sim, ga, cid, 'late').reason == 'NOT_ESTABLISHED'
 
 
@@ -330,7 +331,7 @@ def test_endpoint_address_moved_to_another_interface_invalidates_session():
     assert message(sim, ga, cid, 'old').reason == 'NOT_ESTABLISHED'
 
 
-def test_canceled_timeout_shells_are_periodically_compacted():
+def test_cancelled_timeouts_do_not_accumulate():
     sim, ga, _, cid = open_pair(timeout=1000)
     sim.run_until(0.125)
     # The no-progress timer cancels on each delivery; idle connections must
@@ -338,9 +339,7 @@ def test_canceled_timeout_shells_are_periodically_compacted():
     for i in range(150):
         message(sim, ga, cid, i)
         sim.run_until(sim.env.now + 0.125)
-    budget = sim.transport.budget()
-    assert budget['stale_events'] < 64
-    assert len(sim.env._queue) < 65
+    assert len(sim.env._queue) <= 64
 
 
 @pytest.mark.parametrize('af', [4, 6])

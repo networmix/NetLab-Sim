@@ -519,7 +519,8 @@ passes by default). If it does not reach a fixed point, the run reports
 `incomplete_baseline`, with coverage `[0, 0)` and no interval readings or
 peak. An optional nonnegative integer `event_budget` limits the number of
 simulation events dispatched per run after preparation, which includes the time
-before zero under BGP, Open/R or a tunnel controller. If the next
+before zero under BGP, Open/R or a tunnel controller. Timers and deliveries
+cancelled before their time do not count. If the next
 timestamp cannot be completed within that budget, Sim reports
 `budget_exceeded`. Coverage ends just before the unprocessed instant. An exhausted budget does not shorten a window if
 there are no more events inside it. The requested horizon stays unchanged
