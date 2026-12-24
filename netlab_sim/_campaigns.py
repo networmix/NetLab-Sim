@@ -252,7 +252,7 @@ class ValueFaults:
         self.fields = range(field_count)
         self.horizon = horizon
         self.active = {}
-        self.entered = {}
+        self.entered: list[SimTime | None] = [None] * len(faults)
 
     def advance(self, now, values):
         """Return stopped indices, new intervals by index and the next deadline."""
@@ -264,10 +264,7 @@ class ValueFaults:
             # A new exposure can begin during repair. A deadline inside
             # that outage is spent, but one at its right edge still fires.
             if fault.start is None:
-                if carrier:
-                    self.entered.setdefault(i, now)
-                else:
-                    self.entered.pop(i, None)
+                self.entered[i] = held(self.entered[i], now, carrier)
             if i in self.active:
                 if fault.lasts is None:
                     if carrier:
@@ -283,7 +280,9 @@ class ValueFaults:
             if not carrier:
                 continue
             if fault.start is None:
-                due = self.entered[i] + Fraction(fault.after)
+                since = self.entered[i]
+                assert since is not None
+                due = since + Fraction(fault.after)
             elif fault.lasts is not None:
                 due = Fraction(fault.start)
             else:
