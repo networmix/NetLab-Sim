@@ -4020,3 +4020,18 @@ def test_a_loss_of_one_unit_of_the_resolution_is_a_loss(unit, rate):
     assert lost == 10 * unit
     assert row.downtime[0]['duration'] == 10
     assert [item['loss'] for item in row.delivery] == [{'capacity': unit}]
+
+
+def test_traffic_returns_when_a_last_resort_drain_ends():
+    # The spare link carries 4 of 8 while the shorter one is a last resort.
+    doc = model_document(
+        ('A-B-main', 'A-B-spare'),
+        horizon=30,
+        fib=0,
+        demands={'d': {'source': 'A', 'destination': 'B', 'rate': 8}},
+    )
+    doc['network']['links']['A-B-spare'].update(capacity=4, metric=2)
+    doc['domains']['net']['drain'] = {'soft': 'last_resort'}
+    row, lost = outcome(work_on(doc, ({'links': 'A-B-main'}, 'soft', 10)))
+    assert delivered(row, 'd') == [(0, 10, 4), (10, 30, 8)]
+    assert lost == 4 * 10

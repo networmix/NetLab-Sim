@@ -114,6 +114,27 @@ class TestEvents:
         assert devices['R1'].interface('eth1').oper.oper == OperState.DOWN
         assert 'carrier' in sim.timeline.stage_names(5)
 
+    @pytest.mark.parametrize(
+        'kind,change',
+        [
+            ('links', {'excluded': 3}),
+            ('links', {'dropped': 1}),
+            ('devices', {'excluded': True}),
+            ('devices', {'dropped': True}),
+        ],
+    )
+    def test_a_drain_or_a_drop_is_not_a_link_failure(self, kind, change):
+        net, devices = build_diamond()
+        sim = Simulation(Environment(), net)
+        target = net.links[LINK] if kind == 'links' else devices['R2']
+        sim.at(1, lambda: target.configure(**change))
+        sim.run_until(2)
+        assert devices['R2'].interface('eth1').node.oper.carrier_effective
+        assert not sim.timeline.select(kind=LinkStateEvent)
+        assert sim.timeline.select(
+            kind=LinkConfigEvent if kind == 'links' else DeviceEvent
+        )
+
     def test_link_failure_events(self):
         net, R, sim = flap()
         tl = sim.timeline
