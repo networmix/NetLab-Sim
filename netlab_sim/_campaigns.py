@@ -33,9 +33,11 @@ class Campaigns:
         self.clocks = [_Clock() for _ in self.specs]
         self.updates = [dict(c.set) for c in specs]
         self.index = [{t: i for i, t in enumerate(c.targets)} for c in self.specs]
-        # Each route remembers who assigned the work, including a closed
-        # campaign that is rolling back to a different owner.
-        self.routes = {}
+        # Entries list actual installations, oldest first. The empty
+        # history denotes the initial value. An admission pins a new
+        # history, but only completion can put it into service.
+        self.history: dict[tuple[int, int], tuple[int, ...]] = {}
+        self.proposed: dict[tuple[int, int], tuple[int, ...]] = {}
         self.owner = {}
         self.entry = {}
         self.patches = {}
@@ -77,18 +79,6 @@ class Campaigns:
                     self.clocks[old].lost.add(t)
             if new is not None:
                 self.clocks[new].lost.discard(t)
-            value = self.initial[pair] if new is None else self.updates[new][f]
-            if old is not None and self.clocks[old].closed:
-                k = old
-                rollback = self.specs[k].stages[self.clocks[k].stage].rollback
-                plan = rollback.plans[self.index[k][t]]
-            else:
-                assert new is not None
-                k = new
-                stage = self.entry[k, t][0]
-                plan = self.specs[k].stages[stage].plans[self.index[k][t]]
-            assert plan is not None
-            self.routes[pair] = k, plan, value
         self.owner = owners
 
     def _open(self, k, emit):
@@ -105,6 +95,11 @@ class Campaigns:
         targets = {t for (t, _), owner in self.owner.items() if owner == k}
         active = [t for t in targets if self._installed(k, t, self.owner, values)]
         unhealthy = {t for t in active if self._unhealthy(k, t, broken)}
+        # A newly reclaimed target can already be unhealthy. Its failure
+        # belongs after restoration, just as a final loss precedes displacement.
+        if clock.displaced and targets:
+            clock.displaced = False
+            emit(k, 'restored')
         previous = len(clock.affected)
         # Completions and faults precede a simultaneous takeover. A target
         # first lost while unhealthy still belongs in the cumulative count.
@@ -115,11 +110,11 @@ class Campaigns:
         total = len(targets) + len(clock.lost)
         healthy = len(active) - ill
         ill += len(clock.lost)
-        if clock.displaced != (not targets):
-            clock.displaced = not targets
+        if not targets and not clock.displaced:
+            clock.displaced = True
             clock.finished = False
             clock.good = None
-            emit(k, 'displaced' if clock.displaced else 'restored')
+            emit(k, 'displaced')
         sick = ill > (1 - stage.done) * total
         if sick and clock.reported != (ill, total):
             if clock.sick is None:
@@ -153,11 +148,39 @@ class Campaigns:
         emit(k, 'finished', stage=clock.stage)
         return False
 
+    def _route(self, pair):
+        target, field = pair
+        owner = self.owner.get(pair)
+        history = self.history.get(pair, ())
+        if history and self.clocks[history[-1]].closed:
+            source = history[-1]
+            # A healthy successor installs its own value through its own
+            # plan. Otherwise remove only what the closed release installed.
+            if owner is None or owner < source or self.clocks[owner].sick is not None:
+                rollback = self.specs[source].stages[self.clocks[source].stage].rollback
+                plan = rollback.plans[self.index[source][target]]
+                while history and self.clocks[history[-1]].closed:
+                    history = history[:-1]
+                value = (
+                    self.updates[history[-1]][field] if history else self.initial[pair]
+                )
+                return source, plan, value, history
+        if owner is None:
+            return None
+        stage = self.entry[owner, target][0]
+        plan = self.specs[owner].stages[stage].plans[self.index[owner][target]]
+        return owner, plan, self.updates[owner][field], (*history, owner)
+
     def _requests(self, values):
         self.paused.clear()
         self.priority.clear()
+        self.proposed.clear()
         wanted = {}
-        for pair, (k, plan, value) in self.routes.items():
+        for pair in self.initial:
+            route = self._route(pair)
+            if route is None:
+                continue
+            k, plan, value, history = route
             if values[pair] == value:
                 continue
             key = plan, pair[0]
@@ -165,9 +188,16 @@ class Campaigns:
             if c.sick is not None and not c.closed:
                 self.paused[key] = self.specs[k].name
                 continue
+            self.proposed[pair] = history
             wanted.setdefault(key, []).append((pair, value))
-            rank = (self.specs[k].start, k, *self.entry[k, pair[0]])
-            self.priority[key] = min(rank, self.priority.get(key, rank))
+            start = self.specs[k].start
+            earlier = self.priority.get(key)
+            if earlier is None or start < earlier[0]:
+                self.priority[key] = start, k, *self.entry[k, pair[0]]
+            elif start == earlier[0] and k != earlier[1]:
+                # A job shared by simultaneous campaigns has no unique
+                # selection order with which to break a tie.
+                self.priority[key] = start, None, None, None
         self.patches = {key: tuple(sorted(patch)) for key, patch in wanted.items()}
         for key in self.patches:
             self.paused.pop(key, None)

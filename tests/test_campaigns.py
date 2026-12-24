@@ -29,6 +29,10 @@ def clock(*campaigns, fields=1):
     values = c.initial.copy()
 
     def advance(t, *bad):
+        for patch in c.patches.values():
+            for pair, value in patch:
+                if values[pair] == value:
+                    c.history[pair] = c.proposed[pair]
         return c.advance(
             Fraction(t),
             values,
@@ -197,9 +201,11 @@ def test_new_stage_adds_targets_and_uses_its_own_rollback_after_finishing():
     step(0)
     assert c.patches == {(0, 0): (((0, 0), 1),)}
     values[0, 0] = 1
+    c.history.update(c.proposed)
     step(1)
     assert c.patches == {(2, 1): (((1, 0), 1),)}
     values[1, 0] = 1
+    c.history.update(c.proposed)
     step(2)
     assert step(3, True) == Fraction(10, 3)
     step(Fraction(10, 3), True)
@@ -264,3 +270,72 @@ def test_a_new_failure_due_exactly_at_repair_starts_at_the_same_instant():
     clock.advance(3, {(0, 0): 0})
     clock.advance(4, {(0, 0): 1})
     assert clock.advance(6, {(0, 0): 1}) == ((0,), {0: (6, 10)}, 10)
+
+
+def test_rollback_restores_each_targets_actual_history_without_bypassing_a_pause():
+    old = release('old', 0, ((0, 1),), after=None)
+    new = release('new', 2, ((0, 2),), after=1)
+    c, values, _, advance = clock(old, new)
+    advance(0)
+    values[0, 0] = 1
+    advance(1, 0)
+    advance(2, 0)
+    values[1, 0] = 2
+    advance(3, 0, 1)
+    advance(4, 0, 1)
+    assert c.patches == {(1, 1): (((1, 0), 0),)}
+    values[1, 0] = 0
+    advance(5, 0)
+    assert not c.patches and c.paused == {(0, 1): 'old'}
+    advance(6)
+    assert c.patches == {(0, 1): (((1, 0), 1),)}
+
+
+def test_only_the_new_plan_installs_when_a_stage_opens_as_another_closes():
+    old = release('old', 0, ((0, 1),), after=2)
+    new = release('new', 2, ((0, 2),), hold=0)
+    new.stages[0].plans = (2, 2)
+    new.stages += (new.stages[0],)
+    c, values, _, advance = clock(old, new)
+    c.stages = (((0, 1),), ((1,), (1, 0)))
+    advance(0)
+    values[0, 0] = 1
+    advance(1, 0)
+    advance(2, 0)
+    values[1, 0] = 2
+    advance(3, 0)
+    assert c.patches == {(2, 0): (((0, 0), 2),)}
+
+
+def test_sick_successor_does_not_keep_a_closed_version_in_service():
+    old = release('old', 0, ((0, 1),), after=2)
+    new = release('new', 2, ((0, 2),), after=None)
+    new.stages[0].plans = (2, 2)
+    c, values, _, advance = clock(old, new)
+    advance(0)
+    values[0, 0] = 1
+    advance(1, 0)
+    advance(2, 0)
+    values[1, 0] = 2
+    advance(3, 0, 1)
+    assert c.patches == {(1, 0): (((0, 0), 0),)}
+    advance(4, 0)
+    assert c.patches == {(2, 0): (((0, 0), 2),)}
+
+
+def test_restoration_precedes_the_first_failure_on_a_reclaimed_target():
+    old = release('old', 0, ((0, 1),))
+    new = release('new', 2, ((0, 2),), after=1)
+    _, values, events, advance = clock(old, new)
+    advance(0)
+    values[0, 0] = values[1, 0] = 1
+    advance(1)
+    advance(2)
+    values[1, 0] = 2
+    advance(3, 1)
+    advance(4, 0, 1)
+    assert [kind for t, k, kind, _ in events if k == 0 and t == 4] == [
+        'restored',
+        'affected',
+        'sick',
+    ]
