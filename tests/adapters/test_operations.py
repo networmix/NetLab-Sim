@@ -7,7 +7,7 @@ from typing import NamedTuple
 
 import pytest
 
-pytest.importorskip('netlab_model')
+nm = pytest.importorskip('netlab_model')
 from netlab_sim._operations import Operations  # noqa: E402
 
 
@@ -55,6 +55,10 @@ class Snapshot(NamedTuple):
     faults: tuple
     jobs: tuple
     withdrawals: tuple
+
+    @property
+    def failures(self):
+        return nm.CaseRows()
 
     @property
     def drains(self):

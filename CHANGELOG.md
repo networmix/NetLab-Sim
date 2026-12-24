@@ -27,6 +27,12 @@
 
 ### Fixed
 
+- A live repair can clear a matching drop without its gate blocking
+  the recovery. The gate still checks detours and rate changes.
+- A withdrawal on a down link no longer delays work. A repair that
+  changes the rate of a down link no longer blocks another job's
+  window when no health policy drains a group.
+
 - A gate checks a withdrawal that shifts traffic off a dropping target.
   It skips states where the network would be the same without the work,
   including the instant the last effect ends.

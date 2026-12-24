@@ -102,6 +102,39 @@ def _blocker(reason: nm.RecordValue) -> object:
     return reason
 
 
+def _different_drains(left: nm.EffectiveTimeCase, right: nm.EffectiveTimeCase) -> bool:
+    """Compare actions on targets available in both forecasts."""
+    a, b = left.drains, right.drains
+    if replace(a, tasks=b.tasks) == b:
+        return False
+    nodes = set(left.failures.nodes) | set(right.failures.nodes)
+    links = set(left.failures.links) | set(right.failures.links)
+    edges = set(left.failures.edges) | set(right.failures.edges)
+    if not (nodes or links or edges):
+        return True
+
+    # Metrics and path prepends are derived from these resolved targets.
+    def acting(targets: nm.ActionTargets):
+        return (
+            tuple(i for i in targets.nodes if i not in nodes),
+            tuple(i for i in targets.links if i not in links),
+            tuple(
+                e
+                for e in targets.edges
+                if e not in edges and e[0] not in links and e[1] not in nodes
+            ),
+        )
+
+    return any(
+        acting(x) != acting(y)
+        for x, y in (
+            (a.exclude, b.exclude),
+            (a.last_resort, b.last_resort),
+            (a.soft, b.soft),
+        )
+    )
+
+
 class Operations:
     """The first keys index health groups. The rest identify individual jobs."""
 
@@ -470,6 +503,19 @@ class Operations:
             source, range(len(self.time.fields)), values
         )
 
+    def _clears_drop(
+        self, fault: nm.TimedFault, values: dict[tuple[int, int], int]
+    ) -> bool:
+        return self._releases(fault, values) and all(
+            effect == 'drop' for effect, _ in fault.causes
+        )
+
+    def _repairs_drop(self, job: _Running) -> bool:
+        if not self.matches or not job.assignments:
+            return False
+        installed = self.values | dict(job.assignments)
+        return any(self._clears_drop(f, installed) for f in self.active)
+
     def _down(self, key: int, faults: tuple[nm.TimedFault, ...]) -> bool:
         """A dropping target still attracts traffic. Only down causes mask work."""
         if not faults:
@@ -795,10 +841,22 @@ class Operations:
                 return edge
         return wake
 
-    def _follow(self, until: Fraction) -> None:
-        """Replay the same external inputs without the work under review."""
-        while self.wake is not None and self.wake <= until:
+    def _follow(self, trial: Operations) -> None:
+        """Replay the same inputs and drop repairs without the work under review."""
+        while self.wake is not None and self.wake < trial.now:
             self.wake = self._forecast_step(self.wake)
+        # Releasing a matching drop can itself end a group withdrawal.
+        # Let both clocks observe that repair at installation, while only
+        # the trial sees the job's drains, shutdowns and new nominal rate.
+        if self.matches:
+            active = tuple(
+                f for f in self.active if not self._clears_drop(f, trial.values)
+            )
+            if len(active) != len(self.active):
+                self.active = active
+                self.wake = trial.now
+        if self.wake == trial.now:
+            self.wake = self._forecast_step(trial.now)
 
     def _same_reactions(self, other: Operations) -> bool:
         # A released clock may retain its last phase number. Only the
@@ -884,17 +942,19 @@ class Operations:
         """Does work still affect the network, apart from installed rates?"""
         if key in self.running:
             task, run = self.tasks[key], self.running[key]
-            # A live installation requires a healthy network throughout.
+            # A live repair need not wait for the fault it clears.
+            if not task.phases:
+                return not self._repairs_drop(run)
             # A shutdown also changes the causes available to a gate's
             # extra cuts, even if a redundant rail hides the loss.
-            if not task.phases or task.phases[run.phase].down:
+            if task.phases[run.phase].down:
                 return True
         elif baseline is None or self._drains() == baseline._drains():
             return False
         # A drain may be masked by a stronger one. Compare resolved
         # actions without the list of jobs that requested them.
         without = baseline.case() if baseline is not None else self.case(exclude)
-        return replace(self.case().drains, tasks=without.drains.tasks) != without.drains
+        return _different_drains(self.case(), without)
 
     def _questions(self, keys: set[int], reviewed: set[int]) -> tuple[str, ...]:
         if keys.isdisjoint(reviewed):
@@ -936,7 +996,7 @@ class Operations:
         tracked = gated | reviewed
         excluded = {k: frozenset(reviewed if key is None else {k}) for k in tracked}
         baselines: dict[frozenset[int], Operations] = {}
-        if any(self._policy(i).phases for i in range(len(self.clocks))):
+        if self.matches or any(self._policy(i).phases for i in range(len(self.clocks))):
             for keys in set(excluded.values()):
                 baseline = trial._projection(horizon)
                 for k in keys:
@@ -975,7 +1035,7 @@ class Operations:
                 return dict(kind='order', at=instant, members=trial.members(conflict))
             for keys, baseline in tuple(baselines.items()):
                 try:
-                    baseline._follow(instant)
+                    baseline._follow(trial)
                 except Contention:
                     # No unambiguous counterfactual order at this instant.
                     del baselines[keys]
@@ -989,8 +1049,8 @@ class Operations:
             shutdowns = trial._shutdowns() if key is not None and others else {}
             for k, keys in excluded.items():
                 other = baselines.get(keys)
-                # A version fault cleared only by the installation still
-                # masks its own question in the branch without the job.
+                # A down target stays unavailable in the branch without
+                # its repair. A dropping target can still shed traffic.
                 faults = other.active if other is not None else trial.active
                 if shutdowns:
                     faults += tuple(f for j, f in shutdowns.items() if j not in keys)
