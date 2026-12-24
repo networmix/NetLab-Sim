@@ -20,7 +20,13 @@ def test_no_arbitrary_winner_at_a_shared_limit_or_gate():
     tickets = [Ticket(i, 0, ()) for i in range(3)]
     running = []
     with pytest.raises(Contention) as e:
-        admit(tickets, lambda i: len(running) >= 2, running.append, pytest.fail)
+        admit(
+            tickets,
+            lambda i: len(running) >= 2,
+            running.append,
+            pytest.fail,
+            without=lambda i, w: len(set(running) - {w}) >= 2,
+        )
     assert e.value.keys == (0, 1, 2)
 
 
@@ -39,7 +45,13 @@ def test_ready_time_then_exact_rank_and_skip_rejected():
             return 'gate'
         return 'limit' if len(running) >= 2 else None
 
-    admit(tickets, denied, running.append, waiting.__setitem__)
+    admit(
+        tickets,
+        denied,
+        running.append,
+        waiting.__setitem__,
+        without=lambda key, w: pytest.fail('No tie'),
+    )
     assert running == [3, 1]
     assert waiting == {0: 'limit', 2: 'gate'}
 
@@ -52,6 +64,7 @@ def test_missing_order_only_matters_when_both_would_have_started():
         lambda i: 'busy' if i == 0 else None,
         running.append,
         waiting.__setitem__,
+        without=lambda key, w: pytest.fail('No tie'),
     )
     assert running == [1]
     assert waiting == {0: 'busy'}
@@ -65,5 +78,6 @@ def test_unranked_independent_start_does_not_make_ordered_contention_a_dispute()
         lambda k: 'busy' if k == 2 and 1 in running else None,
         running.append,
         waiting.__setitem__,
+        without=lambda k, w: 'busy' if k == 2 and 1 in set(running) - {w} else None,
     )
     assert running == [0, 1] and waiting == {2: 'busy'}

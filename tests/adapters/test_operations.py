@@ -321,3 +321,103 @@ def test_returned_work_wakes_at_the_next_window():
     assert ops.advance(Fraction(0), ()) == 2
     assert ops.advance(Fraction(2), (Fault('b', 12),)) == 12
     assert events[-1].kind == 'task_return'
+
+
+def test_forecast_contention_blocks_candidate_only():
+    class Planes(Counts):
+        def broken(self, active, tasks):
+            return super().broken(active, tasks) * 2
+
+    plans = [
+        plan(
+            'os',
+            [task('os', 'z', 10)],
+            (Row(start=10, end=100, period=None),),
+            gate=('safe',),
+        )
+    ]
+    ops, events = calendar(
+        Planes('a', 1, [(set('gh'), 1)]),
+        plans,
+        policy(60, respect=(0,)),
+        lambda call: (),
+    )
+    ops.time.groups += (Row(identity=('auto', 'nodes', 'h'), policy=0, rank=()),)
+    ops = Operations(ops.time, ops.resolver, None, ops.gate, events.append)
+    for t in (0, 1, 10, 30, 40):
+        ops.advance(Fraction(t), (Fault('a', 30),) if 1 <= t < 30 else ())
+    waits = [e for e in events if e.kind == 'task_wait']
+    assert waits[-1].instant == 10 and waits[-1].reason == dict(
+        kind='order',
+        instant=61,
+        members=(('auto', 'nodes', 'g'), ('auto', 'nodes', 'h')),
+    )
+    assert [(e.instant, e.kind) for e in events[-2:]] == [
+        (30, 'task_start'),
+        (40, 'task_end'),
+    ]
+
+
+def test_another_plans_unhealthy_group_does_not_block_an_untouched_task():
+    plans = [
+        plan(
+            'first', [task('first', 'a', 24, phases=(phase(0, True),))], policies=(0,)
+        ),
+        plan(
+            'second',
+            [task('second', 'g', 2, phases=(phase(0, True),))],
+            (Row(start=2, end=40, period=None),),
+            policies=(0,),
+        ),
+    ]
+    ops, events = calendar(Counts('abcdef', 5), plans, policy(phases=()))
+    for t in (0, 1, 2):
+        ops.advance(Fraction(t), (Fault('b', 50),) if t else ())
+    assert [(e.instant, e.identity[-1]) for e in events if e.kind == 'task_start'] == [
+        (0, 'a'),
+        (2, 'g'),
+    ]
+
+
+@pytest.mark.parametrize('ranked', [False, True])
+def test_pre_shutdown_review_preserves_order_or_disputes(ranked):
+    from netlab_sim._runtime.admission import Contention
+
+    jobs = [
+        task('os', node, 9, (i,) if ranked else (), (phase(), phase(2, True)))
+        for i, node in enumerate('ab')
+    ]
+    ops, events = calendar(
+        Counts('abx', 1), [plan('os', jobs, policies=(0,))], policy(phases=())
+    )
+    fault = (Fault('x', 50),)
+    ops.advance(Fraction(0), ())
+    ops.advance(Fraction(1), fault)
+    if not ranked:
+        with pytest.raises(Contention):
+            ops.advance(Fraction(2), fault)
+        return
+    ops.advance(Fraction(2), fault)
+    assert [(e.kind, e.identity[-1]) for e in events if e.instant == 2] == [
+        ('task_phase', 'a'),
+        ('task_return', 'b'),
+    ]
+    assert events[-1].reason['at'] == 2
+    for t in (9, 11, 18):
+        ops.advance(Fraction(t), fault)
+    assert [(e.instant, e.identity[-1]) for e in events if e.kind == 'task_end'] == [
+        (9, 'a'),
+        (18, 'b'),
+    ]
+
+
+def test_two_slots_one_ranked_and_one_unranked_winner():
+    from netlab_sim._runtime.admission import Contention
+
+    jobs = [
+        task('os', node, 9, rank)
+        for node, rank in zip('abc', [(), (1,), (2,)], strict=True)
+    ]
+    ops, _ = calendar(Counts(limits=[(set('abc'), 2)]), [plan('os', jobs)])
+    with pytest.raises(Contention):
+        ops.advance(Fraction(0), ())

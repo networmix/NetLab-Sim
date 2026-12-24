@@ -13,7 +13,7 @@ from fractions import Fraction
 
 import netlab_model as nm  # pyright: ignore[reportMissingImports]
 
-from netlab_sim._runtime.admission import Ticket, admit, opening
+from netlab_sim._runtime.admission import Contention, Ticket, admit, opening
 from netlab_sim._runtime.health import HealthClock
 
 
@@ -312,25 +312,70 @@ class Operations:
                 self._record(k, 'task_end')
 
     def _advance_work(self) -> set[int]:
-        returned = set()
+        review: set[int] = set()
+        returned: set[int] = set()
+
+        def move(k: int) -> None:
+            run = self.running[k]
+            index = run.phase + 1
+            down = self.tasks[k].phases[index].down
+            self.running[k] = _Running(run.start, index, run.committed or down)
+            self._record(k, 'task_phase', phase=index)
+            review.discard(k)
+
+        def cancel(k: int, reason: nm.RecordValue) -> None:
+            del self.running[k]
+            self.pending.add(k)
+            returned.add(k)
+            review.remove(k)
+            self.last_wait[k] = reason
+            self._record(k, 'task_return', reason=reason)
+
+        def check(k: int, without: int | None = None) -> nm.RecordValue | None:
+            # At simultaneous shutdowns, only earlier winners can take
+            # capacity away from the candidate. Keep the candidate's clock.
+            skip = review - {k}
+            if without is not None:
+                skip.add(without)
+            return self._audit(k, frozenset(skip))
+
         for k, run in tuple(self.running.items()):
             phases = self.tasks[k].phases
             index = run.phase + 1
             if index >= len(phases) or run.start + phases[index].after > self.now:
                 continue
-            down = phases[index].down
-            if down and not run.committed and not self.forecast and not self.alone:
-                reason = self._audit(k)
-                if reason:
-                    del self.running[k]
-                    self.pending.add(k)
-                    returned.add(k)
-                    self.last_wait[k] = reason
-                    self._record(k, 'task_return', reason=reason)
-                    continue
-            self.running[k] = _Running(run.start, index, run.committed or down)
-            self._record(k, 'task_phase', phase=index)
+            if phases[index].down and not (
+                run.committed or self.forecast or self.alone
+            ):
+                review.add(k)
+            else:
+                move(k)
+
+        if review:
+            tickets = [self._ticket(k, self.ready[k]) for k in sorted(review)]
+            admit(tickets, check, move, cancel, without=check)
+            self.changed |= bool(returned)
         return returned
+
+    def _without(self, key: int, winner: int) -> nm.RecordValue | None:
+        trial = copy(self)
+        if winner in self.tasks:
+            trial.running = self.running.copy()
+            del trial.running[winner]
+        else:
+            trial.clocks = self.clocks.copy()
+            clock = trial.clocks[winner] = copy(self.clocks[winner])
+            clock.release()
+        return trial._denied(key)
+
+    def dispute(
+        self, instant: Fraction, conflict: Contention
+    ) -> dict[str, nm.RecordValue]:
+        return dict(
+            kind='order',
+            instant=instant,
+            members=tuple(self.identity(k) for k in conflict.keys),
+        )
 
     def advance(
         self, now: Fraction, active: tuple[nm.TimedFault, ...]
@@ -348,13 +393,15 @@ class Operations:
             self.changed = False
             queue.extend(self._jobs(returned))
         if queue:
-            admit(queue, self._denied, self._start, self._wait)
+            admit(queue, self._denied, self._start, self._wait, without=self._without)
             # A first phase can take a member down immediately. A drain
             # never changes the reading, so this second pass suffices.
             self._health()
             added = self._reactions()
             if added:
-                admit(added, self._limit, self._start, self._wait)
+                admit(
+                    added, self._limit, self._start, self._wait, without=self._without
+                )
                 self._reactions()
         for k, run in self.running.items():
             task = self.tasks[k]
@@ -369,22 +416,21 @@ class Operations:
             )
         return self.wake
 
-    def _audit(self, key: int | None) -> nm.RecordValue | None:
-        works = (
-            (*self.running, key)
-            if key is not None and key not in self.running
-            else tuple(self.running)
-        )
-        questions = {q for k in works for q in self.plans[k].gate}
+    def _audit(
+        self, key: int | None, skip: frozenset[int] = frozenset()
+    ) -> nm.RecordValue | None:
+        works = self.running.keys() - skip
         watched = set()
-        for k in works:
-            policies = self.plans[k].gate_policies
+        if key is not None:
+            works.add(key)
+            policies = self.plans[key].gate_policies
             if policies:
                 watched.update(
                     i
-                    for i in self.resolver.touched(self.tasks[k], self.active)
+                    for i in self.resolver.touched(self.tasks[key], self.active)
                     if self.time.groups[i].policy in policies
                 )
+        questions = {q for k in works for q in self.plans[k].gate}
         if not questions and not watched:
             return None
 
@@ -397,6 +443,8 @@ class Operations:
         horizon = Fraction(self.time.horizon)
         trial.active = tuple(replace(f, end=horizon) for f in self.active)
         before = trial.case()
+        for k in skip:
+            del trial.running[k]
         if key is not None and key not in trial.running:
             trial._start(key)
         instant: Fraction | None = self.now
@@ -404,7 +452,10 @@ class Operations:
         while instant is not None:
             if instant > horizon:
                 return {'kind': 'horizon', 'at': instant}
-            wake = trial.advance(instant, trial.active)
+            try:
+                wake = trial.advance(instant, trial.active)
+            except Contention as conflict:
+                return trial.dispute(instant, conflict)
             if watched:
                 broken = self.resolver.broken(trial.active, trial._work())
                 for i in sorted(watched):

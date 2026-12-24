@@ -719,7 +719,9 @@ Earlier readiness wins, then `order` breaks ties. Tasks respect domain
 limits it names in `respect_limits`. A start can leave an existing excess
 unchanged. If simultaneous eligible actions compete and their ranks
 cannot settle the order, `disputed` ends coverage before that instant.
-The run reason gives `instant` and the competing `members`.
+The run reason gives `instant` and the competing `members`. A dispute
+seen only in a forecast makes the candidate wait. A later repair may
+prevent the projected conflict altogether.
 
 The event log gives phase changes and wait reasons. A wait separates
 independent batches of starts. A task may return to the queue before

@@ -62,41 +62,31 @@ def admit(
     denied: Callable[[int], _Reason | None],
     start: Callable[[int], None],
     wait: Callable[[int, _Reason], None],
+    *,
+    without: Callable[[int, int], _Reason | None],
 ) -> None:
-    """Report a tie only if an actual start would block another eligible action.
+    """Only eligible actions whose relative order matters can be in dispute.
 
-    Input order is the display order for independent simultaneous actions.
-    Memoize each gate decision only until the next change of state.
+    The calendar can also remove an earlier winner from a trial. That
+    detects ties across a ranked start when a limit has several slots.
     """
     ranks = {t.key: (t.ready, _rank_key(t.rank)) for t in tickets}
     queue = sorted(ranks, key=ranks.__getitem__)
-    checked: dict[int, _Reason | None] = {}
-    peers: dict[int, list[int]] = {}
-
-    def check(key: int) -> _Reason | None:
-        if key not in checked:
-            checked[key] = denied(key)
-        return checked[key]
-
-    for index, key in enumerate(queue):
-        reason = check(key)
+    winners: list[int] = []
+    for key in queue:
+        reason = denied(key)
+        ready, rank = ranks[key]
         if reason:
+            peers = tuple(
+                w
+                for w in winners
+                if ranks[w][0] == ready
+                and not _ordered(rank, ranks[w][1])
+                and not without(key, w)
+            )
+            if peers:
+                raise Contention((*peers, key))
             wait(key, reason)
             continue
-        ready, rank = ranks[key]
-        eligible = []
-        for j in range(index + 1, len(queue)):
-            other = queue[j]
-            when, other_rank = ranks[other]
-            if when != ready:
-                break
-            if not _ordered(rank, other_rank) and not check(other):
-                eligible.append(other)
-                peers.setdefault(other, []).append(key)
         start(key)
-        checked.clear()
-        # A later, ranked start may legitimately block a peer. Only an
-        # immediate change can be attributed to this unordered start.
-        for other in eligible:
-            if check(other):
-                raise Contention((*peers[other], other))
+        winners.append(key)

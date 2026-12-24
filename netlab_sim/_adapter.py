@@ -1538,13 +1538,7 @@ class _Schedule:
         try:
             wake = ops.advance(instant, tuple(self.active.values()))
         except Contention as conflict:
-            raise Disputed(
-                dict(
-                    kind='order',
-                    instant=instant,
-                    members=tuple(ops.identity(k) for k in conflict.keys),
-                )
-            ) from None
+            raise Disputed(ops.dispute(instant, conflict)) from None
         self._publish(instant)
         if wake is not None:
             self._queue(wake)
