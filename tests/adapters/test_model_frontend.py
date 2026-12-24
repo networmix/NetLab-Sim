@@ -1241,12 +1241,16 @@ def test_capacity_rounds_down_in_sim_and_in_its_recorded_replay(
     assert replay(path, table)[0] == (delivered,)
 
 
-def test_positive_capacity_below_one_unit_is_refused_at_the_link():
+@pytest.mark.parametrize(
+    'capacity,resolution', [('0.75', '1'), ('0.05', '0.25'), ('0.1', '2')]
+)
+def test_positive_capacity_below_one_unit_is_refused_at_the_link(capacity, resolution):
     doc = model_document(
         ('A-B',),
-        capacity=0.75,
+        capacity=float(capacity),
         demands={'d': {'source': 'A', 'destination': 'B', 'rate': 5}},
     )
+    doc['units']['resolution'] = float(resolution)
     with pytest.raises(n.Refused) as exc:
         run(n.ask(n.build_model(doc), 'time'))
     (issue,) = exc.value.refusals
@@ -1256,7 +1260,8 @@ def test_positive_capacity_below_one_unit_is_refused_at_the_link():
         ('network', 'links', 'A-B', 'capacity'),
     )
     assert issue.message == (
-        'A-B (A, B): positive capacity 0.75 is below one unit of the quantum 1 '
+        f'A-B (A, B): positive capacity {capacity} is below one unit of the quantum '
+        f'{resolution} '
         '(units.resolution)'
     )
 

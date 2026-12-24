@@ -99,6 +99,7 @@ class Wire:
     capacity: int
     present: int
     expanded: bool
+    """Its record makes several links of this name."""
     metrics: tuple[int, ...]
 
 
@@ -119,14 +120,6 @@ class Event:
     details: dict | None = None
 
 
-def _shown(value: Fraction) -> str:
-    """Spell an exact amount as an integer, a float that reads back exactly, or a ratio."""
-    if value.denominator == 1:
-        return str(value.numerator)
-    number = float(value)
-    return repr(number) if Fraction(number) == value else str(value)
-
-
 def _place(model: nm.Model, kind: str, row: int, field: str) -> nm.Place:
     table = model.tables()[kind]
     col = table.get_column(field)
@@ -141,7 +134,7 @@ def require_gate(request: nm.Request, gate: Gate | None) -> None:
         model = request.model
         for plan in request.time.maintenance:
             if plan.gate:
-                row = int(model.maintenance.rows((plan.name,))[0])
+                row = model.maintenance.row(plan.name)
                 _refuse(
                     f'{plan.name}: maintenance gate requires a caller; use `netlab run`',
                     _place(model, 'maintenance', row, 'gate'),
@@ -183,14 +176,10 @@ class ModelNetwork:
         self.ips = tuple(_LOOPBACK + i for i in range(len(self.nodes)))
         self.demands = model.demands.address(request.demands.rows)
         self.question_place = self.place(
-            'questions', int(model.questions.rows((request.question,))[0])
+            'questions', model.questions.row(request.question)
         )
         self.scale = 1000 if self.time.unit == 'ms' else 1
         self.forwards = request.model.links.column('forwards')
-        self.multiple = {
-            name: len(model.links.rows((name,))) != 1
-            for name in set(model.links.addresses)
-        }
         self.weights: dict[tuple[int, int], int] | None = None
         self.weighted: set[int] = set()
         """Routers that a weight table lists."""
@@ -326,7 +315,7 @@ class ModelNetwork:
                     b,
                     cap,
                     3 ^ absent,
-                    self.multiple[name],
+                    'ends' in model.links.reference(row),
                     tuple(max(1, metric) for metric in metrics),
                 )
                 self.ports[interface] = wires[row]
@@ -531,12 +520,12 @@ class ModelNetwork:
 
     def _routing(self) -> int | None:
         model, network = self.request.model, self.request.network
-        routing_rows = tuple(map(int, nm.routing_mask(model.domains).nonzero()[0]))
-        if len(routing_rows) > 1:
-            names = tuple(model.domains.address(routing_rows))
+        domains = network.routing_domains
+        if len(domains) > 1:
+            names = tuple(model.domains.addresses[domain.row] for domain in domains)
             _refuse(
                 f'Domain-scoped routing is unavailable for {", ".join(names)}',
-                tuple(self.place('domains', row) for row in routing_rows),
+                tuple(self.place('domains', domain.row) for domain in domains),
                 *names,
             )
         policies = [p for p in self.request.forwarding_models if p.mesh is None]
@@ -594,18 +583,16 @@ class ModelNetwork:
                         forwarding.place((field,)),
                         name,
                     )
-        if routing_rows:
-            domain = network.routing_domains[0]
-            (domain_row,) = routing_rows
+        for domain in domains:
             outside = set(map(int, network.leaves)) - set(domain.nodes)
             if outside:
                 names = tuple(self.nodes[node] for node in sorted(outside))
                 _refuse(
                     f'NetLab-Sim cannot route outside the single routing domain: {", ".join(names)}',
-                    self.place('domains', domain_row),
+                    self.place('domains', domain.row),
                     *names,
                 )
-            return domain_row
+            return domain.row
         return None
 
     def _check_meshes(self) -> None:
@@ -638,7 +625,7 @@ class ModelNetwork:
             plan = self.time.maintenance[0].name
             _refuse(
                 f'{plan}: NetLab-Sim does not run maintenance beside meshes',
-                self.place('maintenance', int(model.maintenance.rows((plan,))[0])),
+                self.place('maintenance', model.maintenance.row(plan)),
                 plan,
             )
 
@@ -754,7 +741,7 @@ class ModelNetwork:
         assert self.weights is not None and self.weight_place is not None
         router, links = self.nodes[node], self.request.model.links
         name, link = links.identity(row), links.addresses[row]
-        shown = link if len(links.rows((link,))) == 1 else name
+        shown = name if 'ends' in links.reference(row) else link
         causes = nm.cause_labels(self.request.model, cases.causes[case])
         down = ', '.join(repr(element) for _, element in causes)
         when = f' at {self.offset(at)} {self.time.unit}'
@@ -854,8 +841,8 @@ class ModelNetwork:
         units = _capacity_units(value, self.q)
         if units < 1:
             _refuse(
-                f'{name}: positive capacity {_shown(value)} is below one unit of the '
-                f'quantum {_shown(self.q)} (units.resolution)',
+                f'{name}: positive capacity {nm.number_text(value)} is below one unit of the '
+                f'quantum {nm.number_text(self.q)} (units.resolution)',
                 self.place('links', row, 'capacity'),
                 name,
                 rule='range',
@@ -1008,35 +995,14 @@ class ModelNetwork:
 
     def cause(self, pick) -> tuple[dict[str, str | tuple[str, str]], str]:
         _, (name, kind, target) = pick
+        links = self.request.model.links
         if isinstance(target, int):
             table = self.request.model.tables()[kind]
             if kind == 'links':
-                return self._link_ref(target), name
+                return links.reference(target), name
             return {kind.removesuffix('s'): table.addresses[target]}, name
         edge = target.selected
-        return self._link_ref(edge.link, int(edge.from_)), name
-
-    def _link_ends(self, row: int) -> tuple[int, int]:
-        table = self.request.model.links
-        a = cast(nm.ReferenceColumn, table.column('end_a'))
-        b = cast(nm.ReferenceColumn, table.column('end_b'))
-        return int(a.targets[row]), int(b.targets[row])
-
-    def _link_ref(
-        self, row: int, sender: int | None = None
-    ) -> dict[str, str | tuple[str, str]]:
-        name = self.request.model.links.addresses[row]
-        ref: dict[str, str | tuple[str, str]] = {'link': name}
-        if sender is None and not self.multiple[name]:
-            return ref
-        a, b = self._link_ends(row)
-        if sender is None:
-            ref['ends'] = self.nodes[a], self.nodes[b]
-        else:
-            ref['from'] = self.nodes[sender]
-            if self.multiple[name]:
-                ref['to'] = self.nodes[b if sender == a else a]
-        return ref
+        return links.reference(edge.link, int(edge.from_)), name
 
     def links_down(self, case: nm.EffectiveTimeCase) -> frozenset[int]:
         """The links that fail by themselves or with a router at an end."""
@@ -1047,22 +1013,24 @@ class ModelNetwork:
 
     def tunnel_record(self, tunnel: nm.Tunnel) -> dict[str, nm.RecordValue]:
         assert self.request.controller is not None
-        domain = self.request.model.domains.addresses[self.request.controller.domain]
+        model = self.request.model
+        domain = model.domains.addresses[self.request.controller.domain]
         return {
             'mesh': f'{domain}/{tunnel.mesh}',
             'head': self.nodes[tunnel.head],
             'tail': self.nodes[tunnel.tail],
-            'links': tuple(self._link_ref(link) for link in tunnel.links),
+            'links': tuple(model.links.reference(link) for link in tunnel.links),
             'weight': tunnel.weight,
         }
 
     def _targets(self, nodes, links, edges) -> dict[str, object]:
+        reference = self.request.model.links.reference
         return {
             'nodes': tuple(self.nodes[node] for node in nodes),
             'links': tuple(
-                self._link_ref(row) for row in links if self.forwards.value_at(row)
+                reference(row) for row in links if self.forwards.value_at(row)
             ),
-            'edges': tuple(self._link_ref(row, node) for row, node in edges),
+            'edges': tuple(reference(row, node) for row, node in edges),
         }
 
     def case_change(
@@ -1081,7 +1049,7 @@ class ModelNetwork:
             if old.circuits != new.circuits:
                 change['circuits'] = tuple(
                     {
-                        'link': self._link_ref(row),
+                        'link': self.request.model.links.reference(row),
                         'carrier': self.request.model.physical.addresses[carrier],
                         'down': count,
                     }
@@ -1471,7 +1439,7 @@ class _Schedule:
                         self._position(instant),
                         {'tunnel': self.model.tunnel_record(tunnel)},
                         'tunnel_down',
-                        self.model._link_ref(link),
+                        self.model.request.model.links.reference(link),
                     )
                 )
 
@@ -1748,16 +1716,12 @@ def capture_record(
 ) -> tuple[dict[str, object] | None, str | None]:
     """Return the recorded table installed at *instant*, or why there is none."""
 
-    def link_selection(row: int, sender: int | None = None) -> dict[str, str]:
-        name = model.request.model.links.addresses[row]
-        if sender is None:
-            return {'links': name}
-        a, b = model._link_ends(row)
-        return {
-            'links': name,
-            'from': model.nodes[sender],
-            'to': model.nodes[b if sender == a else a],
-        }
+    links = model.request.model.links
+
+    def direction(row: int, sender: object) -> dict[str, object]:
+        a, b = (links.column(end).value_at(row) for end in ('end_a', 'end_b'))
+        peer = b if sender == a else a
+        return {'links': links.addresses[row], 'from': sender, 'to': peer}
 
     capture = sim.timeline.forwarding_at(instant)
     if capture.snapshot is None:
@@ -1835,26 +1799,23 @@ def capture_record(
     ]
     failed = case.failures
     down: list[object] = [{'nodes': model.nodes[row]} for row in failed.nodes]
-    if any(
-        model.multiple[model.request.model.links.addresses[row]] for row in failed.links
-    ):
+    if any('ends' in links.reference(row) for row in failed.links):
         return None, 'expanded_wire_capture_condition'
-    down.extend(link_selection(row) for row in failed.links)
+    down.extend({'links': links.addresses[row]} for row in failed.links)
     if failed.edges or failed.circuits:
         return None, 'unsupported_capture_action'
     soft = case.drains.soft
     recording_case: dict[str, object] = {}
     if down:
         recording_case['down'] = down
-    drains = [{'nodes': model.nodes[row]} for row in soft.nodes]
+    drains: list[object] = [{'nodes': model.nodes[row]} for row in soft.nodes]
     for wire_row in soft.links:
-        if model.multiple[model.request.model.links.addresses[wire_row]]:
+        if ends := links.reference(wire_row).get('ends'):
             # A whole expanded wire is named by its two directed selections.
-            for sender in model._link_ends(wire_row):
-                drains.append(link_selection(wire_row, sender))
+            drains.extend(direction(wire_row, end) for end in ends)
         else:
-            drains.append(link_selection(wire_row))
-    drains.extend(link_selection(row, sender) for row, sender in soft.edges)
+            drains.append({'links': links.addresses[wire_row]})
+    drains.extend(direction(row, model.nodes[sender]) for row, sender in soft.edges)
     if drains:
         recording_case['drain'] = {'soft': drains}
     record = {

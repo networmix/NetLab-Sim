@@ -667,6 +667,7 @@ def _run_one(
     peak_row = None
     if peak is not None:
         utilization, at, directions = peak
+        expanded = {wire.name for wire in model.wires.values() if wire.expanded}
         peak_row = {
             'utilization': _number(utilization),
             'start': _number(at),
@@ -674,7 +675,7 @@ def _run_one(
                 {
                     'link': link,
                     'from': sender,
-                    **({'to': receiver} if model.multiple[link] else {}),
+                    **({'to': receiver} if link in expanded else {}),
                 }
                 for link, sender, receiver in sorted(
                     directions, key=lambda names: tuple(map(nm.address_order, names))
