@@ -3920,6 +3920,32 @@ def test_the_event_budget_counts_up_to_the_last_event_and_no_further():
     }
 
 
+def test_a_withdrawal_that_is_called_off_does_not_use_the_event_budget():
+    # The drop ends at 3. Its withdrawal would have started at 6.
+    doc = model_document(
+        ('A-B',),
+        horizon=10,
+        fib=0,
+        demands={'d': {'source': 'A', 'destination': 'B', 'rate': 5}},
+    )
+    doc['failures'] = {'gray': {'links': 'A-B', 'effect': 'drop'}}
+    doc['questions']['time']['outages'] = [{'failures': 'gray', 'start': 1, 'end': 3}]
+    doc['health'] = passing('links', 'A-B', 5)
+    doc['domains']['net']['drain'] = {'hard': 'exclude'}
+    free, _ = outcome(doc)
+    stops = {}
+    for budget in (10, 11, 12):
+        row, _ = outcome(doc, event_budget=budget)
+        stops[budget] = row.run['status'], row.covered
+        if budget > 10:
+            assert (row.events, row.delivery) == (free.events, free.delivery)
+    assert stops == {
+        10: ('budget_exceeded', (0, 3)),
+        11: ('converged', (0, 10)),
+        12: ('converged', (0, 10)),
+    }
+
+
 def test_a_gate_sees_an_outage_that_starts_as_another_work_ends():
     doc = maintenance_document()
     doc['questions']['time']['outages'] = [{'failures': 'ae', 'start': 60, 'end': 70}]

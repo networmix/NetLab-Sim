@@ -94,8 +94,9 @@
   each question on every case in `states` in place of `candidate_case`,
   passing its instant as `at`. The proposed task and its phases remain in
   `candidate`. A gate callback written for 0.3.0 needs this change.
-- `event_budget` no longer counts timers and deliveries that were cancelled
-  before their time. A run under a budget can cover more of its horizon.
+- `event_budget` no longer counts timers, deliveries and maintenance
+  deadlines that were cancelled before their time. A run under a budget can
+  cover more of its horizon.
   Runs that stay within the budget give the same answers.
 - The internal study executor (`netlab_sim._study`) and its own failure
   and maintenance types are gone. Time questions never used them.

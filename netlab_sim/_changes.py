@@ -7,7 +7,7 @@ from dataclasses import dataclass, field
 from fractions import Fraction
 from typing import Generic, Protocol, TypeVar
 
-from netlab_sim._base.core import SimTime
+from netlab_sim._base.core import Call, SimTime
 
 _Fault = TypeVar('_Fault')
 _Interval = tuple[SimTime, SimTime] | None
@@ -23,34 +23,49 @@ class Timeline(Protocol):
 
 @dataclass(slots=True)
 class Batch(Generic[_Fault]):
+    call: Call
     faults: list[tuple[str, int, _Fault, _Interval]] = field(default_factory=list)
     notices: list[_Fault] = field(default_factory=list)
-    work: bool = False
+    work: set[str] = field(default_factory=set)
+    """Who asked to be woken at this instant."""
     offers: Timeline | None = None
 
     @property
     def wakes_work(self) -> bool:
-        return self.work or bool(self.faults) or bool(self.notices)
+        return bool(self.work or self.faults or self.notices)
 
 
 class Changes(Generic[_Fault]):
     """Reserve each instant on the caller's clock. Leave payloads to the caller."""
 
-    def __init__(self, horizon: Fraction, reserve: Callable[[Fraction], None]):
+    def __init__(self, horizon: Fraction, reserve: Callable[[Fraction], Call]):
         self.horizon = horizon
         self._reserve = reserve
         self._pending: dict[Fraction, Batch[_Fault]] = {}
+        self._deadlines: dict[str, Fraction] = {}
         self._fault_id = 0
 
     def _at(self, instant: Fraction) -> Batch[_Fault]:
         if instant not in self._pending:
-            self._reserve(instant)
-            self._pending[instant] = Batch()
+            self._pending[instant] = Batch(self._reserve(instant))
         return self._pending[instant]
 
-    def work(self, instant: Fraction | None) -> None:
+    def work(self, source: str, instant: Fraction | None) -> None:
+        """Set the next deadline of a source in place of the one it had.
+
+        An instant that nobody needs any more is given back. Others keep
+        their place among the events of theirs.
+        """
+        before = self._deadlines.pop(source, None)
         if instant is not None and instant < self.horizon:
-            self._at(instant).work = True
+            self._deadlines[source] = instant
+            self._at(instant).work.add(source)
+        if before is None or before == instant:
+            return
+        batch = self._pending[before]
+        batch.work.discard(source)
+        if not batch.wakes_work and batch.offers is None:
+            self._pending.pop(before).call.cancel()
 
     def fault(
         self,
@@ -91,6 +106,8 @@ class Changes(Generic[_Fault]):
     ) -> Batch[_Fault]:
         # A completion can still add a fault at this instant.
         batch = self._pending[instant]
+        for source in batch.work:
+            del self._deadlines[source]
         if finish is not None and batch.wakes_work:
             finish(instant, batch)
         return self._pending.pop(instant)

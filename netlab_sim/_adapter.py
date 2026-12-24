@@ -23,7 +23,7 @@ from netlab_sim._agents import (
     TunnelSteering,
 )
 from netlab_sim._agents.open_r import TimerError
-from netlab_sim._base.core import SimTime
+from netlab_sim._base.core import Call, SimTime
 from netlab_sim._campaigns import Campaigns, ValueFaults
 from netlab_sim._changes import Batch, Changes
 from netlab_sim._model import derive
@@ -1317,7 +1317,7 @@ class _Schedule:
             names = {q for plan in model.time.maintenance for q in plan.gate}
             if names and model.request.next_gate_change(names, 0) is not None:
                 self.operations.next_gate_change = model.request.next_gate_change
-            self.changes.work(Fraction(0))
+            self.changes.work('operations', Fraction(0))
         faults = (
             run.initial,
             *model.time.outages,
@@ -1327,8 +1327,8 @@ class _Schedule:
             authored = 0 < i <= len(model.time.outages)
             self.add_fault(fault, authored=authored)
 
-    def _reserve(self, instant: Fraction) -> None:
-        self.sim.at(self.model.seconds(instant), lambda: self._advance(instant))
+    def _reserve(self, instant: Fraction) -> Call:
+        return self.sim.at(self.model.seconds(instant), lambda: self._advance(instant))
 
     def add_fault(self, fault: nm.TimedFault, *, authored: bool = False) -> None:
         if fault.causes:
@@ -1678,7 +1678,7 @@ class _Schedule:
                 fault = source.at(*interval)
                 ops.matches[id(fault)] = source
                 batch.faults.append(('start', -1 - i, fault, None))
-            self.changes.work(wake)
+            self.changes.work('faults', wake)
 
     def _advance(self, instant: Fraction) -> None:
         ops = self.operations
@@ -1718,7 +1718,7 @@ class _Schedule:
                 dict(kind='order', instant=instant, members=ops.members(conflict))
             ) from None
         self._publish(instant)
-        self.changes.work(wake)
+        self.changes.work('operations', wake)
 
     def visible_events(self, end: Fraction) -> tuple[Event, ...]:
         """Events inside coverage, then a report at its end for each task not done."""
