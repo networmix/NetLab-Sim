@@ -277,3 +277,56 @@ def test_one_offer_per_run_even_across_outages():
             0, ceil(amount) - 20
         )
     assert len(set(offers)) > 1
+
+
+def test_health_gate_rechecks_a_shutdown_and_finishes_after_it_commits():
+    doc = nights()
+    doc['domains']['pair'].pop('max_unavailable')
+    doc['health'] = {
+        'alive': {
+            'domains': 'pair',
+            'require': {'min_up': [{'links': '*', 'limit': 1}]},
+        }
+    }
+    doc['maintenance'] = {
+        'os': {
+            'select': {'links': 'first'},
+            'duration': 6,
+            'gate': ['alive'],
+            'phases': [
+                {'drain': 'soft'},
+                {'after': 2, 'effect': 'down'},
+                {'after': 5, 'drain': 'soft'},
+            ],
+        }
+    }
+    doc['failures'] = {'other': {'links': 'second'}}
+    doc['questions']['q'].update(
+        horizon=12,
+        outages=[dict(failures='other', start=a, end=b) for a, b in [(1, 4), (7, 8)]],
+    )
+    lost, row = answer(doc)
+    assert lost == 8
+    assert row.health == (
+        {'group': ('alive', 'domains', 'pair'), 'broken': ((7, 8),), 'drained': ()},
+    )
+    tasks = [e for e in row.events if e['kind'].startswith('task_')]
+    assert [(e['instant'], e['kind']) for e in tasks] == [
+        (0, 'task_start'),
+        (2, 'task_return'),
+        (4, 'task_start'),
+        (6, 'task_phase'),
+        (9, 'task_phase'),
+        (10, 'task_end'),
+    ]
+    assert tasks[1]['reason'] == dict(
+        kind='health',
+        policy='alive',
+        group=('alive', 'domains', 'pair'),
+        at=2,
+        bound='min_up',
+        index=0,
+        value=0,
+        limit=1,
+    )
+    assert row.tasks[0]['end'] == 10

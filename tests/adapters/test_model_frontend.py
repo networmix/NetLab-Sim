@@ -1952,7 +1952,7 @@ def maintenance_document():
             'phases': [{'drain': 'hard'}],
             'duration': 60,
             'order': ['attrs.rank'],
-            'gate': 'operating',
+            'gate': ['operating'],
         }
     }
     doc['questions']['operating'] = {
@@ -1961,7 +1961,7 @@ def maintenance_document():
                 'type': 'placement',
                 'demands': 'gold',
                 'failures': ['any-link'],
-                'max_loss': {'gold': 0},
+                'max_loss': [{'demands': 'gold', 'limit': 0}],
             }
         }
     }
@@ -1990,7 +1990,7 @@ def gold_violations(call, surviving, extra_links=()):
                     'study': 'any-link',
                     'case': case,
                     'bound': 'max_loss',
-                    'demands': 'gold',
+                    'key': 0,
                     'value': 8,
                     'limit': 0,
                 }
@@ -2078,7 +2078,7 @@ def test_bound_plan_gate_sees_candidate_and_effective_state(outages, lost, tmp_p
                         'study': 'any-link',
                         'case': case,
                         'bound': 'max_loss',
-                        'demands': 'gold',
+                        'key': 0,
                         'value': 8,
                         'limit': 0,
                     }
@@ -2150,7 +2150,7 @@ def test_overlapping_gate_groups_ask_each_question_once_per_candidate():
     doc['maintenance']['east'] = {
         **west,
         'select': {'nodes': 'C'},
-        'gate': 'operating/inner',
+        'gate': ['operating/inner'],
     }
     doc['questions']['time']['maintenance'].append('east')
     model = n.build_model(doc)
@@ -2268,9 +2268,9 @@ def test_standalone_command_refuses_gate_and_selects_only_time_questions(tmp_pat
     refused = invoke('--question', 'plain', '--question', 'time', '-r', str(output))
     assert (refused.returncode, refused.stdout) == (1, '')
     gate_line, gate_column = next(
-        (i, line.index('operating') + 1)
+        (i, line.index('- operating') + 1)
         for i, line in enumerate(path.read_text().splitlines(), 1)
-        if 'gate: operating' in line
+        if '- operating' in line
     )
     assert 'netlab run' in refused.stderr
     assert f'{path}:{gate_line}:{gate_column}' in refused.stderr
@@ -2517,7 +2517,7 @@ def test_mixed_gate_stop_keeps_violation_and_refusal(form):
     questions['refused'] = {
         'type': 'placement',
         'demands': 'gold',
-        'max_loss': {'gold': 0},
+        'max_loss': [{'demands': 'gold', 'limit': 0}],
     }
     if form == 'before_measurement':
         questions['refused']['forwarding'] = {'table': 'missing'}
@@ -2589,7 +2589,7 @@ def test_mixed_gate_stop_keeps_violation_and_refusal(form):
                         'bound': 'max_loss',
                         'value': 8,
                         'limit': 0,
-                        'demands': 'gold',
+                        'key': 0,
                     },
                 ),
             },
@@ -2626,7 +2626,7 @@ def test_mixed_gate_stop_keeps_violation_and_refusal(form):
                 'bound': 'max_loss',
                 'value': 8,
                 'limit': 0,
-                'demands': 'gold',
+                'key': 0,
             }
         ],
     }
@@ -3076,7 +3076,7 @@ def test_running_gate_sees_a_cause_that_leaves_forwarding_unchanged():
                     'select': {'nodes': 'spare'},
                     'duration': 30,
                     'phases': [{'drain': 'hard'}],
-                    'gate': 'policy',
+                    'gate': ['policy'],
                 }
             },
             [{'failures': 'rail2', 'start': 10, 'end': 20}],
@@ -3117,7 +3117,7 @@ def test_cases_handed_to_a_gate_carry_the_producing_model():
                 'select': {'nodes': 'spare'},
                 'duration': 30,
                 'phases': [{'drain': 'hard'}],
-                'gate': 'policy',
+                'gate': ['policy'],
             }
         },
         [{'failures': 'rail2', 'start': 10, 'end': 20}],
@@ -3167,7 +3167,7 @@ def test_second_task_on_a_drained_node_leaves_the_network_alone(monkeypatch):
                     'duration': 25,
                     'phases': [{'drain': 'hard'}],
                     'order': ['attrs.first'],
-                    'gate': 'policy',
+                    'gate': ['policy'],
                 },
                 'late': {
                     'select': {'nodes': 'spare'},
@@ -3215,7 +3215,7 @@ def test_window_opens_when_a_cleared_cause_leaves_forwarding_unchanged():
                 'early': {
                     'select': {'nodes': 'x'},
                     'duration': 35,
-                    'gate': 'policy',
+                    'gate': ['policy'],
                     **ranked,
                 },
                 'late': {
