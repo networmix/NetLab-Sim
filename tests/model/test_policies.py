@@ -116,7 +116,7 @@ def test_oversized_list_is_invalid_without_aborting_publication(future, strict):
         net.converge()
     status = state_of(routers, p)
     assert status.status == sr.POLICY_UP
-    assert status.basic_valid == status.first_valid == status.strict_valid == ((0, 0),)
+    assert status.basic_valid == status.strict_valid == ((0, 0),)
     assert len(status.valid_lists) == 1 and status.valid_lists[0][:2] == (0, 0)
     assert (0, 1, 'ENCAP_INVALID: SRH_MALFORMED') in status.reasons
     assert any(d[-1] == 'ENCAP_INVALID: SRH_MALFORMED' for d in status.dependencies)
@@ -275,7 +275,7 @@ def test_strict_validation_checks_the_sid_owners_selected_action(compressed):
     routers['R4'].add_route(f'{IPv6Address(term.sid)}/128', [Nexthop.blackhole()])
     net.converge()
     status = state_of(routers, p)
-    assert status.first_valid == status.basic_valid == ((0, 0),)
+    assert status.basic_valid == ((0, 0),)
     assert status.strict_valid == ()
     assert status.status == sr.POLICY_DOWN
     assert (0, 0, sr.PATH_UNREACHABLE) in status.reasons
@@ -299,7 +299,7 @@ def test_strict_validation_rejects_malformed_terminal_csid_argument():
     net.add_demand('d', 'R1', '10.0.0.4', 100e6, steer=sr.PolicyRef(*p.key))
     net.converge()
     status = state_of(net.devices, p)
-    assert status.basic_valid == status.first_valid == ((0, 0),)
+    assert status.basic_valid == ((0, 0),)
     assert status.strict_valid == ()
     assert status.status == sr.POLICY_DOWN
     assert (0, 0, sr.SRH_MALFORMED) in status.reasons
@@ -323,7 +323,7 @@ def test_strict_validation_executes_preencoded_csid_continuation(malformed):
     net.add_demand('d', 'R1', '10.0.0.4', 100e6, steer=sr.PolicyRef(*p.key))
     net.converge()
     status = state_of(net.devices, p)
-    assert status.basic_valid == status.first_valid == ((0, 0),)
+    assert status.basic_valid == ((0, 0),)
     if malformed:
         assert status.strict_valid == ()
         assert (0, 0, sr.SRH_MALFORMED) in status.reasons
@@ -362,12 +362,14 @@ def test_strict_validation_queries_the_encoded_address_at_intermediate_owners():
 
 def test_basic_validity_requires_first_entry_resolution():
     net, routers = diamond(compressed=False)
-    p = policy(routers, lists=(sr.SegmentList((A('2001:db8:dead::1'),)),))
+    p = policy(
+        routers, lists=(sr.SegmentList((sr.LiteralSid(A('2001:db8:dead::1')),)),)
+    )
     net.converge()
     status = state_of(routers, p)
     assert status.status == sr.POLICY_DOWN
     assert (0, 0, sr.FIRST_SID_UNRESOLVABLE) in status.reasons
-    assert status.basic_valid == status.first_valid == ()
+    assert status.basic_valid == ()
 
 
 def test_policy_derivation_and_demand_steering():
@@ -531,14 +533,18 @@ def test_literals_keep_unknown_compression_metadata_and_basic_ignores_nonfirst()
         p,
         candidate_paths=(
             sr.CandidatePath(
-                segment_lists=(sr.SegmentList((sid2.sid, A('2001:db8:dead::1'))),)
+                segment_lists=(
+                    sr.SegmentList(
+                        (sr.LiteralSid(sid2.sid), sr.LiteralSid(A('2001:db8:dead::1')))
+                    ),
+                )
             ),
         ),
     )
     routers['R1'].policy_client().replace(p)
     net.converge()
     status = state_of(routers, p)
-    assert status.basic_valid == status.first_valid == ((0, 0),)
+    assert status.basic_valid == ((0, 0),)
     assert status.strict_valid == () and status.status == sr.POLICY_UP
 
 
@@ -558,7 +564,7 @@ def test_strict_walk_checks_transit_blackholes_and_partial_ecmp(partial):
     p = policy(routers, lists=(sr.SegmentList((sr.LiteralSid(term.sid),)),))
     net.converge()
     status = state_of(routers, p)
-    assert status.first_valid == ((0, 0),)
+    assert status.basic_valid == ((0, 0),)
     assert (0, 0, sr.PARTIAL_ECMP if partial else sr.PATH_UNREACHABLE) in status.reasons
     assert any(d[0] == 'R2' and d[1] == 'failure' for d in status.dependencies)
 

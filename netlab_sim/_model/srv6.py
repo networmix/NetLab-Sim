@@ -59,18 +59,8 @@ FALLBACK_DROP = 2
 POLICY_UP = 'UP'
 POLICY_DOWN = 'DOWN'
 
-# Protocol origins (RFC 9256 §2.6).
-ORIGIN_PCEP = 10
-ORIGIN_BGP_SRTE = 20
+# Protocol origin of configured paths; PCEP is 10 and BGP 20 (RFC 9256 §2.6).
 ORIGIN_CLI = 30
-
-# Labels for the four ways traffic enters a policy: a next hop that resolves
-# to a binding SID, a route whose ``Nexthop.policy`` names the policy, an
-# ingress ``SteeringRule`` match, and ``Demand.steer``.
-STEER_BSID = 'bsid'
-STEER_PER_DESTINATION = 'per_destination'
-STEER_PER_FLOW = 'per_flow'
-STEER_DEMAND = 'demand'
 
 
 # ---------------------------------------------------------------------------
@@ -317,7 +307,6 @@ class PolicyState:
     """Last installed IPv6 FIB version, retained while programming is PENDING."""
     strict_valid: tuple[tuple[int, int], ...] = ()
     """Lists that pass the strict profile, independently of profile enablement."""
-    first_valid: tuple[tuple[int, int], ...] = ()
     programming: str = 'PENDING'
     dependencies: tuple[tuple[str, str, str, str], ...] = ()
     """(device, query kind, query, result), including negative queries."""
@@ -402,7 +391,6 @@ SRH_MALFORMED = 'SRH_MALFORMED'
 SRH_SL_NONZERO = 'SRH_SL_NONZERO'
 UPPER_LAYER_NOT_ALLOWED = 'UPPER_LAYER_NOT_ALLOWED'
 NESTED_ENCAP_UNSUPPORTED = 'NESTED_ENCAP_UNSUPPORTED'
-POLICY_DOWN_DROP = 'POLICY_DOWN'
 
 # Validation rejections (RFC 9256 §5.1 basic validity and the strict profile).
 EMPTY_LIST = 'EMPTY_LIST'
@@ -476,9 +464,6 @@ __all__ = [
     'FALLBACK_DROP',
     'POLICY_UP',
     'POLICY_DOWN',
-    'ORIGIN_PCEP',
-    'ORIGIN_BGP_SRTE',
-    'ORIGIN_CLI',
     'SidStructure',
     'UNCOMPRESSED',
     'F3216_GIB',
@@ -907,8 +892,6 @@ def check_policy(policy: SrPolicy) -> None:
                         and segment.flavors & ~SUPPORTED_FLAVORS
                     ):
                         raise ValueError(UNSUPPORTED_FLAVOR)
-                elif isinstance(segment, int):
-                    ipv6(segment)
                 elif not isinstance(segment, (AdjSeg, NodeSeg)):
                     raise ValueError(
                         'unsupported segment (SR-MPLS/nested encapsulation/VRF)'
@@ -1643,13 +1626,7 @@ class _PolicyValidator:
         while pending:
             segment = pending.pop()
             symbolic = isinstance(segment, (AdjSeg, NodeSeg, TermSeg))
-            address = (
-                segment.address
-                if isinstance(segment, LiteralSid)
-                else segment
-                if isinstance(segment, int)
-                else 0
-            )
+            address = segment.address if isinstance(segment, LiteralSid) else 0
             if symbolic:
                 sid = self.symbolic(segment)
                 owner = segment.device
@@ -1669,7 +1646,7 @@ class _PolicyValidator:
                 # A literal can already contain a NEXT-C-SID continuation.
                 # It must execute before advancing to the next SRH entry
                 # (RFC 9800 §4.1.1 N01-N09), including for endpoint checks.
-                pending.append(shift_csid(address, sid.structure)[0])
+                pending.append(LiteralSid(shift_csid(address, sid.structure)[0]))
             last = not pending
             if sid.behavior == END_DT46 and not last:
                 return TERMINAL_NOT_LAST
@@ -1954,7 +1931,7 @@ def derive_policy_states(state: NetworkState, device: str) -> Srv6Policies | Non
             if view is None
             else _AgentPolicyValidator(state, device, view)
         )
-        basic, first, strict, reasons, valid = [], [], [], [], []
+        basic, strict, reasons, valid = [], [], [], []
         for pi, path in enumerate(policy.candidate_paths):
             for li, segment_list in enumerate(path.segment_lists):
                 reason = (
@@ -1976,8 +1953,6 @@ def derive_policy_states(state: NetworkState, device: str) -> Srv6Policies | Non
                         encoded.append(
                             (segment.address, segment.structure, segment.flavors or 0)
                         )
-                    elif isinstance(segment, int) and 0 <= segment < 1 << 128:
-                        encoded.append((segment, None, 0))
                     else:
                         reason = reason or 'SR_MPLS_MIX'
                 if reason:
@@ -2010,7 +1985,6 @@ def derive_policy_states(state: NetworkState, device: str) -> Srv6Policies | Non
                     reasons.append((pi, li, f'ENCAP_INVALID: {error}'))
                     continue
                 if reachable:
-                    first.append((pi, li))
                     # RFC 9256 §5.1: first-SID path resolution is mandatory
                     # basic validity, not merely an independent status field.
                     basic.append((pi, li))
@@ -2060,7 +2034,6 @@ def derive_policy_states(state: NetworkState, device: str) -> Srv6Policies | Non
             tuple(reasons),
             old.programmed_version if old else 0,
             tuple(strict),
-            tuple(first),
             'PENDING',
             tuple(sorted(validator.deps)),
             (

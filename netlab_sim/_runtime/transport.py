@@ -651,8 +651,6 @@ class TransportRuntime:
                     delta.device_field_changed(name, f)
                     for f in (
                         'neighbors',
-                        'nexthop_groups',
-                        'load_balancers',
                         'srv6_sids',
                         'srv6_policies',
                     )
@@ -993,10 +991,9 @@ class TransportRuntime:
                 self._put(conn, 'leave')
         else:
             runtime = self._sessions.get(conn.id)
-            if (
-                conn.state == c.CONNECTING
-                or runtime is None
-                or not any(d.queue for d in runtime.directions)
+            assert runtime is not None  # a session in the tree has its queues
+            if conn.state == c.CONNECTING or not any(
+                d.queue for d in runtime.directions
             ):
                 self._down(conn, c.CLOSED)
             else:

@@ -213,6 +213,7 @@ class Pipeline:
             delay = (
                 _check_delay(kind.delay(st, entity)) if kind.delay is not None else 0
             )
+            # A float zero would turn an exact time into a float.
             self.schedule_entity(kind, entity, now + (delay or 0), now)
 
     def schedule_entity(

@@ -24,7 +24,6 @@ from netlab_sim._model.interfaces import (
     EthernetNode,
     InterfaceNode,
     LoopbackNode,
-    PortChannelNode,
     forwarding_enabled,
     l3_usable,
 )
@@ -426,6 +425,4 @@ __all__ = [
     'learned_links',
     'oracle_igp',
     'shortest_path_routes',
-    'PMap',
-    'PortChannelNode',
 ]

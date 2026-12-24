@@ -264,67 +264,7 @@ def test_plain_sids_stay_literal_and_empty_list_is_empty():
     ) == (ip('5f00:0:e001:e002::'),)
 
 
-def test_container_display_and_zero_marker():
-    da = ip('5f00:0:1:2:3::')
-    assert c.container_csids(da, F3216_GIB) == (1, 2, 3)
-    assert not c.is_end_of_container(da, F3216_GIB)
-    assert c.is_end_of_container(ip('5f00::'), F3216_GIB)
-    assert c.container_csids(ip('5f00::'), F3216_GIB) == ()
-    # EOC tests the active C-SID, not Arg == 0: the final nonzero SID is active.
-    final = ip('5f00:0:3::')
-    assert not c.is_end_of_container(final, F3216_GIB)
-    assert c.csid_arg(final, F3216_GIB) == 0
-    assert c.shift_csid(final, F3216_GIB) == (ip('5f00::'), 0)
-    assert c.container_csids(ip('5f00:0:fff7:1234:fff8:abcd::'), F3216_WLIB) == (
-        0xFFF71234,
-        0xFFF8ABCD,
-    )
-
-
-def test_f3216_builders_preserve_bare_vs_composite():
-    block = ip('5f00::')
-    assert c.f3216_un(block, 0x1234) == ip('5f00:0:1234::')
-    assert c.f3216_ua(block, 0xE012) == ip('5f00:0:e012::')
-    assert c.f3216_ua(block, 0xFFF71234, wide=True) == ip('5f00:0:fff7:1234::')
-    assert c.f3216_udt46(block, 0xE104) == ip('5f00:0:e104::')
-    composite = c.f3216_composite(block, 0x1234, 0xE012)
-    assert composite == ip('5f00:0:1234:e012::')
-    assert composite != c.f3216_ua(block, 0xE012)
-    # Composite LNFL=32, so appending a bare terminal starts at bit 63.
-    assert c.compress(
-        ((composite, F3216_COMPOSITE, NEXT_CSID), sid('5f00:0:e104::', F3216_TERMINAL))
-    ) == (ip('5f00:0:1234:e012:e104::'),)
-
-
-def test_generic_builder_positions_fields_and_argument_at_the_most_significant_end():
-    structure = SidStructure(32, 16, 16, 16)
-    assert c.build_sid(
-        ip('5f00::'), structure, node=0x1234, function=0xE001, argument=0xABCD
-    ) == ip('5f00:0:1234:e001:abcd::')
-
-
-@pytest.mark.parametrize(
-    'call',
-    [
-        lambda: c.f3216_un(ip('5f00::'), 0),
-        lambda: c.f3216_un(ip('5f00::'), 65536),
-        lambda: c.f3216_ua(ip('5f00::'), 0),
-        lambda: c.f3216_ua(ip('5f00::'), -1),
-        lambda: c.f3216_udt46(ip('5f00::'), 65536),
-        lambda: c.f3216_composite(ip('5f00::'), 1, 0),
-        lambda: c.f3216_un(ip('5f00::1'), 1),
-        lambda: c.f3216_un(1 << 128, 1),
-        lambda: c.build_sid(ip('5f00::'), F3216_GIB, node=1, argument=1 << 80),
-    ],
-)
-def test_builder_rejects_out_of_range_fields(call):
-    with pytest.raises(ValueError):
-        call()
-
-
-@pytest.mark.parametrize(
-    'helper', [c.csid_arg, c.shift_csid, c.container_csids, c.is_end_of_container]
-)
+@pytest.mark.parametrize('helper', [c.csid_arg, c.shift_csid, c.is_end_of_container])
 def test_arithmetic_rejects_invalid_structures_and_addresses(helper):
     for structure in (SidStructure(0, 16, 0, 112), SidStructure(32, 0, 0, 96)):
         with pytest.raises(ValueError):

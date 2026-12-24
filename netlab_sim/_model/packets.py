@@ -18,7 +18,6 @@ from netlab_sim._model.state import record
 
 ETHERTYPE_IPV4 = 0x0800
 ETHERTYPE_IPV6 = 0x86DD
-ETHERTYPE_ARP = 0x0806
 
 PROTO_TCP = 6
 PROTO_UDP = 17
@@ -263,19 +262,6 @@ def decapsulate(outer: IPPacket) -> IPPacket:
     return outer.payload
 
 
-def outer_stack_size(packet: IPPacket) -> int:
-    """Tunnel overhead outside the innermost IP packet, excluding Ethernet.
-
-    Plain IP is 0; IPv6 encapsulation adds 40 plus its SRH, if present.
-    ``ip_size`` includes the innermost IP header and payload as well.
-    """
-    total = 0
-    while isinstance(packet.payload, (IPv4Packet, IPv6Packet)):
-        total += packet.header_size
-        packet = packet.payload
-    return total
-
-
 def ip_size(packet: IPPacket) -> int:
     """Bytes of the IP packet as transmitted: every header down the stack plus payload."""
     total = 0
@@ -425,10 +411,3 @@ class PacketTemplate:
             payload,
             payload_size,
         )
-
-    def flow_key(self, index: int = 0) -> FlowKey:
-        return FlowKey.from_packet(self.to_packet(index))
-
-
-def af_of_packet(packet: IPPacket) -> AddressFamily:
-    return AddressFamily.IPV4 if isinstance(packet, IPv4Packet) else AddressFamily.IPV6

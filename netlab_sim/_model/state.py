@@ -804,12 +804,6 @@ def validate_admitted(new: Any, old: Any, path: str = 'root') -> None:
                 )
 
 
-def _is_enum(o: Any) -> bool:
-    import enum
-
-    return isinstance(o, enum.Enum)
-
-
 # ---------------------------------------------------------------------------
 # Paths
 # ---------------------------------------------------------------------------
@@ -879,12 +873,6 @@ class Allocators:
             self, next_link_index=self.next_link_index + 1
         ), self.next_link_index
 
-    def take_ifindex(self, device: str) -> tuple[Allocators, int]:
-        current = self.next_ifindex.get(device, 1)
-        return dataclasses.replace(
-            self, next_ifindex=self.next_ifindex.set(device, current + 1)
-        ), current
-
 
 # ---------------------------------------------------------------------------
 # Tree skeleton
@@ -949,9 +937,6 @@ class DeviceState:
     resolver_outcomes: PMap[int, Any] = field(default_factory=empty_pmap)
     fibs: PMap[int, Any] = field(default_factory=empty_pmap)
     neighbors: Any = None
-    nexthop_groups: Any = None
-    load_balancers: Any = None
-    srv6_config: Any = None
     srv6_sids: Srv6Sids | None = None
     srv6_policies: Srv6Policies | None = None
     agents: PMap[str, Any] = field(default_factory=empty_pmap)
@@ -980,7 +965,6 @@ class NetworkState:
     devices: PMap[str, DeviceState] = field(default_factory=empty_pmap)
     links: PMap[str, Any] = field(default_factory=empty_pmap)
     demands: PMap[str, Any] = field(default_factory=empty_pmap)
-    traffic_classes: PMap[str, Any] = field(default_factory=empty_pmap)
     placement: Any = None
     transport: Any = None
     """``contracts.TransportState`` or ``None`` (listeners and connections)."""
@@ -1085,12 +1069,6 @@ class StateDelta:
             'demands', lambda: diff_pmap(self.old.demands, self.new.demands)
         )
 
-    def traffic_classes(self) -> MapDiff:
-        return self._memo(
-            'traffic_classes',
-            lambda: diff_pmap(self.old.traffic_classes, self.new.traffic_classes),
-        )
-
     def placement_changed(self) -> bool:
         o, n = self.old.placement, self.new.placement
         return not (o is n or o == n)
@@ -1137,9 +1115,6 @@ class StateDelta:
     def agents(self, name: str) -> MapDiff:
         return self.device_map_diff(name, 'agents', by_identity=True)
 
-    def load_balancers_changed(self, name: str) -> bool:
-        return self.device_field_changed(name, 'load_balancers')
-
     def config_changed(self, name: str) -> bool:
         return self.device_field_changed(name, 'config')
 
@@ -1180,8 +1155,6 @@ class StateDelta:
             out.append(('links', k))
         for k in self.demands().keys:
             out.append(('demands', k))
-        for k in self.traffic_classes().keys:
-            out.append(('traffic_classes', k))
         if self.placement_changed():
             out.append(('placement',))
         if self.transport_changed():

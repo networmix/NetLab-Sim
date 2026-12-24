@@ -342,7 +342,7 @@ def test_registration_never_makes_unrelated_routes_pending(diamond):
     assert before.devices[dev.name].fibs is dev.node.fibs
 
 
-def test_withdrawal_recovery_and_purge_owner(diamond):
+def test_withdrawal_recovery_and_a_second_owner(diamond):
     net, dev = diamond
     client, k = dev.nht_client(), key()
     client.register(k)
@@ -353,11 +353,8 @@ def test_withdrawal_recovery_and_purge_owner(diamond):
     assert client.result(k).eligible
     other = replace(k, owner=IGP)
     dev.nht_client(IGP).register(other)
-    root = nht.remove_client(net.state, dev.name, STATIC)
-    assert k not in root.devices[dev.name].nht.registrations
-    assert other in root.devices[dev.name].nht.registrations
-    assert nht.remove_client(root, dev.name, STATIC) is root
-    assert nht.remove_client(root, 'absent', STATIC) is root
+    client.unregister(k)
+    assert set(dev.node.nht.registrations) == {other}
 
 
 def test_fib_refreshes_pure_registrations_without_epoch_bump(diamond):

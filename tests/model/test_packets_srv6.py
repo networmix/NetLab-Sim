@@ -61,8 +61,6 @@ def test_encapsulation_chain_and_wire_sizes(af, behavior, count):
         overhead = 40 + 8 + 16 * len(expected)
     assert pk.validate_chain(outer) is None
     assert pk.decapsulate(outer) is inner
-    assert pk.outer_stack_size(inner) == 0
-    assert pk.outer_stack_size(outer) == overhead
     assert pk.ip_size(outer) == overhead + (20 if af == 4 else 40) + 1000
     assert pk.frame_size(outer) == pk.ip_size(outer) + 14
     validate_immutable(outer)
@@ -220,7 +218,6 @@ def test_templates_carry_srh_and_inner_packet_for_probes():
     assert packet.next_header == 43 and packet.payload.payload.sport == 0
     assert pk.validate_chain(packet) is None
     assert pk.frame_size(packet) == 1098
-    assert template.flow_key(1) == pk.FlowKey.from_packet(packet)
     transport_template = pk.PacketTemplate(6, 99, 11, srh=srh)
     transport = transport_template.to_packet()
     assert transport.srh.next_header == 17 and transport.payload.sport == 49152

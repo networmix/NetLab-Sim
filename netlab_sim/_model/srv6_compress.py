@@ -10,11 +10,6 @@ from __future__ import annotations
 from collections.abc import Sequence
 
 from netlab_sim._model.srv6 import (
-    F3216_COMPOSITE,
-    F3216_GIB,
-    F3216_LIB,
-    F3216_TERMINAL,
-    F3216_WLIB,
     NEXT_CSID,
     SidStructure,
 )
@@ -62,24 +57,6 @@ def is_end_of_container(da: int, structure: SidStructure) -> bool:
     _check_address(da)
     _check_layout(structure)
     return (da >> (128 - structure.installed_length)) & ((1 << structure.lnfl) - 1) == 0
-
-
-def container_csids(da: int, structure: SidStructure) -> tuple[int, ...]:
-    """Display uniform LNFL-width chunks through the first zero marker.
-
-    Mixed-width containers need each active SID's own structure to execute;
-    their boundaries cannot be recovered from an address alone.
-    """
-    _check_address(da)
-    _check_layout(structure)
-    values = []
-    mask = (1 << structure.lnfl) - 1
-    for shift in range(128 - structure.installed_length, -1, -structure.lnfl):
-        value = da >> shift & mask
-        if value == 0:
-            break
-        values.append(value)
-    return tuple(values)
 
 
 def _known_structure(
@@ -171,62 +148,3 @@ def compress(sids: Sequence[tuple[int, SidStructure | None, int]]) -> tuple[int,
                     i += 1
         result.append(container)  # S16
     return tuple(result)
-
-
-def build_sid(
-    block: int,
-    structure: SidStructure,
-    *,
-    node: int = 0,
-    function: int = 0,
-    argument: int = 0,
-) -> int:
-    """Build B|N|F|A with zero padding after ``total_length``.
-
-    ``block`` is an aligned 128-bit network address (e.g. DEFAULT_BLOCK[0]),
-    not a right-aligned /32 integer. The SR database checks allocation ranges.
-    """
-    _check_address(block)
-    _check_layout(structure)
-    if block & ((1 << (128 - structure.lbl)) - 1):
-        raise ValueError('SID_BLOCK_NOT_ALIGNED')
-    result = block
-    offset = structure.lbl
-    for value, width in (
-        (node, structure.lnl),
-        (function, structure.fl),
-        (argument, structure.al),
-    ):
-        if not 0 <= value < 1 << width:
-            raise ValueError('SID_FIELD_OUT_OF_RANGE')
-        offset += width
-        result |= value << (128 - offset)
-    return result
-
-
-def f3216_un(block: int, node_id: int) -> int:
-    """Bare uN: B|node; node_id=0 is the reserved EOC marker."""
-    if node_id == 0:
-        raise ValueError('CSID_ZERO_RESERVED')
-    return build_sid(block, F3216_GIB, node=node_id)
-
-
-def f3216_ua(block: int, function: int, *, wide: bool = False) -> int:
-    """Bare uA: B|function (16-bit LIB, or 32-bit WLIB when wide=True)."""
-    if function == 0:
-        raise ValueError('CSID_ZERO_RESERVED')
-    return build_sid(block, F3216_WLIB if wide else F3216_LIB, function=function)
-
-
-def f3216_udt46(block: int, function: int) -> int:
-    """Bare terminal uDT46: B|function, with AL=0 and zero padding."""
-    if function == 0:
-        raise ValueError('CSID_ZERO_RESERVED')
-    return build_sid(block, F3216_TERMINAL, function=function)
-
-
-def f3216_composite(block: int, node_id: int, function: int) -> int:
-    """Composite /64: B|node|function, distinct from the bare /48 SID."""
-    if node_id == 0 or function == 0:
-        raise ValueError('CSID_ZERO_RESERVED')
-    return build_sid(block, F3216_COMPOSITE, node=node_id, function=function)

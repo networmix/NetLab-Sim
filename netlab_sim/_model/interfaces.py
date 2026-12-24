@@ -71,7 +71,6 @@ Address = tuple[int, int]
 @record
 class LoopbackConfig:
     admin: int = AdminState.UP
-    admin_since: SimTime = 0
     description: str = ''
     ipv4: tuple[Address, ...] = ()
     ipv6: tuple[Address, ...] = ()
@@ -80,7 +79,6 @@ class LoopbackConfig:
 @record
 class EthernetConfig:
     admin: int = AdminState.UP
-    admin_since: SimTime = 0
     description: str = ''
     mtu: int = 1500
     speed: float | Fraction = 10e9
@@ -102,7 +100,6 @@ class EthernetConfig:
 @record
 class PortChannelConfig:
     admin: int = AdminState.UP
-    admin_since: SimTime = 0
     description: str = ''
     mtu: int = 1500
     metric: int = 1
@@ -240,10 +237,6 @@ def l3_usable(node: InterfaceNode, af: int) -> bool:
     if isinstance(node, EthernetNode) and node.config.aggregate_id is not None:
         return False
     return forwarding_enabled(node.config, af)
-
-
-def is_bundled(node: InterfaceNode) -> bool:
-    return isinstance(node, EthernetNode) and node.config.aggregate_id is not None
 
 
 # -- derivations --------------------------------------------------------------

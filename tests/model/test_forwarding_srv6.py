@@ -421,13 +421,13 @@ def test_uDT46_rejects_trailing_argument_even_with_zero_al():
 def test_steering_hook_runs_at_ingress_and_decap_only(monkeypatch):
     calls = []
 
-    def hook(view, packet, ingress, stage):
-        calls.append((view.name, stage))
+    def hook(view, packet, **_context):
+        calls.append((view.name, isinstance(packet, IPv6Packet)))
 
     monkeypatch.setattr(fw, 'steer', hook)
     net, _, _ = path_network(compressed=True)
     assert net.trace('R1', inner_packet()).outcome == fw.DELIVER
-    assert calls == [('R1', ORIGINATED), ('R2', TRANSIT), ('R4', TRANSIT), ('R4', 3)]
+    assert calls == [('R1', False), ('R2', True), ('R4', True), ('R4', False)]
 
 
 def test_encap_decap_cycle_has_independent_transition_budget(monkeypatch):
@@ -435,7 +435,7 @@ def test_encap_decap_cycle_has_independent_transition_budget(monkeypatch):
     sid = address('2001:db8:1:1::')
     install_sid(routers['R1'], LocalSid(sid, 128, END_DT46))
     net.converge()
-    monkeypatch.setattr(fw, 'steer', lambda *args: Srv6Encap((sid,)))
+    monkeypatch.setattr(fw, 'steer', lambda *_, **__: Srv6Encap((sid,)))
     assert net.trace('R1', inner_packet()).reason == fw.LOOP
 
 

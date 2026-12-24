@@ -124,6 +124,9 @@
   `Route.table`, `ResolutionPolicy.resolve_via_drop`, `member_delay_down`,
   `risk_groups`, `Locator.algorithm`, and `protocol_origin` and `originator`
   of `ClientProfile`. The fields of the same name on `CandidatePath` stay.
+- `LiteralSid(address)` is the one form of a literal segment; a bare number is
+  refused. `PolicyState.first_valid` is gone: it always equalled `basic_valid`.
+- `Simulation(settle_delay=)` and `EventBus.next`.
 - `Context.lookup`. `Context.installed` gives the same answer for a key.
 
 ## 0.3.0 - 2026-12-23

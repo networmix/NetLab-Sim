@@ -31,9 +31,7 @@ from netlab_sim._model.interfaces import (
     EthernetConfig,
     EthernetNode,
     LoopbackConfig,
-    LoopbackNode,
     PortChannelConfig,
-    PortChannelNode,
     l3_usable,
 )
 from netlab_sim._model.links import LINK_FAILED, LINK_UP, LinkNode, LinkOper
@@ -169,7 +167,6 @@ class Device(_Handle):
     ) -> Interface:
         cfg = LoopbackConfig(
             admin=admin,
-            admin_since=self.network.clock(),
             ipv4=_addresses(ipv4, AddressFamily.IPV4),
             ipv6=_addresses(ipv6, AddressFamily.IPV6),
         )
@@ -197,7 +194,6 @@ class Device(_Handle):
     ) -> Interface:
         cfg = EthernetConfig(
             admin=admin,
-            admin_since=self.network.clock(),
             mtu=mtu,
             speed=speed,
             metric=metric,
@@ -232,7 +228,6 @@ class Device(_Handle):
     ) -> Interface:
         cfg = PortChannelConfig(
             admin=admin,
-            admin_since=self.network.clock(),
             mtu=mtu,
             metric=metric,
             ipv4=_addresses(ipv4, AddressFamily.IPV4),
@@ -775,7 +770,6 @@ class Interface(_Handle):
         return l3_usable(self.node, af)
 
     def configure(self, **fields: Any) -> None:
-        now = self.network.clock()
         if 'ipv4' in fields:
             fields['ipv4'] = _addresses(fields['ipv4'], AddressFamily.IPV4)
         if 'ipv6' in fields:
@@ -788,8 +782,6 @@ class Interface(_Handle):
             if node is None or node.generation != self.generation:
                 raise StaleHandleError(self.key)
             cfg = node.config
-            if 'admin' in fields and fields['admin'] != cfg.admin:
-                fields['admin_since'] = now
             new_cfg = dataclasses.replace(cfg, **fields)
             self.network._validate_interface_config(
                 state, self.device, self.name, node, new_cfg
@@ -893,7 +885,4 @@ __all__ = [
     'NhtClient',
     'StaleHandleError',
     'parse_nexthop',
-    'EthernetNode',
-    'LoopbackNode',
-    'PortChannelNode',
 ]

@@ -10,9 +10,9 @@ tree; ``rows()`` and ``to_csv()`` flatten them for pandas or a file.
 
 Retention is explicit: ``keep_events`` and ``keep_records`` bound the log and
 count what was dropped; raw deltas and roots live in bounded deques, because
-a delta references two whole roots. Placement events carry the per-edge arrays (24 bytes per
-directed edge) unless ``keep_arrays`` is off, and never the report unless
-``keep_reports`` is on.
+a delta references two whole roots. Placement events carry the per-edge
+arrays (24 bytes per directed edge) unless ``keep_arrays`` is off, and never
+the report unless ``keep_reports`` is on.
 """
 
 from __future__ import annotations
@@ -270,7 +270,6 @@ class PolicyEvent(Event):
     basic_valid: tuple[tuple[int, int], ...] = ()
     """RFC 9256 §5.1 lists, including mandatory first-entry resolution."""
     strict_valid: tuple[tuple[int, int], ...] = ()
-    first_valid: tuple[tuple[int, int], ...] = ()
     programming: str = 'PENDING'
 
 
@@ -955,7 +954,6 @@ def _srv6_events(emit: Callable[..., None], old: Any, new: Any, name: str) -> No
             programmed_version=state.programmed_version,
             basic_valid=state.basic_valid,
             strict_valid=state.strict_valid,
-            first_valid=state.first_valid,
             programming=state.programming,
         )
 

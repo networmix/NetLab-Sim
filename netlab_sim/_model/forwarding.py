@@ -67,7 +67,6 @@ class Adjacency:
 class NexthopGroup:
     id: int
     adjacencies: tuple[Adjacency, ...]
-    total_weight: int
 
     @property
     def weights(self) -> tuple[int, ...]:
@@ -96,7 +95,7 @@ class FibEntry:
     program: Any = None
     """SR action program; ``None`` for plain forwarding."""
     sid: Any = field(default=None, repr=False)
-    """LocalSid for SRV6_LOCAL; hidden from repr to preserve plain-IP fingerprints."""
+    """LocalSid for SRV6_LOCAL; not part of the repr."""
 
     @property
     def connected(self) -> bool:
@@ -409,8 +408,6 @@ def _select(
 def steer(
     view: DeviceView,
     packet: IPPacket,
-    ingress: str | None,
-    stage: int,
     *,
     policy: PolicyRef | None = None,
     select: Selection | None = None,
@@ -561,11 +558,7 @@ def forward_ip(
                     ref = policy or steering_policy(view, packet)
                     if ref is not None:
                         policies.append((ref.color, ref.endpoint))
-                action = (
-                    steer(view, packet, ingress, stage, policy=policy, select=select)
-                    if policy is not None or select is not None
-                    else steer(view, packet, ingress, stage)
-                )
+                action = steer(view, packet, policy=policy, select=select)
                 policy = None  # Demand override is consumed at the initial ingress.
                 if isinstance(action, str):
                     return StepResult(DROP, action)
@@ -647,8 +640,6 @@ def forward_ip(
                 action = steer(
                     view,
                     packet,
-                    ingress,
-                    stage,
                     policy=PolicyRef(*entry.sid.policy),
                     select=select,
                 )
@@ -680,13 +671,13 @@ def forward_ip(
                     return StepResult(DROP, POLICY_DOWN)
                 if policies is not None:
                     policies.append((ref.color, ref.endpoint))
-                action = steer(view, packet, ingress, stage, policy=ref, select=select)
+                action = steer(view, packet, policy=ref, select=select)
                 if not isinstance(action, Srv6Encap):
                     return StepResult(DROP, POLICY_DOWN)
                 encap = action
                 continue
             legs = tuple(a for a in group.adjacencies if a.encap == chosen)
-            group = NexthopGroup(group.id, legs, sum(a.weight for a in legs))
+            group = NexthopGroup(group.id, legs)
             if chosen is not None:
                 if not isinstance(chosen, Srv6Encap):
                     return StepResult(DROP, SRV6_UNSUPPORTED)
@@ -843,11 +834,7 @@ def receive_frame(
         frame.payload, (IPv4Packet, IPv6Packet)
     ):
         return StepResult(DROP, UNSUPPORTED_ETHERTYPE)
-    return (
-        forward_ip(view, frame.payload, ingress, TRANSIT, policies=policies)
-        if policies is not None
-        else forward_ip(view, frame.payload, ingress, TRANSIT)
-    )
+    return forward_ip(view, frame.payload, ingress, TRANSIT, policies=policies)
 
 
 @record

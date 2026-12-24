@@ -32,7 +32,6 @@ class Simulation:
         env: core.Environment,
         network: Network,
         *,
-        settle_delay: core.SimTime = 0.0,
         event_budget: int | None = None,
         baseline_iterations: int = derive.DEFAULT_CONVERGENCE_ITERATIONS,
         stats_samples: int = 0,
@@ -75,7 +74,7 @@ class Simulation:
         self.agents = AgentRuntime(self)
         self.transport = TransportRuntime(self)
         extra = [self.agents.kind(), self.transport.kind()]
-        kinds = build_kinds(network, ref, settle_delay=settle_delay, extra=extra)
+        kinds = build_kinds(network, ref, extra=extra)
         self.pipeline = Pipeline(
             env,
             network,

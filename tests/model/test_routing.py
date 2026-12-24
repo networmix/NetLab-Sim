@@ -113,7 +113,7 @@ def routing_fingerprints(kind):
         (
             'diamond',
             (
-                'f8472dab530cfa9108d7159e1d4b1e3f8da91df5fbe87bf4a8a81c744f3d71bb',
+                '33da6274a7b3ebe415bf5586d1b25e7669f8f9488f7616a977b01bafae0c86a5',
                 '2da5c49ade09c5a47a378bb4189c406cf2361f3662f6aeef8f885a07dcf89081',
                 '92ee721236bb865f9738f9e11e7244c85a0dcb37cef649bf91e295d595233c27',
             ),
@@ -121,7 +121,7 @@ def routing_fingerprints(kind):
         (
             'clos',
             (
-                'd561a9ad210cc36feb1492809a0fc48c505a492b504ea862400590f5d0b28baa',
+                '97f844ecfa2e558991fceba2a4c3a90a2ec012676c762bfbb59cc57317a00a09',
                 'fcc1001bbd1599c8b83658212a85e94f9ba969da09b59a1d62c9be388fa6cbfd',
                 # L3 publishes ready interface eligibility before each SPF commit.
                 '87ac790c9cad1528d42a0a3ebeb10a7e00e7afdda4cb8466f96b1170261fb81e',
@@ -129,7 +129,7 @@ def routing_fingerprints(kind):
         ),
     ],
 )
-def test_routing_matches_pre_index_fingerprints(kind, expected):
+def test_routing_matches_the_recorded_fingerprints(kind, expected):
     # The placement digest covers payload rates, zero capacity on failed
     # directions, per-demand edges in shared classes and split remainders.
     assert routing_fingerprints(kind) == expected

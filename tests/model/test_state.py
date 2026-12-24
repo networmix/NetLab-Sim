@@ -131,12 +131,8 @@ class TestAllocators:
     def test_counters_advance_functionally(self):
         a0 = Allocators()
         a1, g = a0.take_generation()
-        a2, i = a1.take_ifindex('R1')
-        a3, j = a2.take_ifindex('R1')
-        a4, k = a3.take_ifindex('R2')
-        assert (g, i, j, k) == (1, 1, 2, 1)
-        assert a0.next_generation == 1 and a4.next_generation == 2
-        assert a4.take_link_index()[1] == 0 and a4.take_mac_index()[1] == 0
+        assert (g, a0.next_generation, a1.next_generation) == (1, 1, 2)
+        assert a1.take_link_index()[1] == 0 and a1.take_mac_index()[1] == 0
 
 
 class TestDelta:
@@ -203,22 +199,6 @@ def test_builder_detaches_from_published_map():
     assert snap['a'] == 2
     assert b.build()['a'] == 3
     assert snap['a'] == 2
-
-
-def test_traffic_class_change_is_not_empty():
-    import dataclasses
-
-    from tests.model.test_network import build_diamond
-
-    net, R = build_diamond()
-    delta = net.update(
-        lambda s: dataclasses.replace(
-            s, traffic_classes=s.traffic_classes.set('gold', ('gold', 46, 1))
-        ),
-        origin='tc',
-    )
-    assert delta is not None
-    assert ('traffic_classes', 'gold') in delta.changed_paths()
 
 
 def test_debug_validation_accepts_frozen_prefix_tables():

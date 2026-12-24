@@ -1321,9 +1321,6 @@ class _View:
     def load_balancer(self, kind: int) -> Any:
         from netlab_sim._model.hashing import LoadBalancer
 
-        lbs = self.dev.load_balancers
-        if lbs is not None and kind in lbs:
-            return lbs[kind]
         return LoadBalancer(kind=kind, seed=self.dev.config.seed)
 
     def active_members(self, port_channel: str) -> tuple[str, ...]:

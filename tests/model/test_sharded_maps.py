@@ -9,7 +9,6 @@ import pytest
 
 from netlab_sim._model.derive import bump_epochs
 from netlab_sim._model.state import (
-    Allocators,
     DeviceState,
     NetworkState,
     PMap,
@@ -61,16 +60,6 @@ def test_large_maps_share_all_but_one_shard_including_allocators():
     assert len(base._shards) > 1
     assert (
         sum(a is not b for a, b in zip(base._shards, changed._shards, strict=False))
-        == 1
-    )
-    alloc = Allocators(next_ifindex=base)
-    next_alloc, index = alloc.take_ifindex('r0')
-    assert index == 1 and next_alloc.next_ifindex['r0'] == 2
-    assert (
-        sum(
-            a is not b
-            for a, b in zip(base._shards, next_alloc.next_ifindex._shards, strict=False)
-        )
         == 1
     )
 
@@ -203,7 +192,7 @@ def test_identity_first_then_value_and_shard_aware_equality():
     assert diff_pmap(old, None).removed == tuple(range(2000))
 
 
-@pytest.mark.parametrize('field', ['devices', 'links', 'demands', 'traffic_classes'])
+@pytest.mark.parametrize('field', ['devices', 'links', 'demands'])
 def test_state_delta_top_level_maps_skip_shared_shards(field):
     keys = [CountingKey(f'k{i}') for i in range(10000)]
     m = PMap((k, DeviceState(k, i)) for i, k in enumerate(keys))
@@ -274,7 +263,7 @@ def test_placement_cache_comparison_is_shard_scoped():
     net.add_demand('d', 'R1', '10.0.0.4', 1e6)
     net.converge()
     keys = [CountingKey(f'r{i}') for i in range(10000)]
-    token = DepToken(None, None, None, None, ())
+    token = DepToken(None, None, None, ())
     deps = PMap((k, token) for k in keys)
     classes = PMap((k, object()) for k in keys)
     old = dataclasses.replace(net.placement, classes=classes, deps=deps)

@@ -24,7 +24,7 @@ from netlab_sim._model.contracts import (
     SRV6_LOCAL,
 )
 from netlab_sim._model.contracts import IGP as IGP_CLIENT
-from netlab_sim._model.forwarding import Fib, NeighborTable
+from netlab_sim._model.forwarding import NeighborTable
 from netlab_sim._model.interfaces import (
     AdminState,
     BundleInput,
@@ -39,6 +39,7 @@ from netlab_sim._model.interfaces import (
     forwarding_enabled,
     has_global_address,
     l3_usable,
+    raw_carrier,
 )
 from netlab_sim._model.links import Endpoint, LinkNode
 from netlab_sim._model.routing import (
@@ -254,7 +255,7 @@ def derive_carrier(
             if isinstance(pnode, EthernetNode):
                 peer_cfg = pnode.config
                 peer_enabled = state.devices[peer[0]].config.enabled
-        raw_now, _ = _raw(link, peer_cfg, peer_enabled)
+        raw_now, _ = raw_carrier(link.oper if link else None, peer_cfg, peer_enabled)
         eff = effective(device, iface, raw_now) if effective is not None else None
         oper = derive_ethernet(
             node,
@@ -299,12 +300,6 @@ def derive_carrier(
         if new_devices is state.devices
         else dataclasses.replace(state, devices=new_devices)
     )
-
-
-def _raw(link, peer_cfg, peer_enabled):
-    from netlab_sim._model.interfaces import raw_carrier
-
-    return raw_carrier(link.oper if link else None, peer_cfg, peer_enabled)
 
 
 # ---------------------------------------------------------------------------
@@ -1064,7 +1059,6 @@ def bump_epochs(old: NetworkState, new: NetworkState) -> NetworkState:
             odev is None
             or odev.neighbors != dev.neighbors
             or resolver_config_changed(odev.config, dev.config)
-            or odev.load_balancers != dev.load_balancers
             or odev.srv6_sids != dev.srv6_sids
             or srv6.policy_inputs(odev.srv6_policies)
             != srv6.policy_inputs(dev.srv6_policies)
@@ -1198,6 +1192,4 @@ __all__ = [
     'bundle_members',
     'l3_owner',
     'has_global_address',
-    'AdminState',
-    'Fib',
 ]

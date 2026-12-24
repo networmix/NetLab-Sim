@@ -66,7 +66,9 @@ def fingerprints(topology):
 
 @pytest.mark.parametrize('topology', ['diamond', 'clos'])
 @pytest.mark.parametrize('force_shards', [False, True])
-def test_base_branch_fingerprints(topology, force_shards, monkeypatch):
+def test_forwarding_matches_the_recorded_fingerprints(
+    topology, force_shards, monkeypatch
+):
     if force_shards:
         monkeypatch.setattr(PMap, '_FLAT_LIMIT', 0)
     expected = json.loads(Path(__file__).with_suffix('.json').read_text())

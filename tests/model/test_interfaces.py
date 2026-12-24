@@ -418,9 +418,6 @@ class TestLink:
 
 def test_port_channel_node_kind():
     assert PortChannelNode('Po1', 3, 1, 1).kind is IfKind.PORT_CHANNEL
-    assert ifc.is_bundled(
-        EthernetNode('e', 1, 1, 1, EthernetConfig(aggregate_id='Po1'))
-    )
 
 
 @pytest.mark.parametrize('af', [9, 0, 5, 4.0, 6.0, True])

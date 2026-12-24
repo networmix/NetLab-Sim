@@ -21,6 +21,7 @@ from netlab_sim._model.state import NetworkState
 
 
 def future(now: SimTime, delay: SimTime, processing: SimTime = 0) -> SimTime:
+    # A float zero would turn an exact time into a float.
     delay = (delay or 0) + (processing or 0)
     target = now + delay
     if not isfinite(delay) or delay <= 0 or not isfinite(target) or target <= now:

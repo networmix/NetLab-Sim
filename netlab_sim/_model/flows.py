@@ -28,7 +28,6 @@ from netlab_sim._model import forwarding as fw
 from netlab_sim._model.addressing import AddressFamily, to_int
 from netlab_sim._model.contracts import STATIC
 from netlab_sim._model.domains import FlowEndpoints
-from netlab_sim._model.hashing import BalancerKind
 from netlab_sim._model.interfaces import (
     AdminState,
     OperState,
@@ -51,7 +50,6 @@ from netlab_sim._model.packets import (
     L4Header,
     PacketTemplate,
     frame_size,
-    ip_size,
 )
 from netlab_sim._model.routing import RECEIVE_NH
 from netlab_sim._model.srv6 import PolicyRef
@@ -1093,7 +1091,7 @@ def walk_class(
 @record
 class DepToken:
     """What a class walk depends on at one device, as references compared
-    by identity: the device's config, interfaces, FIBs and load balancers,
+    by identity: the device's config, interfaces and FIBs,
     and per link the link node, peer device config, physical port and its
     logical L3 owner. The walk reads these for availability and link-local
     address ownership. Nothing is copied."""
@@ -1101,7 +1099,6 @@ class DepToken:
     config: Any
     interfaces: Any
     fibs: Any
-    load_balancers: Any
     links: tuple[tuple[Any, Any, Any, Any], ...]
     """Link, peer device config, physical peer port and its L3 owner."""
     scoped_fibs: Any = None
@@ -1114,7 +1111,6 @@ class DepToken:
             and self.fibs is other.fibs
             and self.scoped_fibs is other.scoped_fibs
             and self.installed_eligibility is other.installed_eligibility
-            and self.load_balancers is other.load_balancers
             and len(self.links) == len(other.links)
         ):
             return False
@@ -1142,7 +1138,6 @@ def dep_token(state: NetworkState, device: str) -> DepToken:
         dev.config,
         dev.interfaces,
         dev.fibs,
-        dev.load_balancers,
         tuple(links),
         dev.scoped_fibs,
         dev.installed_eligibility,
@@ -1199,28 +1194,22 @@ def walk_hash(
         revisit = fw.Revisit()
         while not revisit((current, ingress, packet)):
             view = views(current)
-            observed: list[tuple[int, int]] = []
+            observed: list[tuple[int, int]] | None = (
+                [] if policy_outcomes is not None else None
+            )
             if frame is None:
-                res = (
-                    fw.forward_ip(
-                        view,
-                        packet,
-                        None,
-                        ORIGINATED,
-                        policy=demand.steer,
-                        policies=observed,
-                    )
-                    if policy_outcomes is not None or demand.steer is not None
-                    else fw.forward_ip(view, packet, None, ORIGINATED)
+                res = fw.forward_ip(
+                    view,
+                    packet,
+                    None,
+                    ORIGINATED,
+                    policy=demand.steer,
+                    policies=observed,
                 )
             else:
                 assert ingress is not None
-                res = (
-                    fw.receive_frame(view, ingress, frame, policies=observed)
-                    if policy_outcomes is not None
-                    else fw.receive_frame(view, ingress, frame)
-                )
-            history.update((current, c, e) for c, e in observed)
+                res = fw.receive_frame(view, ingress, frame, policies=observed)
+            history.update((current, c, e) for c, e in observed or ())
             where = current
             frame_len = 0
             if res.edge_id is not None:
@@ -1815,7 +1804,6 @@ class ProfilePlacements:
         if (
             state.devices is not base.devices
             or state.links is not base.links
-            or state.traffic_classes is not base.traffic_classes
             or state.routing_domains is not base.routing_domains
             or state.srv6_consumers is not base.srv6_consumers
         ):
@@ -1896,9 +1884,7 @@ __all__ = [
     'make_demand',
     'walk_class',
     'walk_hash',
-    'ip_size',
     'edge_of_location',
-    'BalancerKind',
 ]
 
 

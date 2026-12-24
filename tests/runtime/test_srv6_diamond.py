@@ -33,7 +33,7 @@ def test_timed_failover_preserves_old_program_and_visible_drops(backup):
     sim.run_until(10)
     status = state_of(routers, p)
     assert status.active_path == (1 if backup else None)
-    assert status.basic_valid == status.first_valid == (((1, 0),) if backup else ())
+    assert status.basic_valid == (((1, 0),) if backup else ())
     assert status.programming == 'PENDING'
     assert status.programmed_version == old_version
     assert routers['R1'].fib(6) is old_fib
@@ -59,7 +59,6 @@ def test_timed_failover_preserves_old_program_and_visible_drops(backup):
     events = sim.timeline.select(kind=PolicyEvent)
     assert any(e.time == 10 and e.programming == 'PENDING' for e in events)
     failed_events = [e for e in events if e.time == 10]
-    assert all(e.basic_valid == e.first_valid for e in failed_events)
     assert failed_events[-1].basic_valid == (((1, 0),) if backup else ())
     assert any(e.time > 10 and e.programming == 'INSTALLED' for e in events)
     sim.at(20, link.restore)
@@ -92,7 +91,7 @@ def test_owner_blackhole_validates_rib_before_delayed_fib_programming():
     sim.run_until(10)
     status = state_of(routers, p)
     assert status.status == sr.POLICY_DOWN and status.strict_valid == ()
-    assert status.basic_valid == status.first_valid == ((0, 0),)
+    assert status.basic_valid == ((0, 0),)
     assert status.programming == 'PENDING'
     assert routers['R1'].fib(6) is installed
     assert routers['R4'].fib(6) is owner_fib

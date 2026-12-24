@@ -66,7 +66,9 @@ def literal_policy(routers):
         for s in routers['R4'].node.srv6_sids.sids.values()
         if s.behavior == sr.END_DT46
     )
-    return policy(routers, lists=(sr.SegmentList((terminal.sid,)),)), terminal
+    return policy(
+        routers, lists=(sr.SegmentList((sr.LiteralSid(terminal.sid),)),)
+    ), terminal
 
 
 def test_a_claim_without_a_structure_is_refused():
@@ -208,7 +210,7 @@ def test_relaxed_local_resolution_never_upgrades_unknown_agent_claim():
     )
     net.converge()
     status = state_of(routers, p)
-    assert status.first_valid == ((0, 0),)
+    assert status.basic_valid == ((0, 0),)
     assert status.strict_valid == () and status.status == sr.POLICY_DOWN
 
 

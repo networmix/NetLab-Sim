@@ -39,20 +39,13 @@ class TestPackets:
 
     def test_flow_key_and_template(self):
         t = pk.PacketTemplate(AddressFamily.IPV4, 0x0A000001, 0x0A000004)
-        k0, k1 = t.flow_key(0), t.flow_key(1)
+        k0, k1 = (pk.FlowKey.from_packet(t.to_packet(i)) for i in (0, 1))
         assert k0 == pk.FlowKey(4, 0x0A000001, 0x0A000004, 17, 49152, 4789, 0)
         assert k1.sport == 49153 and len(k0.to_bytes()) == 42
-        assert (
-            t.flow_key(0).to_bytes()
-            == pk.PacketTemplate(AddressFamily.IPV4, 0x0A000001, 0x0A000004)
-            .flow_key(0)
-            .to_bytes()
-        )
         t6 = pk.PacketTemplate(AddressFamily.IPV6, 1, 2, flow_label=7, dscp=3)
         p6 = t6.to_packet()
         assert isinstance(p6, pk.IPv6Packet) and p6.flow_label == 7 and p6.dscp == 3
         assert pk.FlowKey.from_packet(p6).flow_label == 7
-        assert pk.af_of_packet(p6) is AddressFamily.IPV6
 
 
 class TestHashing:

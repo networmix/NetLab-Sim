@@ -778,7 +778,7 @@ class _Resolver:
                 if result.action == RELOOKUP and isinstance(result.packet, IPv6Packet):
                     return self._resolve_outer(result.packet, visited)
                 if result.action == DECAP_LOOKUP and not self.stack:
-                    # Layer-2 policy validation permits a headend terminal: an
+                    # Policy validation permits a headend terminal: an
                     # ingress policy exposes an independent inner lookup. During
                     # route compilation that lookup re-enters the triggering
                     # prefix, so it cannot supply an outer egress (gray stack).
@@ -1006,8 +1006,7 @@ def resolve_fib(
     )
     group_ids = {adjs: i for i, adjs in enumerate(ordered)}
     groups: dict[int, NexthopGroup] = {
-        i: NexthopGroup(i, adjs, sum(a.weight for a in adjs))
-        for adjs, i in group_ids.items()
+        i: NexthopGroup(i, adjs) for adjs, i in group_ids.items()
     }
     old_entries = old.entries if old is not None else None
     for item in finals:
@@ -1068,7 +1067,7 @@ def row_status(
 def resolve_first_entry(
     ctx: ResolutionContext, policy: ResolutionPolicy, encap: Srv6Encap
 ) -> tuple[bool, DependsOn]:
-    """Layer 2 uses the same first-entry local dispatch as FIB compilation."""
+    """Whether *encap* has an egress, by the rules that compile a FIB leg."""
     resolver = _Resolver(ctx, policy)
     frame = _Frame()
     resolver.frames.append(frame)

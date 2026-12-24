@@ -92,7 +92,6 @@ CAUSE_SESSION = 'session'
 CAUSE_NHT = 'nht'
 CAUSE_ROUTES = 'routes'
 CAUSE_SIDS = 'sids'
-CAUSE_RETRY = 'retry'
 
 
 @record
@@ -254,7 +253,7 @@ class InterfaceView:
     name: str
     index: int
     kind: int
-    """``LOOPBACK`` | ``ETHERNET`` | ``PORT_CHANNEL`` (``interfaces.InterfaceKind``)."""
+    """``LOOPBACK`` | ``ETHERNET`` | ``PORT_CHANNEL`` (``interfaces.IfKind``)."""
     admin: int
     oper: int
     """Effective oper state after debounce (RFC 2863 value)."""
@@ -347,7 +346,7 @@ class ConnectionView:
 
     id: int
     state: str
-    """``LISTEN`` | ``CONNECTING`` | ``ESTABLISHED`` | ``DOWN``."""
+    """``CONNECTING`` | ``ESTABLISHED`` | ``DOWN``."""
     local: Endpoint
     remote: Endpoint | None
     initiator: bool
@@ -414,7 +413,6 @@ class TimerFired:
 
 
 # Session event states and reasons.
-LISTEN = 'LISTEN'
 CONNECTING = 'CONNECTING'
 ESTABLISHED = 'ESTABLISHED'
 DOWN = 'DOWN'
@@ -744,20 +742,6 @@ class AgentOutput:
             ):
                 raise TypeError(f'stats entries are (name, number): {entry!r}')
 
-    def is_noop(self) -> bool:
-        return not (
-            self.route_ops
-            or self.policy_ops
-            or self.sid_ops
-            or self.nht_ops
-            or self.datagrams
-            or self.messages
-            or self.sessions
-            or self.timers
-            or self.stats
-            or self.table_pending
-        )
-
 
 # ---------------------------------------------------------------------------
 # NHT tree records computed in the FIB stage
@@ -983,7 +967,7 @@ class AgentContext(Protocol):
 
     @property
     def rng(self) -> Any:
-        """The agent's ``netlab_sim._model.prng.Prng`` for this invocation.
+        """The agent's ``netlab_sim._base.prng.Prng`` for this invocation.
 
         The family key comes from (network seed, device seed, agent name,
         generation) at the generation's first publication. Seed edits after
@@ -1061,7 +1045,6 @@ __all__ = [
     'CAUSE_INIT',
     'CAUSE_NHT',
     'CAUSE_RESET',
-    'CAUSE_RETRY',
     'CAUSE_ROUTES',
     'CAUSE_SESSION',
     'CAUSE_SIDS',
@@ -1089,7 +1072,6 @@ __all__ = [
     'IGP_PROFILE',
     'InboxEntry',
     'InterfaceView',
-    'LISTEN',
     'LISTEN_OP',
     'LOCAL',
     'LOCAL_PROFILE',

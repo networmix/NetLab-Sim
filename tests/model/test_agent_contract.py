@@ -79,9 +79,7 @@ class TestOperationRecords:
     def test_one_route_op_per_family(self):
         with pytest.raises(ValueError):
             AgentOutput(route_ops=(RouteOp(4), RouteOp(4)))
-        out = AgentOutput(route_ops=(RouteOp(4), RouteOp(6)))
-        assert not out.is_noop()
-        assert AgentOutput().is_noop()
+        AgentOutput(route_ops=(RouteOp(4), RouteOp(6)))
 
     def test_row_family_must_match_op(self):
         row = Route((0, 0), 6, REF, 115, (Nexthop.blackhole(),))

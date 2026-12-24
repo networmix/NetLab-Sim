@@ -430,7 +430,9 @@ def test_learned_sr_claims_and_literal_policy_follow_sid_advertisements():
         c.STATIC,
         10,
         endpoint,
-        candidate_paths=(sr.CandidatePath(200, (sr.SegmentList((terminal.sid,)),)),),
+        candidate_paths=(
+            sr.CandidatePath(200, (sr.SegmentList((sr.LiteralSid(terminal.sid),)),)),
+        ),
     )
     sim.network.device('r0').policy_client().add(policy)
     # No advertised claims yet: agent mode cannot consult remote inventory.

@@ -17,7 +17,6 @@ from dataclasses import replace
 from netlab_sim._model.addressing import AddressFamily, is_link_local_v6, mask_for
 from netlab_sim._model.contracts import (
     IGP,
-    ClientId,
     LookupView,
     NhtKey,
     NhtResult,
@@ -301,24 +300,6 @@ def unregister(state: NetworkState, device: str, key: NhtKey) -> NetworkState:
             registrations=table.registrations.remove(key),
             version=table.version + 1,
         ),
-    )
-
-
-def remove_client(state: NetworkState, device: str, client: ClientId) -> NetworkState:
-    """Purge exactly one owner's registrations; absent owners are a no-op."""
-    dev = state.devices.get(device)
-    if dev is None or dev.nht is None:
-        return state
-    table = dev.nht
-    registrations = table.registrations.builder()
-    for key in table.registrations:
-        if key.owner == client:
-            registrations.remove(key)
-    built = registrations.build()
-    if built is table.registrations:
-        return state
-    return _put(
-        state, device, replace(table, registrations=built, version=table.version + 1)
     )
 
 

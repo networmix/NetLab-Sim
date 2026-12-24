@@ -260,7 +260,6 @@ def _port_change_waits_for_table(
         and old.ready_eligibility is new.ready_eligibility
         and old.srv6_sids == new.srv6_sids
         and old.srv6_policies is new.srv6_policies
-        and old.load_balancers == new.load_balancers
         and not derive.resolver_config_changed(old.config, new.config)
     ):
         return False
@@ -283,7 +282,7 @@ def placement_affected(delta: StateDelta, state: NetworkState) -> set[Any]:
     if not state.demands:
         # The last demand went away: one more run empties the report.
         return {'*'} if delta.demands().keys and state.placement is not None else set()
-    if delta.links().keys or delta.demands().keys or delta.traffic_classes().keys:
+    if delta.links().keys or delta.demands().keys:
         return {'*'}
     d = delta.devices()
     for name in d.added + d.removed + d.changed:
@@ -293,7 +292,6 @@ def placement_affected(delta: StateDelta, state: NetworkState) -> set[Any]:
             or delta.fibs(name).keys
             or delta.device_field_changed(name, 'scoped_fibs')
             or delta.device_field_changed(name, 'installed_eligibility')
-            or delta.load_balancers_changed(name)
             or delta.device_field_changed(name, 'srv6_sids')
             or delta.device_field_changed(name, 'srv6_policies')
         ):
@@ -305,7 +303,6 @@ def build_kinds(
     network: Any,
     pipeline_ref: dict[str, Any],
     *,
-    settle_delay: core.SimTime = 0.0,
     extra: Iterable[Kind] = (),
 ) -> list[Kind]:
     """Kinds bound to *network*; ``pipeline_ref['pipeline']`` is filled after
@@ -615,7 +612,6 @@ def build_kinds(
             COALESCE,
             placement_run,
             placement_affected,
-            lambda s, e: settle_delay,
             name='placement',
         ),
         *extra,

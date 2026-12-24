@@ -46,7 +46,9 @@ def ring64():
                     10,
                     A(f'2001:db8::{i + 3:x}'),
                     candidate_paths=(
-                        sr.CandidatePath(100, (sr.SegmentList((sid.sid,)),)),
+                        sr.CandidatePath(
+                            100, (sr.SegmentList((sr.LiteralSid(sid.sid),)),)
+                        ),
                     ),
                 )
             )

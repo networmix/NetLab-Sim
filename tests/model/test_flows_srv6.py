@@ -56,7 +56,7 @@ def test_hash_accounts_the_transmitted_stack(monkeypatch):
     net, edges = _chain()
     net.add_demand('d', 'R1', '10.0.0.4', 100e6, mode=flows.HASH)
 
-    def step(device, packet, *args):
+    def step(device, packet, *args, **_context):
         if device == 'R4':
             return fw.StepResult(fw.DELIVER, packet=packet)
         i = int(device[1:]) - 1
@@ -71,7 +71,9 @@ def test_hash_accounts_the_transmitted_stack(monkeypatch):
         )
 
     monkeypatch.setattr(fw, 'forward_ip', step)
-    monkeypatch.setattr(fw, 'receive_frame', lambda d, _i, f: step(d, f.payload))
+    monkeypatch.setattr(
+        fw, 'receive_frame', lambda d, _i, f, **_context: step(d, f.payload)
+    )
     report = flows.derive_placement(net.state, views=lambda d: d).placement
     assert [report.wire_offered[e] for e in edges] == pytest.approx(
         [107.4e6, 109.8e6, 103.4e6]
@@ -294,7 +296,7 @@ def test_hash_clips_per_hop_and_sums_repeated_edge(monkeypatch, clipped, rate):
     net, edges = _chain()
     demand = flows.Demand('d', 'R1', 4, 4, rate, mode=flows.HASH, flows=2)
 
-    def step(device, packet, *args):
+    def step(device, packet, *args, **_context):
         if device == 'R1' and not isinstance(packet, IPv6Packet):
             packet = IPv6Packet(1, 2, 43, srh=SRH((3,), 0, 0), payload=packet)
             return fw.StepResult(
@@ -311,7 +313,9 @@ def test_hash_clips_per_hop_and_sums_repeated_edge(monkeypatch, clipped, rate):
         return fw.StepResult(fw.DELIVER, packet=packet)
 
     monkeypatch.setattr(fw, 'forward_ip', step)
-    monkeypatch.setattr(fw, 'receive_frame', lambda d, _i, f: step(d, f.payload))
+    monkeypatch.setattr(
+        fw, 'receive_frame', lambda d, _i, f, **_context: step(d, f.payload)
+    )
     residual = [1e9] * (max(edges) + 2) if clipped else None
     if residual is not None:
         # Each microflow consumes this shared residual in its entire leg order.
