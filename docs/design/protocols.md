@@ -3,7 +3,7 @@
 This page states what the foundation for Open/R and BGP must guarantee. It
 holds the common design decisions, the minimum contracts for the next slices
 (F0 and F5) and the requirements that F1a, C6, S1a and S1b must meet. Later
-slices keep their requirements in the archived design and are listed under
+slices keep their requirements in the original proposal and are listed under
 [Pending contracts](#pending-contracts). The [oracle timing](#oracle-timing) section
 describes the implemented simulator. The proposed protocol interfaces are
 unavailable. See the [roadmap](../roadmap.md) for status and the
@@ -16,13 +16,13 @@ Two kinds of statement appear here:
   with their tests.
 - **Vendor references** cite Open/R at commit `81dae4c` or FRR at master
   `f1d7bec` (10.8.0-dev; `10.5.4:` marks the SONiC release) by file and line.
-  They record a source reading made for the archived design and have not been
+  They record a source reading made for the original proposal and have not been
   reproduced. A vendor behaviour becomes a guarantee only with a reproducer or
   a pinned fixture.
 
 ## Common decisions
 
-These hold for every slice below and in the archived design.
+These hold for every slice below and in the original proposal.
 
 - **References.** Open/R is followed module for module at `81dae4c`, including
   upstream facts that contradict common assumptions (no domain name;
@@ -424,9 +424,9 @@ planned work, not a fault of the current API.
 - **PRNG.** The agent generator keeps its contract: named and versioned with
   golden vectors, one counter per declared stream persisted across accepted
   runs and advanced only when drawn, stream keys from a fixed encoding hashed
-  with BLAKE2b, every counter restored on a rejected run. The implementation is
-  `netlab_sim/_base/prng.py`; its design and evidence are in the
-  [agent random streams note](../history/s0-w3-prng.md).
+  with BLAKE2b, every counter restored on a rejected run. The module
+  docstring of [`_base/prng.py`](../../netlab_sim/_base/prng.py) states the
+  generator, the encoding and the stored state.
 
 Run the agent and transport tests. Also check random draws in a run
 with no state change, mixed batches, a failed outer commit and a callback
@@ -500,30 +500,54 @@ publication cost and retained-version memory measured.
 
 ## Pending contracts
 
-These slices keep their requirements in the archived design until each is
-reconciled here or on its own page before implementation starts. The sections
-named are the extraction sources; later sections of that document override
-earlier ones where they conflict, and the requirements above already apply.
-Use the [source index](archive/protocols-r8.md) to find the original proposal.
-Its package names and code sketches are outside the public interface.
+These slices keep their requirements in the [original proposal](https://github.com/networmix/NetLab-Sim/blob/4da1a032bed0eb681bd46b7c73a0ff5e44d47a6b/docs/design/archive/protocols-r8.md)
+until each is reconciled here or on its own page before implementation starts.
+The sections named are the extraction sources; later sections of that document
+override earlier ones where they conflict, and the requirements above already
+apply. Its package names and code sketches are outside the public interface.
 
-| Slice | Requirements to reconcile | Archived sources |
+| Slice | Requirements to reconcile | Sources |
 |---|---|---|
-| F2a | Delivery of configuration, commands, views and change keys | [F2](archive/protocols-r8.md#shared-protocol-services), [roadmap](archive/protocols-r8.md#implementation-requirements) |
-| F3 | Wildcard listeners and precedence, accept tables, hop limit from the path trace, GTSM (RFC 5082) | [F3](archive/protocols-r8.md#shared-protocol-services), [listener identity](archive/protocols-r8.md#implementation-requirements) |
-| F4 | Protocol underlay isolation, per-instance route clients and interface inclusion and passive rules. Flow eligibility and timer rules are specified separately in [Routing domains](routing-domains.md). | [F4](archive/protocols-r8.md#shared-protocol-services) |
-| F7a, F7b | Settings schema, layers and precedence, one write path, dialects and presets, FRR inheritance, the FRR 10.5 versus modern differences; F7a starts small: generated-documentation enforcement, the key-field bijection check and broad selector syntax wait for F7b or later | [Settings and FRR versions](archive/protocols-r8.md#settings-and-precedence), [scope and configuration](archive/protocols-r8.md#implementation-requirements) |
-| X (F1b, F2b, F8) | Two-level next-hop groups, persistent FIB storage, timeline group events, one RIB submission boundary, prefix watch index; RIB feed and NHT installed mode; programming contract and acknowledgement gating; the obligations above | [F1, F2 and F8](archive/protocols-r8.md#shared-protocol-services), [installation gating](archive/protocols-r8.md#protocols-and-integration), [group versions](archive/protocols-r8.md#implementation-requirements) |
-| F1c | Dirty sets, sorted processing, measured full-rebuild fallback, the full resolver as oracle; design gate first | [F1](archive/protocols-r8.md#shared-protocol-services) |
-| F2c | Lazy context, per-client identity notifications, shard-identity admission and its guard tests | [F2](archive/protocols-r8.md#shared-protocol-services) |
-| A1 | Address-LPM and exact-prefix queries; enumerable materialized state; absent, default and aggregate answers; domain identity; cache lifetime; old-snapshot behaviour; never a silent replacement of materialized RIB semantics | [Query and state semantics](archive/protocols-r8.md#implementation-requirements) |
-| OR1–OR6 | Open/R fidelity target, module mapping, areas, behaviour by module, performance design, acceptance | [Open/R](archive/protocols-r8.md#protocols-and-integration), [roadmap](archive/protocols-r8.md#implementation-requirements) |
-| BG1–BG7 | Sessions, next hops and attributes, decision process and flavors, route reflection, confederations, pipeline timing, state and performance, acceptance scenarios, RFC 8212 | [BGP and RFC 8212](archive/protocols-r8.md#protocols-and-integration), [BGP requirements](archive/protocols-r8.md#implementation-requirements) |
-| IX | Integration scenarios and their configuration sketches | [IX](archive/protocols-r8.md#protocols-and-integration) |
-| All | Verification approach, scale passports, risks and open questions | [Validation and scope](archive/protocols-r8.md#validation-and-scope) |
+| F2a | Delivery of configuration, commands, views and change keys | [F2][f2], [foundation slices][s123], [runtime and state][s153] |
+| F3 | Wildcard listeners and precedence, accept tables, hop limit from the path trace, GTSM (RFC 5082) | [F3][f3], [listener identity][s156] |
+| F4 | Protocol underlay isolation, per-instance route clients and interface inclusion and passive rules. Flow eligibility and timer rules are specified separately in [Routing domains](routing-domains.md). | [F4][f4] |
+| F7a, F7b | Settings schema, layers and precedence, one write path, dialects and presets, FRR inheritance, the FRR 10.5 versus modern differences; F7a starts small: generated-documentation enforcement, the key-field bijection check and broad selector syntax wait for F7b or later | [Settings][s2a], [FRR versions][s2b], [settings and configuration][s155], [scope][s158] |
+| X (F1b, F2b, F8) | Two-level next-hop groups, persistent FIB storage, timeline group events, one RIB submission boundary, prefix watch index; RIB feed and NHT installed mode; programming contract and acknowledgement gating; the obligations above | [F1][f1], [F2][f2], [F8][f8], [installation gating][s513], [group versions][s156] |
+| F1c | Dirty sets, sorted processing, measured full-rebuild fallback, the full resolver as oracle; design gate first | [F1][f1] |
+| F2c | Lazy context, per-client identity notifications, shard-identity admission and its guard tests | [F2][f2] |
+| A1 | Address-LPM and exact-prefix queries; enumerable materialized state; absent, default and aggregate answers; domain identity; cache lifetime; old-snapshot behaviour; never a silent replacement of materialized RIB semantics | [Query and state semantics][s168] |
+| OR1–OR6 | Open/R fidelity target, module mapping, areas, behaviour by module, performance design, acceptance | [Open/R][s4], [slices][s124] |
+| BG1–BG7 | Sessions, next hops and attributes, decision process and flavors, route reflection, confederations, pipeline timing, state and performance, acceptance scenarios, RFC 8212 | [BGP][s5], [RFC 8212][s167], [slices][s125], [corrections][s157] |
+| IX | Integration scenarios and their configuration sketches | [IX][s6] |
+| All | Verification approach, scale passports, risks and open questions | [Verification][s7], [risks][s9], [deferred items][s10] |
 
-Measurements and test counts in the archive are observations of their own
+Measurements and test counts in the proposal are observations of their own
 revision and workload; they say nothing about the current code until measured
-again under the repository's benchmark protocol. Only figures the archive names
+again under the repository's benchmark protocol. Only figures the proposal names
 as targets or hypotheses (exit budgets, passport ceilings, per-row layout
 sizes) have a role in future work, and only as such.
+
+[f1]: https://github.com/networmix/NetLab-Sim/blob/4da1a032bed0eb681bd46b7c73a0ff5e44d47a6b/docs/design/archive/protocols-r8.md#f1-resolver-deterministic-semantics-persistent-fib-then-incremental
+[f2]: https://github.com/networmix/NetLab-Sim/blob/4da1a032bed0eb681bd46b7c73a0ff5e44d47a6b/docs/design/archive/protocols-r8.md#f2-agent-runtime-at-scale
+[f3]: https://github.com/networmix/NetLab-Sim/blob/4da1a032bed0eb681bd46b7c73a0ff5e44d47a6b/docs/design/archive/protocols-r8.md#f3-transport-for-bgp
+[f4]: https://github.com/networmix/NetLab-Sim/blob/4da1a032bed0eb681bd46b7c73a0ff5e44d47a6b/docs/design/archive/protocols-r8.md#f4-domain-scoped-oracle-igp
+[f8]: https://github.com/networmix/NetLab-Sim/blob/4da1a032bed0eb681bd46b7c73a0ff5e44d47a6b/docs/design/archive/protocols-r8.md#f8-forwarding-programming-contract-d14-section-513
+[s2a]: https://github.com/networmix/NetLab-Sim/blob/4da1a032bed0eb681bd46b7c73a0ff5e44d47a6b/docs/design/archive/protocols-r8.md#2a-settings-per-node-overrides-dialects-and-presets
+[s2b]: https://github.com/networmix/NetLab-Sim/blob/4da1a032bed0eb681bd46b7c73a0ff5e44d47a6b/docs/design/archive/protocols-r8.md#2b-frr-versions-105-versus-modern-and-what-becomes-a-setting
+[s4]: https://github.com/networmix/NetLab-Sim/blob/4da1a032bed0eb681bd46b7c73a0ff5e44d47a6b/docs/design/archive/protocols-r8.md#4-openr
+[s5]: https://github.com/networmix/NetLab-Sim/blob/4da1a032bed0eb681bd46b7c73a0ff5e44d47a6b/docs/design/archive/protocols-r8.md#5-bgp
+[s513]: https://github.com/networmix/NetLab-Sim/blob/4da1a032bed0eb681bd46b7c73a0ff5e44d47a6b/docs/design/archive/protocols-r8.md#513-fib-programming-acknowledgement-gating-and-advertising-inactive-routes
+[s6]: https://github.com/networmix/NetLab-Sim/blob/4da1a032bed0eb681bd46b7c73a0ff5e44d47a6b/docs/design/archive/protocols-r8.md#6-integration-scenarios-ix
+[s7]: https://github.com/networmix/NetLab-Sim/blob/4da1a032bed0eb681bd46b7c73a0ff5e44d47a6b/docs/design/archive/protocols-r8.md#7-verification
+[s9]: https://github.com/networmix/NetLab-Sim/blob/4da1a032bed0eb681bd46b7c73a0ff5e44d47a6b/docs/design/archive/protocols-r8.md#9-risks-and-open-questions
+[s10]: https://github.com/networmix/NetLab-Sim/blob/4da1a032bed0eb681bd46b7c73a0ff5e44d47a6b/docs/design/archive/protocols-r8.md#10-deferred-named-extension-points
+[s123]: https://github.com/networmix/NetLab-Sim/blob/4da1a032bed0eb681bd46b7c73a0ff5e44d47a6b/docs/design/archive/protocols-r8.md#123-foundation-slices
+[s124]: https://github.com/networmix/NetLab-Sim/blob/4da1a032bed0eb681bd46b7c73a0ff5e44d47a6b/docs/design/archive/protocols-r8.md#124-openr-slices
+[s125]: https://github.com/networmix/NetLab-Sim/blob/4da1a032bed0eb681bd46b7c73a0ff5e44d47a6b/docs/design/archive/protocols-r8.md#125-bgp-slices
+[s153]: https://github.com/networmix/NetLab-Sim/blob/4da1a032bed0eb681bd46b7c73a0ff5e44d47a6b/docs/design/archive/protocols-r8.md#153-p1s-on-runtime-and-state-semantics
+[s155]: https://github.com/networmix/NetLab-Sim/blob/4da1a032bed0eb681bd46b7c73a0ff5e44d47a6b/docs/design/archive/protocols-r8.md#155-p1s-on-settings-and-configuration
+[s156]: https://github.com/networmix/NetLab-Sim/blob/4da1a032bed0eb681bd46b7c73a0ff5e44d47a6b/docs/design/archive/protocols-r8.md#156-p1s-on-programming-sync-and-sessions
+[s157]: https://github.com/networmix/NetLab-Sim/blob/4da1a032bed0eb681bd46b7c73a0ff5e44d47a6b/docs/design/archive/protocols-r8.md#157-bgp-corrections-findings-18-19-20
+[s158]: https://github.com/networmix/NetLab-Sim/blob/4da1a032bed0eb681bd46b7c73a0ff5e44d47a6b/docs/design/archive/protocols-r8.md#158-streamlining-revised-findings-21-22
+[s167]: https://github.com/networmix/NetLab-Sim/blob/4da1a032bed0eb681bd46b7c73a0ff5e44d47a6b/docs/design/archive/protocols-r8.md#167-rfc-8212-finding-15
+[s168]: https://github.com/networmix/NetLab-Sim/blob/4da1a032bed0eb681bd46b7c73a0ff5e44d47a6b/docs/design/archive/protocols-r8.md#168-body-cleanup-and-a1-finding-16

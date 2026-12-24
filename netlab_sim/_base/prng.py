@@ -5,6 +5,12 @@ https://doi.org/10.1145/2714064.2660195; reference code at
 https://prng.di.unimi.it/splitmix64.c): word n is the reference generator
 seeded with the stream id after n increments, in 64-bit arithmetic.
 
+A stream id is an 8-byte BLAKE2b digest over the eight-byte key and the
+length-prefixed names of the stream's path. The empty path is the base stream,
+and an empty name is a stream of its own. Two ids can collide, as any 64-bit
+hashes can. Each stream has its own draw position, but all of them are offsets
+in one SplitMix64 period, not disjoint sequences.
+
 State is ``(key, counters)``: the family's 64-bit base key and a sorted tuple
 of (stream id, draw count) pairs, one per stream that has drawn. The key is
 set once when the family is created, so a restored family continues its

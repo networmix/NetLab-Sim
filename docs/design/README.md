@@ -12,19 +12,17 @@ lists the features available through model time questions.
 | What the code does now | The [README](../../README.md), the [reference](../reference.md), and the tests. |
 | What future work must guarantee | The design pages below. Each statement is a requirement for planned code, or an internal guarantee or decision that implemented code still keeps; neither is user documentation |
 | What is planned, in which order, and its state | The [roadmap](../roadmap.md), the only place with status |
-| Where a requirement came from | The [archive](archive/README.md) links to the source documents at a fixed commit. The current design takes precedence. |
+| Where a requirement came from | The proposals, at a fixed commit: [protocols](https://github.com/networmix/NetLab-Sim/blob/4da1a032bed0eb681bd46b7c73a0ff5e44d47a6b/docs/design/archive/protocols-r8.md), [route policy](https://github.com/networmix/NetLab-Sim/blob/4da1a032bed0eb681bd46b7c73a0ff5e44d47a6b/docs/design/archive/routing-policy-r4.md) and its [validation](https://github.com/networmix/NetLab-Sim/blob/4da1a032bed0eb681bd46b7c73a0ff5e44d47a6b/docs/design/archive/routing-policy-reviews.md), [network layer](https://github.com/networmix/NetLab-Sim/blob/4da1a032bed0eb681bd46b7c73a0ff5e44d47a6b/docs/design/archive/network-layer-r17.md). Their names, code sketches and measurements do not describe the release. The current design takes precedence. |
 
 When a design page and the code disagree, the code describes today and the
 page describes the target; the plan row says which slice closes the gap. When
-the archive and a design page disagree, the design page wins.
+a proposal and a design page disagree, the design page wins.
 
 ## Pages
 
-- [Stabilization](stabilization.md): checks for the implemented simulator and
-  the rules for fixing confirmed defects, including checks for recursive routes.
 - [Protocol foundation](protocols.md): the common design decisions, the
   contracts for F0 and F5, the requirements for F1a, C6, S1a and S1b, and the
-  list of pending contracts with their archived sources.
+  list of pending contracts with their sources.
 - [Routing policy](routing-policy.md): the route-policy language, attachment
   points, per-node configuration, lifecycle and the acceptance examples E01 to
   E24.
@@ -37,7 +35,7 @@ the archive and a design page disagree, the design page wins.
 
 The roadmap records whether a slice's contract is ready
 ([status values](../roadmap.md#status-values)). Reconciling a pending contract
-means: collect every requirement from the archived sections and from all later
+means: collect every requirement from the source sections and from all later
 amendments of them, write them as exact rules with the examples and tests that
 check them, and resolve or record each conflict. A pending contract is
 reconciled before its implementation starts, not all at once: work on the next

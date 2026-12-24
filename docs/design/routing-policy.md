@@ -398,8 +398,8 @@ table or VPN feature.
   are type constraints (a FIB-only field need not accept a peer scope).
 - Bindings are stored in the settings tree. The highest layer that writes an
   exact (object, key) wins; absent explicit values fall back to presets, then
-  to the dialect's defaults (archived
-  [layers and precedence](archive/protocols-r8.md#settings-and-precedence),
+  to the dialect's defaults (proposed
+  [layers and precedence](https://github.com/networmix/NetLab-Sim/blob/4da1a032bed0eb681bd46b7c73a0ff5e44d47a6b/docs/design/archive/protocols-r8.md#2a3-layers-and-precedence),
   reconciled with F7a). Preset precedence is in
   [settings](protocols.md#settings-delta-and-precedence). Materialized
   device-hook bindings live with the device configuration and protocol-hook
