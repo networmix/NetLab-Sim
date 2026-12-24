@@ -769,8 +769,11 @@ prevent the projected conflict altogether.
 
 If a later action starts after an earlier refusal, Sim retries the waiting
 actions in the same order at that instant. For example, another shutdown
-can move traffic onto a spare path and clear a loss check. Retries stop
-when no further action starts.
+can move traffic onto a spare path and clear a loss check. With `for: 0`,
+that shutdown can also withdraw a whole group. Another member of the
+group can then start work without using another place under the limit.
+Sim repeats admission after each such withdrawal, keeping the original
+ticket order and wait reason, until no further action starts.
 
 The event log gives phase changes and wait reasons. A wait separates
 independent batches of starts. A task may return to the queue before
@@ -802,8 +805,14 @@ within that interval. An active fault without a notice persists to the
 horizon unless a projected installation removes a matching fault. Sampled
 repair times stay hidden. A notice during preparation leaves the task
 running until its check before shutdown. A task that cannot finish or leaves a new
-reaction deadline beyond the horizon waits. Unrelated deadlines beyond
-the horizon do not prevent admission.
+reaction deadline beyond the horizon waits.
+
+The check includes the return to service and any remaining effects of
+the task on group withdrawals and their timers. Sim compares these
+reactions with a replay without the work under review. For example,
+work from 4 to 6 that leaves another group's withdrawal at 26 unchanged
+has its final check at 6. A peak at 20 or a dispute at 26 cannot block
+that work. A hold caused by the task extends the check through release.
 
 At each projected instant Sim checks whether failures alone would
 already disable the entire target. If so, that task contributes no

@@ -332,7 +332,8 @@ def test_returned_work_wakes_at_the_next_window():
     assert events[-1].kind == 'task_return'
 
 
-def test_forecast_contention_blocks_candidate_only():
+@pytest.mark.parametrize('duration', [10, 60])
+def test_forecast_contention_blocks_only_work_reaching_the_dispute(duration):
     class Planes(Counts):
         def broken(self, active, tasks):
             return super().broken(active, tasks) * 2
@@ -340,7 +341,7 @@ def test_forecast_contention_blocks_candidate_only():
     plans = [
         plan(
             'os',
-            [task('os', 'z', 10)],
+            [task('os', 'z', duration)],
             (Row(start=10, end=100, period=None),),
             gate=('safe',),
         )
@@ -353,9 +354,18 @@ def test_forecast_contention_blocks_candidate_only():
     )
     ops.time.groups += (Row(identity=('auto', 'nodes', 'h'), policy=0, rank=()),)
     ops = Operations(ops.time, ops.resolver, None, ops.gate, events.append)
-    for t in (0, 1, 10, 30, 40):
+    for t in (0, 1, 10, 20, 30, 90):
         ops.advance(Fraction(t), (Fault('a', 30),) if 1 <= t < 30 else ())
     waits = [e for e in events if e.kind == 'task_wait']
+    if duration == 10:
+        assert [e.instant for e in waits] == [0]
+        assert [
+            (e.instant, e.kind) for e in events if e.kind in ('task_start', 'task_end')
+        ] == [
+            (10, 'task_start'),
+            (20, 'task_end'),
+        ]
+        return
     assert waits[-1].instant == 10 and waits[-1].reason == dict(
         kind='order',
         at=61,
@@ -363,7 +373,7 @@ def test_forecast_contention_blocks_candidate_only():
     )
     assert [(e.instant, e.kind) for e in events[-2:]] == [
         (30, 'task_start'),
-        (40, 'task_end'),
+        (90, 'task_end'),
     ]
 
 
@@ -920,3 +930,78 @@ def test_a_known_outage_during_health_hold_is_checked_until_release():
         (4, True, True),
         (5, True, False),
     ]
+
+
+def test_instant_drain_allows_another_start_and_its_own_instant_drain():
+    class Pairs(Counts):
+        members_by_group = (set('ab'), set('bc'))
+
+        def broken(self, active, tasks):
+            down = {t.identity[-1] for t, p in tasks if t.phases[p].down}
+            return tuple(
+                (Row(bound='min_up', index=0, value=1, limit=2),)
+                if members & down
+                else ()
+                for members in self.members_by_group
+            )
+
+        def usage(self, active, tasks, drains):
+            taken = {t.identity[-1] for t, _ in tasks}
+            for g, _ in drains:
+                taken |= self.members_by_group[int(g.identity[-1])]
+            return (len(taken),)
+
+    jobs = [task('os', x, 5, (i,), (phase(down=True),)) for i, x in enumerate('abc')]
+    resolver = Pairs(limits=[(set('abc'), 1)])
+    ops, events = calendar(resolver, [plan('os', jobs)], policy(0))
+    groups = tuple(
+        Row(identity=('auto', 'nodes', str(i)), policy=0, rank=()) for i in range(2)
+    )
+    ops.time.groups = groups
+    ops = Operations(ops.time, resolver, None, None, events.append)
+    ops.advance(Fraction(1), ())
+    assert [
+        (e.kind, e.identity[-1])
+        for e in events
+        if e.kind in ('health_phase', 'task_start')
+    ] == [
+        ('task_start', 'a'),
+        ('health_phase', '0'),
+        ('task_start', 'b'),
+        ('health_phase', '1'),
+        ('task_start', 'c'),
+    ]
+    assert [e.identity[-1] for e in events if e.kind == 'task_wait'] == ['b', 'c']
+
+
+def test_a_strangers_health_clock_does_not_extend_the_gate_into_peak_demand():
+    job = task('os', 'x', 2, phases=(phase(down=True),))
+    calls = []
+    windows = (Row(start=4, end=8, period=None),)
+    ops, _ = calendar(
+        Counts('y', 1),
+        [plan('os', [job], windows, gate=('safe',))],
+        policy(25),
+        lambda call: calls.append(call) or (),
+        horizon=40,
+    )
+    ops.next_gate_change = lambda names, t: 20 if t < 20 else None
+    cut = Fault('y', 39, start=1)
+    ops.advance(Fraction(1), (cut,))
+    ops.advance(Fraction(4), (cut,))
+    (call,) = calls
+    assert [t for t, _ in call.states] == [4, 6]
+
+
+def test_unrelated_announced_cut_owns_its_own_deadline_past_the_horizon():
+    job = task('os', 'x', 5)
+    ops, events = calendar(
+        Counts('y', 1),
+        [plan('os', [job], gate=('safe',))],
+        policy(9),
+        lambda call: (),
+        horizon=10,
+    )
+    ops.announced = (Fault('y', 10, start=2),)
+    ops.advance(Fraction(0), ())
+    assert [event.kind for event in events] == ['task_start']

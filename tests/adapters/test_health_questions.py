@@ -336,7 +336,8 @@ def test_health_gate_rechecks_a_shutdown_and_finishes_after_it_commits():
     assert row.tasks[0]['end'] == 10
 
 
-def test_repair_avoids_a_dispute_that_only_the_projection_saw():
+@pytest.mark.parametrize('duration', [10, 60])
+def test_repair_avoids_a_dispute_that_only_the_projection_saw(duration):
     from copy import deepcopy
 
     doc = network()
@@ -367,7 +368,7 @@ def test_repair_avoids_a_dispute_that_only_the_projection_saw():
     doc['maintenance'] = {
         'work': {
             'select': {'links': 'spare'},
-            'duration': 10,
+            'duration': duration,
             'phases': [{'drain': 'hard'}],
             'windows': [{'start': 10, 'end': 90}],
             'gate': ['safe'],
@@ -376,7 +377,13 @@ def test_repair_avoids_a_dispute_that_only_the_projection_saw():
     _, row = answer(doc, gate=lambda call: ())
     assert row.run['status'] == 'converged'
     assert row.covered == (0, 100)
-    assert row.tasks[0]['end'] == 40
+    if duration == 10:
+        assert row.tasks[0]['end'] == 20
+        assert [e['instant'] for e in row.events if e['kind'] == 'task_start'] == [10]
+        assert all(e.get('reason', {}).get('kind') != 'order' for e in row.events)
+        assert all(not group['drained'] for group in row.health)
+        return
+    assert row.tasks[0]['end'] == 90
     assert [e['instant'] for e in row.events if e['kind'] == 'task_start'] == [30]
     (wait,) = [e for e in row.events if e['kind'] == 'task_wait' and e['instant'] == 10]
     assert wait['reason'] == {
