@@ -384,3 +384,33 @@ def test_repair_avoids_a_dispute_that_only_the_projection_saw():
         ),
     }
     assert all(not group['drained'] for group in row.health)
+
+
+def test_return_without_another_start_is_pending_at_the_horizon():
+    doc = network()
+    doc['health']['lag'] = {
+        'links': 'ab',
+        'require': {'min_up': [{'links': '*', 'limit': 1}]},
+    }
+    doc['maintenance'] = {
+        'os': {
+            'select': {'links': 'ab/line[2]'},
+            'duration': 9,
+            'phases': [{'drain': 'soft'}, {'after': 2, 'effect': 'down'}],
+            'gate': ['lag'],
+        }
+    }
+    q = doc['questions']['q']
+    q['maintenance'] = ['os']
+    q['outages'][0]['end'] = 30
+    _, row = answer(doc)
+    assert [
+        (e['instant'], e['kind']) for e in row.events if 'task' in e['element']
+    ] == [
+        (0, 'task_start'),
+        (2, 'task_return'),
+        (12, 'task_never_started'),
+    ]
+    assert row.tasks == (
+        {'plan': 'os', 'done': 0, 'not_started': 1, 'not_finished': 0, 'end': None},
+    )

@@ -726,7 +726,8 @@ prevent the projected conflict altogether.
 
 The event log gives phase changes and wait reasons. A wait separates
 independent batches of starts. A task may return to the queue before
-its first down phase. Once down, it finishes its remaining phases.
+its first down phase. If it stays in the queue until coverage ends,
+it counts as `not_started`. Once down, it finishes its remaining phases.
 A shutdown that breaks an installed tunnel records `tunnel_down` with
 the first failed link on the tunnel.
 Each plan in `TimeRunResult.tasks` has counts of `done`, `not_started`

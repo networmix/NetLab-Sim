@@ -600,6 +600,7 @@ class Operations:
                     status = 'task_still_running'
                     finish = event.instant + Fraction(task.duration)
                 elif event.kind == 'task_return':
+                    status = 'task_never_started'
                     finish = None
             if finish is not None and finish <= end:
                 status = 'complete'
