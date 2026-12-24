@@ -664,6 +664,36 @@ def test_the_name_of_a_link_decides_no_tie_on_a_shared_one(swap):
     assert volumes(run) == {'one': (1 + 2) * 20}
 
 
+@pytest.mark.parametrize('mesh', [False, True])
+@pytest.mark.parametrize('swap', [False, True])
+@pytest.mark.parametrize(('rate', 'lost'), [(1, 1), (3, 2)])
+def test_the_name_of_a_link_decides_no_tie_beyond_a_tunnel(mesh, swap, rate, lost):
+    """E has two equal routes to D. The odd unit goes by B, whose name sorts first,
+    whether the traffic reached E in a tunnel or not, and is lost beyond B. No
+    router has a new table before 80."""
+    systems = {'R': 65000, 'E': 65000, 'B': 65100, 'C': 65200, 'D': 65300}
+    ends = {'R-E': 'RE', 'zz' if swap else 'aa': 'EB', 'mm': 'EC', 'cut': 'BD'}
+    doc = document()
+    doc['network'] = {
+        'nodes': {name: {'asn': asn, **FACTS} for name, asn in systems.items()},
+        'links': {
+            name: {'ends': list(pair), 'capacity': 40, 'delay': 1}
+            | ({'metric': 1} if pair == 'RE' else {})
+            for name, pair in (ends | {'C-D': 'CD'}).items()
+        },
+    }
+    doc['demands'] = {
+        'one': {'source': 'R', 'destination': 'D', 'rate': rate},
+        'other': {'source': 'R', 'destination': 'E', 'rate': 1},
+    }
+    demand = 'one' if mesh else 'other'
+    doc['domains']['wan']['meshes'] = {'gold': {'demands': demand, 'count': 1, **MESH}}
+    doc['questions']['loss']['horizon'] = 60
+    outages(doc, ('cut', 0, None))
+    run, _ = ask(doc, {('gold', 'R', 'E'): ('R E',)}, count={'gold': 1})
+    assert volumes(run) == {'one': lost * 60, 'other': 0}
+
+
 # -- what it refuses ---------------------------------------------------------------
 
 

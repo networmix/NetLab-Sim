@@ -500,6 +500,29 @@ def live_legs(
     return tuple(a for a, _ in keep), tuple(w for _, w in keep)
 
 
+def tie_order(view: DeviceView, legs: tuple[Adjacency, ...]) -> list[int]:
+    """Indices of *legs* in the order in which equal shares take whole units.
+
+    The router whose name sorts first leads. Port names decide only between
+    parallel links. A bundle stands at the far end of its first linked member.
+    """
+
+    def key(index: int) -> tuple[str, str, int]:
+        from netlab_sim._model.interfaces import PortChannelNode
+
+        name = legs[index].interface
+        node = view.interface(name)
+        members = (
+            sorted(node.oper.members) if isinstance(node, PortChannelNode) else [name]
+        )
+        for member in members:
+            if (tx := view.link_for(member)) is not None:
+                return tx[1][0], name, index
+        return name, name, index
+
+    return sorted(range(len(legs)), key=key)
+
+
 def forward_ip(
     view: DeviceView,
     packet: IPPacket,
@@ -684,6 +707,10 @@ def forward_ip(
             return StepResult(DROP, HARD_DRAIN)
         if not any(weights):
             return StepResult(DROP, NO_ROUTE)
+        if fluid and len(legs) > 1:
+            order = tie_order(view, legs)
+            legs = tuple(legs[i] for i in order)
+            weights = tuple(weights[i] for i in order)
         adj = legs[_select(view, 'ecmp', packet, weights, select)]
         return _transmit(
             view,

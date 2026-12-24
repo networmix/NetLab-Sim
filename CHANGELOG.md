@@ -27,6 +27,10 @@
 
 ### Fixed
 
+- Traffic that leaves a tunnel gives an exact next-hop tie to the router
+  whose name sorts first, as other traffic does. Renaming a link could move
+  the odd unit to another path and change the loss.
+
 - A live repair can clear a matching drop without its gate blocking
   the recovery. The gate still checks detours and rate changes.
 - A withdrawal on a down link no longer delays work. A repair that

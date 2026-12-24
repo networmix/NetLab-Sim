@@ -603,23 +603,7 @@ def _egress_edges(
             [_Terminal(fw.NO_ROUTE, Fraction(1), packet_state.policies)],
         )
 
-    def next_address(index: int) -> tuple[str, str, int]:
-        adj = legs[index]
-        port = dev.interfaces.get(adj.interface)
-        members = (
-            sorted(port.oper.members)
-            if isinstance(port, PortChannelNode)
-            else [adj.interface]
-        )
-        for member in members:
-            link = derive.link_of(state, device, member)
-            if link is not None:
-                return link.other((device, member))[0], adj.interface, index
-        return adj.interface, adj.interface, index
-
-    rank = {
-        i: rank for rank, i in enumerate(sorted(range(len(legs)), key=next_address))
-    }
+    rank = {leg: rank for rank, leg in enumerate(fw.tie_order(view, legs))}
     for i, (adj, weight) in enumerate(zip(legs, weights, strict=True)):
         if not weight:
             continue
