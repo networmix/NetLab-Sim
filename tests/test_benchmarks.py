@@ -179,10 +179,7 @@ def test_clos64_converge(benchmark):
 
 
 def test_benchmark_imports_resolve_in_this_tree():
-    """The Sim and test imports named by the benchmark scripts resolve in this tree.
-
-    For older packages, use each revision's own driver.
-    """
+    """The Sim and test imports named by the benchmark scripts resolve in this tree."""
     import ast
     import importlib
     from pathlib import Path

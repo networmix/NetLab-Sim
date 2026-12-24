@@ -55,7 +55,7 @@ def static(
 def routing_fingerprints(kind):
     """Content digests across initial convergence, one failure and restoration.
 
-    Used by the A/B/A harness too; no versions, object addresses or hashes.
+    Used by the benchmark drivers too; no versions, object addresses or hashes.
     """
     from netlab_sim._runtime import Simulation
     from netlab_sim._runtime.timeline import RouteEvent

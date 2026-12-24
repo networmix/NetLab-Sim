@@ -1,6 +1,4 @@
-"""Measure device construction using a batch when available.
-
-Use the same interpreter and point PYTHONPATH at the checkout under test.
+"""Measure device construction in a batch.
 
 Each sample builds a fresh network. Imports are outside the timed region.
 """
@@ -14,7 +12,6 @@ import json
 import platform
 import statistics
 import sys
-from contextlib import nullcontext
 from dataclasses import fields, is_dataclass
 from fractions import Fraction
 from time import perf_counter
@@ -68,8 +65,7 @@ def main() -> None:
         gc.collect()
         start = perf_counter()
         net = Network()
-        batch = getattr(net, 'batch', None)
-        with batch() if batch is not None else nullcontext():
+        with net.batch():
             for i in range(args.count):
                 net.add_device(f'd{i}')
         timings.append(perf_counter() - start)

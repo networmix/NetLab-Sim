@@ -28,7 +28,6 @@ on the same quiet machine. Local checks do not replace CI.
   that delivers or changes an item updates its row in the same commit.
 - Docstrings and comments state behaviour. They do not cite plans, reviews
   or milestones that live outside this repository.
-- Keep implementation notes about current rules, examples and limits under
-  `docs/history/`. Link them from its README.
-- Keep tests, fixtures and test data under `tests/`. Keep benchmark drivers
-  and raw measurements under `benchmarks/`.
+- Keep tests, fixtures and test data under `tests/`, and benchmark drivers
+  under `benchmarks/`. To compare revisions, run the driver of each revision
+  in its own checkout. Raw measurements stay out of the repository.

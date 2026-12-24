@@ -1,6 +1,5 @@
 """Measure single-row RIB mutations and 10k-row syncs.
 
-Use --source to choose a checkout.
 Run each leg serially with the same interpreter and PYTHONHASHSEED.
 """
 
@@ -35,11 +34,9 @@ def measure(fn, repeats):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    project = Path(__file__).resolve().parents[1]
-    parser.add_argument('--source', type=Path, default=project)
     parser.add_argument('--label', default='current')
     args = parser.parse_args()
-    sys.path[:0] = [str(args.source.resolve()), str(project)]
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
     import netlab_sim
     from netlab_sim._model.addressing import AddressFamily

@@ -1,7 +1,4 @@
-"""Serial RIB microbenchmarks and forwarding fingerprints for an A/B/A run.
-
-Run with the same interpreter, selecting an archived baseline via --source.
-"""
+"""Measure prefix lookups and a 10k-row sync, with forwarding fingerprints."""
 
 import argparse
 import gc
@@ -15,13 +12,9 @@ from time import perf_counter
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument(
-        '--source', type=Path, default=Path(__file__).resolve().parents[1]
-    )
     parser.add_argument('--label', default='current')
     args = parser.parse_args()
-    project = Path(__file__).resolve().parents[1]
-    sys.path[:0] = [str(args.source.resolve()), str(project)]
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
     import netlab_sim
     from netlab_sim._model.addressing import AddressFamily

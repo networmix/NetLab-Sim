@@ -107,7 +107,7 @@ def main():
                 'gil_enabled': getattr(sys, '_is_gil_enabled', lambda: True)(),
                 'hash_seed': os.environ.get('PYTHONHASHSEED', 'random'),
                 'source': sys.modules[PMap.__module__].__file__,
-                'shards': getattr(PMap, '_SHARD_COUNT', 1),
+                'shards': PMap._SHARD_COUNT,
                 'metrics': metrics,
             },
             indent=2,
