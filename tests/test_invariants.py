@@ -452,6 +452,7 @@ def test_imports_keep_the_clock_and_work_rules_independent_of_the_network():
         relative = path.relative_to(root)
         layer = unit(relative.with_suffix('').parts)
         if layer not in allowed:
+            assert not layer.startswith('_base.'), f'{relative} needs its own rule'
             continue
         package = '.'.join(('netlab_sim', *relative.parent.parts))
         for node in ast.walk(ast.parse(path.read_text())):
