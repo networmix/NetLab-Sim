@@ -94,7 +94,7 @@ class TestBuildAndConverge:
         assert R['R4'].node.oper.router_id == A('10.0.0.4')
         nt = r1.node.neighbors
         assert (
-            nt.mac('Po1', A('10.1.12.1')) == R['R2'].interface('Po1').mac
+            nt.mac('Po1', 4, A('10.1.12.1')) == R['R2'].interface('Po1').mac
             and nt.peer_mac('eth3') == R['R3'].interface('eth1').mac
         )
         key = (A('10.0.0.4'), 32, STATIC, ())

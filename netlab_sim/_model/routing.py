@@ -406,7 +406,7 @@ class ResolutionContext(Protocol):
 
     def l3_usable(self, name: str, af: int) -> bool: ...
 
-    def neighbor_mac(self, interface: str, address: int) -> int | None: ...
+    def neighbor_mac(self, interface: str, af: int, address: int) -> int | None: ...
 
     def peer_mac(self, interface: str) -> int | None:
         """MAC of the point-to-point peer for interface-only next-hops."""
@@ -721,7 +721,8 @@ class _Resolver:
                 if mac is None:
                     return ()
                 return (_Leg(nh.interface, None, mac, Fraction(1)),)
-            mac = ctx.neighbor_mac(nh.interface, nh.address)
+            assert nh.af is not None
+            mac = ctx.neighbor_mac(nh.interface, nh.af, nh.address)
             if (
                 mac is None
                 and af == AddressFamily.IPV4
@@ -807,7 +808,7 @@ class _Resolver:
         out = []
         for leg in legs:
             if leg.nexthop is None and leg.encap is None:
-                mac = self.ctx.neighbor_mac(leg.interface, address)
+                mac = self.ctx.neighbor_mac(leg.interface, af, address)
                 if mac is None:
                     continue
                 out.append(_Leg(leg.interface, address, mac, leg.share, af=af))
@@ -1215,7 +1216,7 @@ def resolve_candidate(
     resolver.frames.append(frame)
     entry = None
     legs: tuple[_Leg, ...] = ()
-    if af == AddressFamily.IPV6 and address >> 118 == 0x3FA and interface is not None:
+    if af == AddressFamily.IPV6 and is_link_local_v6(address) and interface is not None:
         legs = resolver._resolve_nexthop(af, Nexthop.via(interface, address, af))
     else:
         for net, plen, _ in resolver._lookup(af, address):

@@ -130,19 +130,19 @@ class Fib:
         return None if entry.group_id is None else self.groups[entry.group_id]
 
 
-NeighborKey = tuple[str, int]
+NeighborKey = tuple[str, int, int]
 """``(interface name, address_int)``; link-local entries are scoped by the interface."""
 
 
 @record
 class NeighborTable:
     entries: PMap[NeighborKey, int] = field(default_factory=empty_pmap)
-    """Neighbor address on an interface → MAC (numbered peers and link-local)."""
+    """(interface, family, address) → MAC (numbered peers and link-local)."""
     peers: PMap[str, int] = field(default_factory=empty_pmap)
     """Interface → MAC of its point-to-point peer (interface-only next-hops)."""
 
-    def mac(self, interface: str, address: int) -> int | None:
-        return self.entries.get((interface, address))
+    def mac(self, interface: str, af: int, address: int) -> int | None:
+        return self.entries.get((interface, af, address))
 
     def peer_mac(self, interface: str) -> int | None:
         return self.peers.get(interface)
@@ -226,7 +226,7 @@ class DeviceView(Protocol):
 
     def fib(self, af: int) -> Fib | None: ...
 
-    def neighbor_mac(self, interface: str, address: int) -> int | None: ...
+    def neighbor_mac(self, interface: str, af: int, address: int) -> int | None: ...
 
     def peer_owns_address(
         self, endpoint: tuple[str, str], af: int, address: int
@@ -464,7 +464,7 @@ def _can_leave(view: DeviceView, encap: Srv6Encap) -> bool:
 
 def _bind_adjacency(view: DeviceView, adj: Adjacency) -> Adjacency:
     if adj.nexthop is not None:
-        mac = view.neighbor_mac(adj.interface, adj.nexthop)
+        mac = view.neighbor_mac(adj.interface, 6, adj.nexthop)
     else:
         mac = view.peer_mac(adj.interface)
     return dataclasses.replace(adj, mac=mac)

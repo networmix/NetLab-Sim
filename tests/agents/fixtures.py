@@ -100,7 +100,7 @@ def normalized_rows(net, name, source):
                 else:
                     # Resolve both global and scoped link-local identities through
                     # this device's neighbor table, then use the peer's LL address.
-                    mac = dev.neighbors.mac(nh.interface, nh.address)
+                    mac = dev.neighbors.mac(nh.interface, nh.af, nh.address)
                     if mac is None and nh.af == 6:
                         peer = dev.neighbors.peer_mac(nh.interface)
                         if (

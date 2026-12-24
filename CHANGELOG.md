@@ -34,6 +34,10 @@
   packet for as long as its TTL lasts. They stopped after 64 devices and
   reported `LOOP` even on a straight path. `LOOP` now means that a packet came
   back unchanged. The `max_hops` arguments are gone.
+- A `RemoteSid` needs its `structure`. A claim without one was read as an
+  uncompressed SID and put the policy down as `LOCATOR_UNKNOWN_IN_VIEW`.
+- `Context.neighbors` gives an IPv6 address below `::1:0:0` its own family.
+  It was listed as IPv4.
 
 - A live repair can clear a matching drop without its gate blocking
   the recovery. The gate still checks detours and rate changes.

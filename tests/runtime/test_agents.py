@@ -1031,3 +1031,20 @@ def test_delivery_requires_the_destination_generation():
         sim.agents.deliver('r', 'test', c.TimerFired(0, 'untagged'))
     generation = sim.agents.generation('r', 'test')
     assert sim.agents.deliver('r', 'test', c.TimerFired(0, 'tagged', generation))
+
+
+def test_a_small_ipv6_neighbor_address_keeps_its_family():
+    net = Network()
+    for name, ours in (('a', '::1:5'), ('b', '::1:6')):
+        net.add_device(name).add_ethernet('e', ipv6=[f'{ours}/126'])
+    net.add_link(('a', 'e'), ('b', 'e'))
+    views = []
+
+    def callback(ctx):
+        views.append(ctx.neighbors)
+        return c.AgentOutput(state=1)
+
+    net.add_agent('a', Plugin(callback=callback))
+    Simulation(Environment(), net).settle()
+    assert [(n.af, n.address, n.scope) for n in views[-1]][0] == (6, 0x10006, None)
+    assert views[-1][1].scope == 'e'

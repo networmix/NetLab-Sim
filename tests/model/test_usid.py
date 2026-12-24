@@ -295,7 +295,7 @@ def test_composite_routes_to_node_but_same_bare_function_executes_at_ingress(
             if not numbered:
                 assert leg.nexthop is None
                 assert leg.mac == net.device('R2').interface('toR1').mac
-                assert net.view('R1').neighbor_mac('toR2', encap.entries[0]) is None
+                assert net.view('R1').neighbor_mac('toR2', 6, encap.entries[0]) is None
         trace = net.trace('R1', packet)
         assert trace == interpreted_trace(net, packet, encap)
         assert (trace.outcome, trace.path) == (fw.DELIVER, expected_path)

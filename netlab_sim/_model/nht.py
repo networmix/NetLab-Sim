@@ -15,7 +15,7 @@ from __future__ import annotations
 from dataclasses import replace
 from typing import overload
 
-from netlab_sim._model.addressing import AddressFamily, mask_for
+from netlab_sim._model.addressing import AddressFamily, is_link_local_v6, mask_for
 from netlab_sim._model.contracts import (
     IGP,
     ClientId,
@@ -86,8 +86,8 @@ class LocalContext:
             node.ipv4_usable if af == AddressFamily.IPV4 else node.ipv6_usable
         )
 
-    def neighbor_mac(self, interface: str, address: int) -> int | None:
-        return self.neighbors.mac(interface, address) if self.neighbors else None
+    def neighbor_mac(self, interface: str, af: int, address: int) -> int | None:
+        return self.neighbors.mac(interface, af, address) if self.neighbors else None
 
     def peer_mac(self, interface: str) -> int | None:
         return self.neighbors.peer_mac(interface) if self.neighbors else None
@@ -142,7 +142,7 @@ def _validate_key(key: NhtKey) -> None:
         )
     if (
         key.af == AddressFamily.IPV6
-        and key.address >> 118 == 0x3FA
+        and is_link_local_v6(key.address)
         and not key.interface
     ):
         raise ValueError('link-local NHT requires an interface scope')

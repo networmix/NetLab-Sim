@@ -154,7 +154,7 @@ class _Ctx:
     def l3_usable(self, name, af):
         return name in self._usable
 
-    def neighbor_mac(self, interface, address):
+    def neighbor_mac(self, interface, af, address):
         return self._neighbors.get((interface, address))
 
     def peer_mac(self, interface):

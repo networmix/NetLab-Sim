@@ -475,7 +475,8 @@ class L3Interface:
     """
 
     rows: tuple[Route, ...]
-    neighbors: tuple[tuple[int, int], ...]
+    neighbors: tuple[tuple[tuple[int, int], int], ...]
+    """((family, address), MAC) of each address the peer answers for."""
     peer: int | None
     loopback: bool
     generation: int
@@ -484,7 +485,7 @@ class L3Interface:
 
 def _interface_neighbors(
     state: NetworkState, device: str, name: str
-) -> tuple[tuple[tuple[int, int], ...], int | None]:
+) -> tuple[tuple[tuple[tuple[int, int], int], ...], int | None]:
     from netlab_sim._model.addressing import mask_for
 
     dev = state.devices[device]
@@ -507,7 +508,7 @@ def _interface_neighbors(
                 break
     if peer_l3 is None or isinstance(peer_l3, LoopbackNode):
         return (), None
-    entries: dict[int, int] = {}
+    entries: dict[tuple[int, int], int] = {}
     for af in AFS:
         if not forwarding_enabled(node.config, af):
             continue
@@ -520,9 +521,9 @@ def _interface_neighbors(
             mask = mask_for(plen, bits)
             for phost, _ in peer_addrs:
                 if (phost & mask) == (host & mask):
-                    entries[phost] = peer_l3.mac
+                    entries[int(af), phost] = peer_l3.mac
         if af == AddressFamily.IPV6:
-            entries[MacAddress(peer_l3.mac).link_local_int()] = peer_l3.mac
+            entries[6, MacAddress(peer_l3.mac).link_local_int()] = peer_l3.mac
     return tuple(sorted(entries.items())), peer_l3.mac
 
 
@@ -539,8 +540,8 @@ def _replace_neighbors(
         for name in names:
             contribution = current.get(name)
             if contribution is not None:
-                for address, mac in contribution.neighbors:
-                    entries[(name, address)] = mac
+                for (af, address), mac in contribution.neighbors:
+                    entries[name, af, address] = mac
                 if contribution.peer is not None:
                     peers[name] = contribution.peer
         result = NeighborTable(PMap(entries), PMap(peers))
@@ -554,12 +555,12 @@ def _replace_neighbors(
             continue
         wanted = dict(after.neighbors) if after is not None else {}
         if before is not None:
-            for address, _ in before.neighbors:
-                if address not in wanted:
-                    entries.remove((name, address))
-        for address, mac in wanted.items():
-            if entries.get((name, address)) != mac:
-                entries.set((name, address), mac)
+            for (af, address), _ in before.neighbors:
+                if (af, address) not in wanted:
+                    entries.remove((name, af, address))
+        for (af, address), mac in wanted.items():
+            if entries.get((name, af, address)) != mac:
+                entries.set((name, af, address), mac)
         peer = after.peer if after is not None else None
         if peer is None:
             peers.remove(name)
@@ -737,7 +738,7 @@ def _derive_srv6_local(dev: DeviceState, scope: set[str] | None) -> DeviceState:
                 and (
                     neighbors.peer_mac(sid.interface)
                     if sid.nexthop is None
-                    else neighbors.mac(sid.interface, sid.nexthop)
+                    else neighbors.mac(sid.interface, 6, sid.nexthop)
                 )
                 is not None
             )
@@ -823,9 +824,9 @@ class DeviceContext:
         node = self.dev.interfaces.get(name)
         return node is not None and l3_usable(node, af)
 
-    def neighbor_mac(self, interface: str, address: int) -> int | None:
+    def neighbor_mac(self, interface: str, af: int, address: int) -> int | None:
         nt = self.dev.neighbors
-        return None if nt is None else nt.mac(interface, address)
+        return None if nt is None else nt.mac(interface, af, address)
 
     def peer_mac(self, interface: str) -> int | None:
         nt = self.dev.neighbors

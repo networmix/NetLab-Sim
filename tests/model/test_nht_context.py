@@ -213,7 +213,7 @@ def test_empty_local_context_and_absent_registration():
     dev = DeviceState('empty', 1)
     ctx = nht.local_context(dev)
     key = NhtKey(STATIC, 4, A('192.0.2.1'))
-    assert ctx.neighbor_mac('missing', key.address) is None
+    assert ctx.neighbor_mac('missing', key.af, key.address) is None
     assert ctx.peer_mac('missing') is None
     assert not nht.resolve(ctx, ResolutionPolicy(), key, input_epoch=0).eligible
     assert nht.installed(ctx, key).status == 'PENDING'

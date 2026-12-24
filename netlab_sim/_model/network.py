@@ -1292,9 +1292,9 @@ class _View:
             return scoped.get((self.scope, af)) if scoped is not None else None
         return self.dev.fibs.get(af)
 
-    def neighbor_mac(self, interface: str, address: int) -> int | None:
+    def neighbor_mac(self, interface: str, af: int, address: int) -> int | None:
         nt = self.dev.neighbors
-        return None if nt is None else nt.mac(interface, address)
+        return None if nt is None else nt.mac(interface, af, address)
 
     def peer_mac(self, interface: str) -> int | None:
         nt = self.dev.neighbors

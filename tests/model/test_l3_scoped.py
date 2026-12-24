@@ -116,9 +116,9 @@ def test_neighbor_replacement_is_scoped_to_changed_interface():
     )
     result = scoped(net.state, 1, 'A', 'e0')
     after = result.devices['A'].neighbors
-    assert after.mac('e0', to_int('10.0.0.1')[0]) is None
-    assert after.mac('e1', to_int('10.0.1.1')[0]) == before.mac(
-        'e1', to_int('10.0.1.1')[0]
+    assert after.mac('e0', 4, to_int('10.0.0.1')[0]) is None
+    assert after.mac('e1', 4, to_int('10.0.1.1')[0]) == before.mac(
+        'e1', 4, to_int('10.0.1.1')[0]
     )
     assert after.peers is before.peers
 
@@ -134,7 +134,7 @@ def test_link_removal_withdraws_only_its_neighbor_entries():
     for name in ('A', 'B'):
         dev = net.state.devices[name]
         assert dev.neighbors.peer_mac('e0') is None
-        assert all(iface != 'e0' for iface, address in dev.neighbors.entries)
+        assert all(iface != 'e0' for iface, _, _ in dev.neighbors.entries)
         assert dev.neighbors.peer_mac('e1') is not None
     assert net.state.devices['A'].l3_interfaces['e1'] is before
     assert derive.derive_l3(net.state, 0) is net.state
@@ -278,7 +278,9 @@ def test_bundle_peer_address_changes_and_member_moves_reach_l3_owners():
     devices['R2'].interface('Po1').configure(ipv4=['10.1.12.3/31'])
     sim.settle()
     assert derive.derive_l3(net.state, 0) is net.state
-    assert net.state.devices['R1'].neighbors.mac('Po1', to_int('10.1.12.1')[0]) is None
+    assert (
+        net.state.devices['R1'].neighbors.mac('Po1', 4, to_int('10.1.12.1')[0]) is None
+    )
     devices['R1'].interface('eth1').configure(aggregate_id=None)
     devices['R2'].interface('eth1').configure(aggregate_id=None)
     sim.settle()

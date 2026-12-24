@@ -66,7 +66,7 @@ from netlab_sim._base.prng import Prng, length_prefixed
 from netlab_sim._base.rounds import COALESCE, Kind
 from netlab_sim._model import contracts as c
 from netlab_sim._model import derive, interfaces, nht, routing, srv6
-from netlab_sim._model.addressing import MacAddress
+from netlab_sim._model.addressing import MacAddress, is_link_local_v6
 from netlab_sim._model.state import (
     NetworkState,
     PMap,
@@ -545,12 +545,12 @@ class AgentRuntime:
             tuple(
                 c.NeighborView(
                     iface,
-                    4 if address < 1 << 32 else 6,
+                    af,
                     address,
                     mac,
-                    iface if address >> 118 == 0b1111111010 else None,
+                    iface if af == 6 and is_link_local_v6(address) else None,
                 )
-                for (iface, address), mac in dev.neighbors.entries.sorted_items()
+                for (iface, af, address), mac in dev.neighbors.entries.sorted_items()
             )
             if dev.neighbors
             else ()

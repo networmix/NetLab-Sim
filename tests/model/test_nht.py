@@ -147,7 +147,9 @@ def test_link_local_scope_and_interface_generation(diamond):
         nt = node.neighbors
         nt = replace(
             nt,
-            entries=nt.entries.set(('Po1', address), 100).set(('eth3', address), 200),
+            entries=nt.entries.set(('Po1', 6, address), 100).set(
+                ('eth3', 6, address), 200
+            ),
         )
         return replace(
             state, devices=state.devices.set(dev.name, replace(node, neighbors=nt))
