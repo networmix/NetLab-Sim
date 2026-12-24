@@ -16,6 +16,7 @@ class _Clock:
     sick: Fraction | None = None
     reported: tuple[int, int] | None = None
     lost: set[int] = field(default_factory=set)
+    affected: set[int] = field(default_factory=set)
 
 
 class Campaigns:
@@ -103,7 +104,14 @@ class Campaigns:
         stage = spec.stages[clock.stage]
         targets = {t for (t, _), owner in self.owner.items() if owner == k}
         active = [t for t in targets if self._installed(k, t, self.owner, values)]
-        ill = sum(self._unhealthy(k, t, broken) for t in active)
+        unhealthy = {t for t in active if self._unhealthy(k, t, broken)}
+        previous = len(clock.affected)
+        # Completions and faults precede a simultaneous takeover. A target
+        # first lost while unhealthy still belongs in the cumulative count.
+        clock.affected.update(unhealthy, clock.lost)
+        if len(clock.affected) > previous:
+            emit(k, 'affected', affected=len(clock.affected))
+        ill = len(unhealthy)
         total = len(targets) + len(clock.lost)
         healthy = len(active) - ill
         ill += len(clock.lost)

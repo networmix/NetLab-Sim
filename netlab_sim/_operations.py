@@ -14,6 +14,7 @@ from fractions import Fraction
 import netlab_model as nm  # pyright: ignore[reportMissingImports]
 
 from netlab_sim._admission import Contention, Ticket, admit, opening
+from netlab_sim._campaigns import Campaigns
 from netlab_sim._health import HealthClock
 
 
@@ -52,6 +53,7 @@ class Action:
     phase: int | None = None
     reason: nm.RecordValue | None = None
     breaches: tuple[dict[str, nm.RecordValue], ...] = ()
+    details: dict | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -109,6 +111,9 @@ class Operations:
                     key = len(self.clocks) + len(self.tasks)
                     self.tasks[key] = task
                     self.plans[key] = plan
+        # Only campaign jobs can leave the queue without starting.
+        self.campaigns: Campaigns | None = None
+        self.pairs: dict[int, tuple[int, int]] = {}
         self.pending = set(self.tasks)
         self.recovering: set[int] = set()
         self.running: dict[int, _Running] = {}
@@ -138,8 +143,10 @@ class Operations:
     ) -> None:
         if not self.forecast:
             event = Action(self.now, kind, self.identity(key), phase, reason, breaches)
-            if kind not in ('task_wait', 'health_wait'):
+            observation = kind in ('task_wait', 'health_wait', 'task_withdrawn')
+            if not observation or key in self.pairs:
                 self.history.setdefault(key, []).append(event)
+            if not observation:
                 self.rejected.clear()
                 if self.blocked and kind in (
                     'health_end',
@@ -258,6 +265,11 @@ class Operations:
             self.pending, key=lambda k: nm.task_order(self.tasks[k].identity)[1:]
         ):
             task = self.tasks[k]
+            if k in self.pairs and self.campaigns is not None:
+                paused = self.campaigns.paused.get(self.pairs[k])
+                if paused is not None:
+                    self._wait(k, dict(kind='campaign', campaign=paused))
+                    continue
             windows = self.plans[k].windows
             if windows is not None and not self.alone:
                 at = min(
@@ -419,6 +431,35 @@ class Operations:
     def members(self, conflict: Contention) -> tuple[tuple, ...]:
         return tuple(self.identity(k) for k in conflict.keys)
 
+    def _advance_campaigns(self) -> None:
+        c = self.campaigns
+        assert c is not None
+
+        def emit(k, kind, **details):
+            self.emit(
+                Action(
+                    self.now, 'campaign_' + kind, (c.specs[k].name,), details=details
+                )
+            )
+
+        delay = c.advance(
+            self.now, self.values, self.resolver.broken(self.active, ()), emit
+        )
+        if delay is not None:
+            self._schedule(delay)
+
+    def _sync_campaign_jobs(self, campaigns: Campaigns) -> None:
+        """Close a recorded wait only when its plan no longer has work on the target."""
+        for k, pair in self.pairs.items():
+            if k in self.running:
+                continue
+            if pair in campaigns.patches or pair in campaigns.paused:
+                self.pending.add(k)
+            else:
+                self.pending.discard(k)
+                if self.last_wait.pop(k, None) is not None:
+                    self._record(k, 'task_withdrawn')
+
     def advance(
         self, now: Fraction, active: tuple[nm.TimedFault, ...]
     ) -> Fraction | None:
@@ -426,7 +467,11 @@ class Operations:
         self.now, self.active = now, active
         self.wake = None
         self.finish(now)
+        if not self.forecast and self.campaigns is not None:
+            self._advance_campaigns()
         returned = self._advance_work()
+        if not self.forecast and self.campaigns is not None:
+            self._sync_campaign_jobs(self.campaigns)
         self._health(before_admission=not self.forecast)
         queue = self._reactions()
         if not self.forecast:
@@ -721,20 +766,27 @@ class Operations:
     def outcomes(self, end: Fraction):
         """A last phase can complete at the excluded right edge without an event."""
         for key, task in self.tasks.items():
-            status = 'task_never_started'
+            waiting = key not in self.pairs
             finish = None
             for event in self.history.get(key, ()):
                 if event.instant >= end:
                     break
                 if event.kind == 'task_start':
-                    status = 'task_still_running'
+                    waiting = False
                     finish = event.instant + Fraction(task.duration)
-                elif event.kind == 'task_return':
-                    status = 'task_never_started'
+                elif event.kind == 'task_end':
+                    yield task, 'complete', event.instant
                     finish = None
-            if finish is not None and finish <= end:
-                status = 'complete'
-            yield task, status, finish
+                elif event.kind in ('task_return', 'task_interrupt'):
+                    waiting = event.kind == 'task_return'
+                    finish = None
+                elif event.kind in ('task_wait', 'task_withdrawn'):
+                    waiting = event.kind == 'task_wait'
+            if finish is not None:
+                status = 'complete' if finish <= end else 'task_still_running'
+                yield task, status, finish
+            elif waiting:
+                yield task, 'task_never_started', None
 
     def summary(self, end: Fraction) -> tuple[tuple[dict, ...], tuple[dict, ...]]:
         health = tuple(
@@ -751,6 +803,11 @@ class Operations:
             for i, group in enumerate(self.time.groups)
         )
         plans: dict[str, dict] = {}
+        if self.pairs:
+            plans = {
+                p.name: dict(plan=p.name, done=0, not_started=0, not_finished=0, end=0)
+                for p in self.time.maintenance
+            }
         for task, status, finish in self.outcomes(end):
             name = task.identity[0]
             row = plans.setdefault(

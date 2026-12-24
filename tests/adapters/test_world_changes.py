@@ -229,3 +229,53 @@ def test_two_touching_faults_and_new_offers_keep_tunnels_down(monkeypatch):
     inject(monkeypatch, lambda calendar: Timeline(calendar, {5000: (15, 15, 15)}))
     row = run(n.ask(model, 'loss'), controller=controller).studies[0].runs[0]
     assert [e['instant'] for e in events(row, 'tunnel_down')] == [0, 0]
+
+
+def test_campaign_withdrawal_is_an_observation_after_the_takeover(monkeypatch):
+    from types import SimpleNamespace as Row
+
+    from netlab_sim._campaigns import Campaigns
+    from tests.adapters.test_health_questions import network
+    from tests.test_campaigns import release
+
+    doc = network()
+    doc['maintenance'] = {
+        'apply': {
+            'select': {'links': 'ab/line[1]'},
+            'duration': 2,
+            'phases': [{'drain': 'soft'}],
+            'windows': [{'start': 7, 'end': 10}],
+        }
+    }
+    doc['questions']['q'].update(maintenance=['apply'], outages=[])
+    request = n.ask(n.build_model(doc), 'q')
+
+    def prepare(calendar):
+        releases = (
+            release('pilot', 0, ((0, 1),), n=1),
+            release('new', 1, ((0, 0),), n=1),
+        )
+        ops = calendar.operations
+        ops.campaigns = Campaigns(releases, (Row(initial=(0,)),), (((0,),), ((0,),)))
+        ops.values = ops.campaigns.initial.copy()
+        ops.pairs[next(iter(ops.tasks))] = (0, 0)
+
+    inject(monkeypatch, prepare)
+    row = run(request).studies[0].runs[0]
+    assert [e['kind'] for e in row.events if e['instant'] == 1] == [
+        'campaign_stage',
+        'campaign_displaced',
+        'campaign_finished',
+        'task_withdrawn',
+    ]
+    wait = next(e for e in row.events if e['kind'] == 'task_wait')
+    assert row.events[-1] == dict(
+        instant=1,
+        position=4,
+        kind='task_withdrawn',
+        element=wait['element'],
+        cause='apply',
+    )
+    assert row.tasks == (
+        dict(plan='apply', done=0, not_started=0, not_finished=0, end=0),
+    )

@@ -321,6 +321,11 @@ def _event_rows(events: tuple[Event, ...]) -> tuple[dict[str, nm.RecordValue], .
             'element': cast(nm.RecordValue, event.element),
             'kind': event.kind,
         }
+        if event.details:
+            row.update(event.details)
+        if event.kind.startswith('campaign_'):
+            rows.append(row)
+            continue
         if event.installed is None:
             row['cause'] = cast(nm.RecordValue, event.cause)
         else:

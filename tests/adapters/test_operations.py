@@ -638,3 +638,49 @@ def test_retry_shift_includes_a_health_timer_started_by_the_candidate(monkeypatc
     ops.next_gate_change = lambda names, at: 4 if at < 4 else None
     monkeypatch.setattr(ops, '_check', lambda request: {'kind': 'gate'})
     assert ops.advance(Fraction(0), ()) == 2
+
+
+def test_campaign_withdraws_a_wait_once_and_can_request_the_same_work_again():
+    from netlab_sim._campaigns import Campaigns
+    from tests.test_campaigns import release
+
+    first = release('pilot', 0, ((0, 1),), n=1)
+    next_release = release('next', 1, ((0, 0),), n=1)
+    next_release.stages[0].rollback.plans = (0,)
+    campaigns = Campaigns(
+        (first, next_release), (Row(initial=(0,)),), (((0,),), ((0,),))
+    )
+    job = task('apply', 'a', 2)
+    window = Row(start=10, end=20, period=None)
+    resolver = Counts()
+    resolver.broken = lambda active, tasks: (bool(active),)
+    resolver.failed = lambda task, active: False
+    ops, events = calendar(resolver, (plan('apply', (job,), (window,)),))
+    ops.pairs[0] = (0, 0)
+    ops.campaigns = campaigns
+    ops.values = campaigns.initial.copy()
+    ops.advance(Fraction(0), ())
+    ops.advance(Fraction(1), ())
+    ops.advance(Fraction(2), (Fault('a', 4),))
+    assert [(a.instant, a.kind) for a in events if a.identity == job.identity] == [
+        (0, 'task_wait'),
+        (1, 'task_withdrawn'),
+    ]
+    assert [a.kind for a in events if a.instant == 1] == [
+        'campaign_stage',
+        'campaign_displaced',
+        'campaign_finished',
+        'task_withdrawn',
+    ]
+    gone = next(a for a in events if a.kind == 'task_withdrawn')
+    assert gone.reason is None
+    assert ops.summary(Fraction(1))[1][0]['not_started'] == 1
+    assert not list(ops.outcomes(Fraction(3)))
+    assert ops.summary(Fraction(3))[1][0]['not_started'] == 0
+    ops.advance(Fraction(3), (Fault('a', 4),))
+    assert [(a.instant, a.reason) for a in events if a.kind == 'task_wait'] == [
+        (0, {'kind': 'windows'}),
+        (3, {'kind': 'windows'}),
+    ]
+    assert ops.summary(Fraction(3))[1][0]['not_started'] == 0
+    assert ops.summary(Fraction(4))[1][0]['not_started'] == 1

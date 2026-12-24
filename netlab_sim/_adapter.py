@@ -115,6 +115,7 @@ class Event:
     """The cycle of the controller, for ``tunnels_installed`` only."""
     phase: int | None = None
     breaches: tuple[dict[str, nm.RecordValue], ...] = ()
+    details: dict | None = None
 
 
 def _shown(value: Fraction) -> str:
@@ -1440,12 +1441,16 @@ class _Schedule:
     def _stage(self, action: Action) -> None:
         assert self.operations is not None
         observed = (
-            bool(self.competition) and action.kind == 'task_start'
-        ) or action.kind in (
-            'health_broken',
-            'health_restored',
-            'task_wait',
-            'health_wait',
+            action.kind.startswith('campaign_')
+            or (bool(self.competition) and action.kind == 'task_start')
+            or action.kind
+            in (
+                'health_broken',
+                'health_restored',
+                'task_wait',
+                'task_withdrawn',
+                'health_wait',
+            )
         )
         self.actions.append((action, None if observed else self.operations.case()))
 
@@ -1543,6 +1548,19 @@ class _Schedule:
                     instant,
                     (({'task': a.identity}, a.kind, a.identity[0]) for a in rows),
                     self._transition(last, defer=action.kind == 'task_end'),
+                )
+                i = stop
+                continue
+            if action.kind.startswith('campaign_'):
+                self.events.append(
+                    Event(
+                        instant,
+                        self._position(instant),
+                        {'campaign': action.identity[0]},
+                        action.kind,
+                        None,
+                        details=action.details,
+                    )
                 )
                 i = stop
                 continue

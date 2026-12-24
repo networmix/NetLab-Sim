@@ -50,7 +50,9 @@ def test_bad_leaf_switch_keeps_rollback_deadline():
     assert c.patches == {(1, 0): (((0, 0), 0),), (1, 1): (((1, 0), 0),)}
     assert events == [
         (0, 0, 'stage', {'stage': 0}),
+        (1, 0, 'affected', {'affected': 1}),
         (1, 0, 'sick', {'ill': 1, 'of': 2}),
+        (2, 0, 'affected', {'affected': 2}),
         (4, 0, 'closed', {'stage': 0}),
     ]
 
@@ -201,5 +203,45 @@ def test_new_stage_adds_targets_and_uses_its_own_rollback_after_finishing():
     step(2)
     assert step(3, True) == Fraction(10, 3)
     step(Fraction(10, 3), True)
-    assert events == ['stage', 'stage', 'finished', 'sick', 'closed']
+    assert events == ['stage', 'stage', 'finished', 'affected', 'sick', 'closed']
     assert c.patches == {(1, 0): (((0, 0), 0),), (1, 1): (((1, 0), 0),)}
+
+
+def test_affected_counts_distinct_installed_targets_even_below_the_sick_threshold():
+    spec = release('pilot', 0, ((0, 1),), done=Fraction(1, 2))
+    _, values, events, advance = clock(spec)
+    advance(0, 1)
+    values[0, 0] = values[1, 0] = 1
+    advance(1, 0)
+    advance(2)
+    advance(3, 0)
+    advance(4, 0, 1)
+    advance(5, 0, 1)
+    advance(6, 0)
+    assert [
+        (t, kind, data)
+        for t, _, kind, data in events
+        if kind not in ('stage', 'finished')
+    ] == [
+        (1, 'affected', {'affected': 1}),
+        (4, 'affected', {'affected': 2}),
+        (4, 'sick', {'ill': 2, 'of': 2}),
+        (5, 'closed', {'stage': 0}),
+    ]
+
+
+def test_a_failure_exactly_at_takeover_counts_before_displacement():
+    _, values, events, advance = clock(
+        release('old', 0, ((0, 1),)), release('new', 2, ((0, 2),))
+    )
+    advance(0)
+    values[0, 0] = values[1, 0] = 1
+    advance(1)
+    advance(2, 0)
+    advance(3, 0, 1)
+    assert [kind for t, k, kind, _ in events if k == 0 and t >= 2] == [
+        'affected',
+        'displaced',
+        'sick',
+        'closed',
+    ]
