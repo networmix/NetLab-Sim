@@ -702,7 +702,9 @@ health:
 ```
 
 With a fault on [1, 10), the group is unhealthy on [1, 10) and drained
-on [6, 12). Repair at 6 prevents the drain. A policy without phases only
+on [6, 12). Repair at 6 prevents the drain if the group stays healthy
+after starts at 6. A task taking another member down at the same instant
+continues the original violation and its clock. A policy without phases only
 observes. Each row of `TimeRunResult.health` identifies the group, its
 `broken` intervals and its `drained` intervals with zero-based phase numbers.
 The end of coverage closes any open intervals.
@@ -720,6 +722,8 @@ Earlier readiness wins, then `order` breaks ties. Tasks respect domain
 limits it names in `respect_limits`. A start can leave an existing excess
 unchanged. If simultaneous eligible actions compete and their ranks
 cannot settle the order, `disputed` ends coverage before that instant.
+Sim tries a denied action before all tied winners together. This covers
+a task that needs two places taken by different winners.
 The run reason gives `instant` and the competing `members`. A dispute
 seen only in a forecast makes the candidate wait. A later repair may
 prevent the projected conflict altogether.

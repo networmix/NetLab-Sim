@@ -414,3 +414,33 @@ def test_return_without_another_start_is_pending_at_the_horizon():
     assert row.tasks == (
         {'plan': 'os', 'done': 0, 'not_started': 1, 'not_finished': 0, 'end': None},
     )
+
+
+@pytest.mark.parametrize('first_outage', [False, True])
+def test_work_at_the_previous_repair_keeps_the_bundle_clock(first_outage):
+    doc = network()
+    links = ['ab/l1', 'ab/l2']
+    doc['network']['links']['ab']['links'] = {
+        f'l{i}': dict(ends=['a', 'b'], capacity=10, attrs={'i': i}) for i in (1, 2)
+    }
+    doc['domains']['pair'] = {'links': links, 'max_unavailable': {'links': 1}}
+    doc['health']['lag']['for'] = 12
+    doc['maintenance'] = {
+        'os': {
+            'select': {'links': links[1:] if first_outage else links},
+            'duration': 9,
+            'phases': [{'effect': 'down'}],
+            'order': ['attrs.i'],
+        }
+    }
+    doc['failures']['cut']['links'] = links[0]
+    q = doc['questions']['q']
+    q.update(maintenance=['os'], horizon=30)
+    if first_outage:
+        q['outages'] = [dict(failures='cut', start=0, end=9)]
+    else:
+        del q['outages']
+    lost, row = answer(doc)
+    assert lost == 12 * (15 - 10)
+    assert row.health[0]['broken'] == ((0, 18),)
+    assert row.health[0]['drained'] == ((12, 18, 0),)

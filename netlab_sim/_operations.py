@@ -104,6 +104,7 @@ class Operations:
                     self.tasks[key] = task
                     self.plans[key] = plan
         self.pending = set(self.tasks)
+        self.recovering: set[int] = set()
         self.running: dict[int, _Running] = {}
         self.ready: dict[int, Fraction] = {}
         self.last_wait: dict[int, nm.RecordValue] = {}
@@ -153,11 +154,11 @@ class Operations:
             if k not in exclude
         )
 
-    def _drains(self):
+    def _drains(self, exclude: frozenset[int] = frozenset()):
         return tuple(
             (self.time.groups[i], c.phase)
             for i, c in enumerate(self.clocks)
-            if c.started is not None
+            if c.started is not None and i not in exclude
         )
 
     def case(self, exclude: frozenset[int] = frozenset()) -> nm.EffectiveTimeCase:
@@ -165,11 +166,24 @@ class Operations:
             self.active, tasks=self._work(exclude), drains=self._drains()
         )
 
-    def _health(self) -> None:
+    def _health(self, *, before_admission: bool = False) -> None:
+        self.recovering = set()
         if not self.clocks:
             return
+        # A first phase can immediately replace the last cause of a
+        # violation. Defer recording that recovery until admissions finish.
+        can_replace = before_admission and any(
+            self.tasks[k].phases[0].down for k in self.pending
+        )
         readings = self.resolver.broken(self.active, self._work())
         for i, (clock, broken) in enumerate(zip(self.clocks, readings, strict=True)):
+            if (
+                can_replace
+                and not broken
+                and (clock.broken or clock.recovered is not None)
+            ):
+                self.recovering.add(i)
+                continue
             if bool(broken) != bool(clock.broken):
                 self._record(
                     i,
@@ -181,11 +195,17 @@ class Operations:
                 self.last_wait.pop(i, None)
         for i, c in enumerate(self.clocks):
             if (
-                c.recovered is not None
-                and c.recovered + self._policy(i).hold <= self.now
+                i not in self.recovering
+                and c.recovered is not None
+                and self._release_due(i)
             ):
                 c.release()
                 self._record(i, 'health_end')
+
+    def _release_due(self, i: int) -> bool:
+        recovered = self.clocks[i].recovered
+        start = self.now if recovered is None else recovered
+        return start + self._policy(i).hold <= self.now
 
     def _policy(self, i: int):
         return self.time.health[self.time.groups[i].policy]
@@ -201,7 +221,7 @@ class Operations:
         for i, clock in enumerate(self.clocks):
             policy = self._policy(i)
             phases = policy.phases
-            if not phases:
+            if not phases or i in self.recovering:
                 continue
             while True:
                 due = self._deadline(i)
@@ -270,6 +290,14 @@ class Operations:
         if not limits:
             return None
         jobs, drains = self._work(), self._drains()
+        if drains and self.recovering:
+            # A release due now can free a place for a start, even while
+            # the final health reading is pending. Include earlier winners.
+            readings = self.resolver.broken(self.active, jobs)
+            released = frozenset(
+                i for i in self.recovering if not readings[i] and self._release_due(i)
+            )
+            drains = self._drains(released)
         usage = self.resolver.usage(self.active, jobs, drains)
         if k in self.tasks:
             jobs += ((self.tasks[k], 0),)
@@ -389,7 +417,7 @@ class Operations:
         self.wake = None
         self.finish(now)
         returned = self._advance_work()
-        self._health()
+        self._health(before_admission=not self.forecast)
         queue = self._reactions()
         if not self.forecast:
             if self.changed and not self.alone:
@@ -399,6 +427,7 @@ class Operations:
             queue.extend(self._jobs(returned))
         if queue:
             admit(queue, self._denied, self._start, self._wait, without=self._without)
+        if queue or self.recovering:
             # A first phase can take a member down immediately. A drain
             # never changes the reading, so this second pass suffices.
             self._health()

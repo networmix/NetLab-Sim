@@ -501,3 +501,33 @@ def test_a_denied_task_can_need_two_unranked_winners_to_step_aside():
     with pytest.raises(Contention) as e:
         ops.advance(Fraction(0), ())
     assert e.value.keys == (0, 1, 2)
+
+
+def test_released_group_frees_capacity_for_a_down_start_at_the_same_instant():
+    work = task('os', 'b', 5, phases=(phase(down=True),))
+    ops, events = calendar(
+        Counts('a', 1, [(set('gb'), 1)]),
+        [plan('os', [work], (Row(start=3, end=9, period=None),))],
+        policy(0, respect=(0,)),
+    )
+    ops.advance(Fraction(0), (Fault('a', 3),))
+    ops.advance(Fraction(3), ())
+    assert [e.instant for e in events if e.kind == 'task_start'] == [3]
+
+
+@pytest.mark.parametrize('delay', [0, 3, 5])
+def test_health_at_the_handover_keeps_the_original_deadline(delay):
+    work = task('os', 'b', 5, phases=(phase(down=True),))
+    ops, events = calendar(
+        Counts('ab', 2),
+        [plan('os', [work], (Row(start=3, end=9, period=None),))],
+        policy(delay),
+    )
+    for t in (0, 3, 5, 8):
+        ops.advance(Fraction(t), (Fault('a', 3),) if not t else ())
+    assert [(e.instant, e.kind) for e in events if e.kind.startswith('health_')] == [
+        (0, 'health_broken'),
+        (delay, 'health_phase'),
+        (8, 'health_restored'),
+        (8, 'health_end'),
+    ]
