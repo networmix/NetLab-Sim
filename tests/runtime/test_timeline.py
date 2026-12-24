@@ -313,6 +313,22 @@ class TestRetention:
         assert tl.snapshot_at(10) is not None
         assert len(tl.records) == len(set(r.seq for r in tl.records))
 
+    def test_history_over_its_limit_is_dropped_in_blocks(self):
+        # One record more than the limit does not pay for a cut. 64 do.
+        net, _ = build_diamond()
+        sim = Simulation(Environment(), net, keep_records=1, keep_events=0)
+        sizes = []
+        sim.timeline.on_record.append(
+            lambda record, events: sizes.append(len(sim.timeline.records))
+        )
+        link = net.links[LINK]
+        for at in range(1, 101):
+            sim.at(at, link.fail if at % 2 else link.restore)
+        sim.run_until(101)
+        assert max(sizes) == 1 + 64
+        assert sizes[sizes.index(65) + 1] == 2
+        assert sim.timeline.dropped_records % 64 == 0
+
     def test_extract_can_be_disabled(self):
         net, R, sim = flap(extract_events=False)
         tl = sim.timeline
