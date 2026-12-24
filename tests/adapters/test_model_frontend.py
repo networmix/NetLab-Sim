@@ -10,6 +10,7 @@ import sys
 import tomllib
 from dataclasses import replace
 from fractions import Fraction
+from importlib import import_module
 from importlib.metadata import version
 from importlib.util import find_spec
 from pathlib import Path
@@ -30,43 +31,59 @@ requires_netgraph = pytest.mark.skipif(
 )
 
 
-def install(directory, name, version, *requires):
-    info = directory / f'{name}-{version}.dist-info'
+def install(site, module, version, *requires, files=True, record=True):
+    """Lay out what pip leaves of a wheel, with a link to the package under test."""
+    info = site / f'{module}-{version}.dist-info'
     info.mkdir()
+    name = module.replace('_', '-')
     lines = ['Metadata-Version: 2.4', f'Name: {name}', f'Version: {version}']
     lines += [f'Requires-Dist: {requirement}' for requirement in requires]
     (info / 'METADATA').write_text('\n'.join(lines) + '\n')
+    if record:
+        (info / 'RECORD').write_text(f'{module}/__init__.py,,\n')
+    if files:
+        (site / module).symlink_to(Path(import_module(module).__file__).parent)
+
+
+NEEDED = 'netlab-model<0.8,>=0.7.2; extra == "model"'
+RUFF = 'ruff==0.11.13; extra == "dev"'
+
+
+@pytest.mark.parametrize('version', ['0.6.9', '0.7.1', '0.8', '0.8.0', '0.10.0'])
+def test_run_refuses_a_model_of_another_version(monkeypatch, tmp_path, version):
+    install(tmp_path, 'netlab_sim', '0.99.0', NEEDED, RUFF)
+    install(tmp_path, 'netlab_model', version)
+    monkeypatch.syspath_prepend(tmp_path)
+    with pytest.raises(ValueError) as caught:
+        # The request of another Model can lack any field, so none is read before.
+        run(object())
+    assert str(caught.value) == (
+        'NetLab-Sim 0.99.0 requires NetLab-Model >=0.7.2,<0.8, and '
+        f"{version} is installed. Run `pip install 'netlab-sim[model]'`"
+    )
 
 
 @pytest.mark.parametrize(
-    'version, accepted',
+    'version, needed, sim_layout, model_layout',
     [
-        ('0.6.9', False),
-        ('0.7.1', False),
-        ('0.7.2', True),
-        ('0.7.2.dev3', True),  # A build made before the release it leads to.
-        ('0.7.10', True),
-        ('0.8', False),
-        ('0.8.0', False),
-        ('0.10.0', False),
+        ('0.7.2', NEEDED, {}, {}),
+        ('0.7.2.dev3', NEEDED, {}, {}),  # A build before the release it leads to.
+        ('0.7.10', NEEDED, {}, {}),
+        # The metadata is not that of the code that runs, as with a source tree.
+        ('0.6.9', NEEDED, {'files': False}, {}),
+        ('0.6.9', NEEDED, {}, {'files': False}),
+        ('0.6.9', NEEDED, {}, {'record': False}),
+        ('0.6.9', RUFF, {}, {}),
     ],
 )
-def test_run_checks_the_version_of_the_model(monkeypatch, tmp_path, version, accepted):
-    needed = 'netlab-model<0.8,>=0.7.2; extra == "model"'
-    install(tmp_path, 'netlab_sim', '0.99.0', needed, 'ruff==0.11.13; extra == "dev"')
-    install(tmp_path, 'netlab_model', version)
+def test_run_takes_a_model_of_a_fitting_or_unknown_version(
+    monkeypatch, tmp_path, version, needed, sim_layout, model_layout
+):
+    install(tmp_path, 'netlab_sim', '0.99.0', needed, **sim_layout)
+    install(tmp_path, 'netlab_model', version, **model_layout)
     monkeypatch.syspath_prepend(tmp_path)
-    # The request of another Model can lack any field, so none is read before.
-    expected = (
-        'run expects a NetLab-Sim time request'
-        if accepted
-        else 'NetLab-Sim 0.99.0 requires NetLab-Model >=0.7.2,<0.8, and '
-        f"{version} is installed. Run `pip install 'netlab-sim[model]'`"
-    )
-    request = SimpleNamespace(solver='ngraph') if accepted else object()
-    with pytest.raises(ValueError) as caught:
-        run(request)
-    assert str(caught.value) == expected
+    with pytest.raises(ValueError, match='run expects a NetLab-Sim time request'):
+        run(SimpleNamespace(solver='ngraph'))
 
 
 def test_the_bounds_of_the_model_have_the_form_that_run_reads():
