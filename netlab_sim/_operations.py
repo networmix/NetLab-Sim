@@ -1,0 +1,498 @@
+"""Advance bound maintenance and group health on the same model clock.
+
+The operator's forecast uses the same phase, health and limit transitions as
+the live calendar. It freezes current faults and cannot start another job.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable, Mapping, Sequence
+from copy import copy
+from dataclasses import dataclass, replace
+from fractions import Fraction
+from itertools import takewhile
+
+import netlab_model as nm  # pyright: ignore[reportMissingImports]
+
+from netlab_sim._runtime.admission import Ticket, admit, opening
+from netlab_sim._runtime.health import HealthClock
+
+
+@dataclass(frozen=True, slots=True)
+class GateRequest:
+    """Distinct projected cases with their first instant in model units."""
+
+    questions: tuple[str, ...]
+    time: Fraction
+    case: nm.EffectiveTimeCase
+    admitted: tuple[nm.TimedTask, ...]
+    candidate: nm.TimedTask
+    states: tuple[tuple[Fraction, nm.EffectiveTimeCase], ...]
+
+
+Gate = Callable[[GateRequest], nm.GateResult]
+
+
+class CallbackError(Exception):
+    """Keep callback errors out of the run's stop and adapter-refusal paths."""
+
+    def __init__(self, original: Exception) -> None:
+        self.original = original
+
+
+class GateStopped(RuntimeError):
+    def __init__(self, reason: Mapping[str, nm.RecordValue]) -> None:
+        self.reason = reason
+
+
+@dataclass(frozen=True, slots=True)
+class Action:
+    instant: Fraction
+    kind: str
+    identity: tuple
+    phase: int | None = None
+    reason: nm.RecordValue | None = None
+    breaches: tuple[dict[str, nm.RecordValue], ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class _Running:
+    start: Fraction
+    phase: int
+    committed: bool
+
+
+def _reading(breach: nm.Breach) -> dict[str, nm.RecordValue]:
+    return dict(
+        bound=breach.bound, index=breach.index, value=breach.value, limit=breach.limit
+    )
+
+
+def _copy_record(value: nm.RecordValue) -> nm.RecordValue:
+    if isinstance(value, Mapping):
+        return {key: _copy_record(item) for key, item in value.items()}
+    if isinstance(value, Sequence) and not isinstance(value, str):
+        return tuple(_copy_record(item) for item in value)
+    return value
+
+
+class Operations:
+    """The first keys index health groups. The rest identify individual jobs."""
+
+    def __init__(
+        self,
+        time: nm.TimeRequest,
+        resolver: nm.TimeCaseResolver,
+        alone: tuple | None,
+        gate: Gate | None,
+        emit: Callable[[Action], None],
+    ):
+        self.time = time
+        self.resolver = resolver
+        self.alone = alone is not None
+        self.gate = gate
+        self.emit = emit
+        self.history: dict[int, list[Action]] = {}
+        self.now = Fraction(0)
+        self.active: tuple[nm.TimedFault, ...] = ()
+        self.clocks = [HealthClock() for _ in time.groups]
+        self.plans: dict[int, nm.TimedPlan] = {}
+        self.tasks: dict[int, nm.TimedTask] = {}
+        for plan in time.maintenance:
+            for task in plan.tasks:
+                if alone is None or task.identity == alone:
+                    key = len(self.clocks) + len(self.tasks)
+                    self.tasks[key] = task
+                    self.plans[key] = plan
+        self.pending = set(self.tasks)
+        self.running: dict[int, _Running] = {}
+        self.ready: dict[int, Fraction] = {}
+        self.last_wait: dict[int, nm.RecordValue] = {}
+        self.wake: Fraction | None = None
+        self.forecast = False
+
+    def _identity(self, key: int) -> tuple:
+        return (
+            self.tasks[key].identity
+            if key in self.tasks
+            else self.time.groups[key].identity
+        )
+
+    def _record(
+        self,
+        key: int,
+        kind: str,
+        *,
+        phase: int | None = None,
+        reason: nm.RecordValue | None = None,
+        breaches=(),
+    ) -> None:
+        if not self.forecast:
+            event = Action(self.now, kind, self._identity(key), phase, reason, breaches)
+            if kind not in ('task_wait', 'health_wait'):
+                self.history.setdefault(key, []).append(event)
+            self.emit(event)
+
+    def _schedule(self, instant: Fraction) -> None:
+        if instant > self.now and (self.wake is None or instant < self.wake):
+            self.wake = instant
+
+    def _work(self):
+        return tuple((self.tasks[k], r.phase) for k, r in self.running.items())
+
+    def _drains(self):
+        return tuple(
+            (self.time.groups[i], c.phase)
+            for i, c in enumerate(self.clocks)
+            if c.started is not None
+        )
+
+    def case(self) -> nm.EffectiveTimeCase:
+        return self.resolver.resolve(
+            self.active, tasks=self._work(), drains=self._drains()
+        )
+
+    def _health(self) -> None:
+        if not self.clocks:
+            return
+        readings = self.resolver.broken(self.active, self._work())
+        for i, (clock, broken) in enumerate(zip(self.clocks, readings, strict=True)):
+            if bool(broken) != bool(clock.broken):
+                self._record(
+                    i,
+                    'health_broken' if broken else 'health_restored',
+                    breaches=tuple(map(_reading, broken)),
+                )
+            clock.observe(self.now, tuple(range(len(broken))))
+            if not broken:
+                self.last_wait.pop(i, None)
+        for i, c in enumerate(self.clocks):
+            if (
+                c.recovered is not None
+                and c.recovered + self._policy(i).hold <= self.now
+            ):
+                c.release()
+                self._record(i, 'health_end')
+
+    def _policy(self, i: int):
+        return self.time.health[self.time.groups[i].policy]
+
+    def _reactions(self) -> list[Ticket]:
+        tickets = []
+        for i, clock in enumerate(self.clocks):
+            policy = self._policy(i)
+            phases = policy.phases
+            if not phases:
+                continue
+            while True:
+                offset = (
+                    phases[clock.phase + 1].after
+                    if clock.phase + 1 < len(phases)
+                    else None
+                )
+                due = clock.deadline(policy.for_time, policy.hold, offset)
+                if due is None:
+                    break
+                if due > self.now:
+                    self._schedule(Fraction(due))
+                    break
+                if clock.started is None:
+                    tickets.append(self._ticket(i, Fraction(due)))
+                    break
+                clock.phase += 1
+                self._record(i, 'health_phase', phase=clock.phase)
+        return tickets
+
+    def _ticket(self, key: int, ready: Fraction) -> Ticket:
+        rank = (self.tasks[key] if key in self.tasks else self.time.groups[key]).rank
+        return Ticket(key, ready, tuple(takewhile(lambda part: part is not None, rank)))
+
+    def _jobs(self, returned: set[int]) -> list[Ticket]:
+        tickets = []
+        for k in sorted(
+            self.pending - returned, key=lambda k: nm.task_order(self.tasks[k].identity)
+        ):
+            task = self.tasks[k]
+            windows = self.plans[k].windows
+            if windows is not None and not self.alone:
+                at = min(
+                    (
+                        start
+                        for w in windows
+                        if (
+                            start := opening(
+                                self.now,
+                                Fraction(task.duration),
+                                Fraction(w.start),
+                                Fraction(w.end),
+                                None if w.period is None else Fraction(w.period),
+                            )
+                        )
+                        is not None
+                    ),
+                    default=None,
+                )
+                if at != self.now:
+                    if at is not None:
+                        self._schedule(at)
+                    self._wait(k, {'kind': 'windows'})
+                    continue
+            tickets.append(self._ticket(k, self.ready.setdefault(k, self.now)))
+        return tickets
+
+    def _limit(self, k: int) -> nm.RecordValue | None:
+        if not self.time.limits or (self.alone and k in self.tasks):
+            return None
+        limits = (
+            range(len(self.time.limits)) if k in self.tasks else self._policy(k).respect
+        )
+        if not limits:
+            return None
+        jobs, drains = self._work(), self._drains()
+        usage = self.resolver.usage(self.active, jobs, drains)
+        if k in self.tasks:
+            jobs += ((self.tasks[k], 0),)
+        else:
+            drains += ((self.time.groups[k], 0),)
+        proposed = self.resolver.usage(self.active, jobs, drains)
+        for index in limits:
+            limit = self.time.limits[index]
+            if proposed[index] > max(limit.count, usage[index]):
+                return dict(
+                    kind='limits',
+                    domain=limit.domain,
+                    of=limit.kind,
+                    limit=limit.count,
+                    usage=usage[index],
+                )
+        return None
+
+    def _denied(self, k: int) -> nm.RecordValue | None:
+        reason = self._limit(k)
+        if reason or k not in self.tasks or self.alone:
+            return reason
+        return self._audit(k)
+
+    def _start(self, k: int) -> None:
+        self.last_wait.pop(k, None)
+        if k in self.tasks:
+            self.pending.remove(k)
+            task = self.tasks[k]
+            self.running[k] = _Running(self.now, 0, task.phases[0].down)
+            self._record(k, 'task_start')
+        else:
+            self.clocks[k].start(self.now)
+            self._record(k, 'health_phase', phase=0)
+
+    def _wait(self, k: int, reason: nm.RecordValue) -> None:
+        if self.last_wait.get(k) != reason:
+            self.last_wait[k] = reason
+            self._record(
+                k, 'task_wait' if k in self.tasks else 'health_wait', reason=reason
+            )
+
+    def _advance_work(self) -> set[int]:
+        returned = set()
+        for k, run in tuple(self.running.items()):
+            if run.start + self.tasks[k].duration <= self.now:
+                del self.running[k]
+                self._record(k, 'task_end')
+        for k, run in tuple(self.running.items()):
+            phases = self.tasks[k].phases
+            index = run.phase + 1
+            if index >= len(phases) or run.start + phases[index].after > self.now:
+                continue
+            down = phases[index].down
+            if down and not run.committed and not self.forecast and not self.alone:
+                reason = self._audit(k)
+                if reason:
+                    del self.running[k]
+                    self.pending.add(k)
+                    returned.add(k)
+                    self.last_wait[k] = reason
+                    self._record(k, 'task_return', reason=reason)
+                    continue
+            self.running[k] = _Running(run.start, index, run.committed or down)
+            self._record(k, 'task_phase', phase=index)
+        return returned
+
+    def advance(
+        self, now: Fraction, active: tuple[nm.TimedFault, ...]
+    ) -> Fraction | None:
+        self.now, self.active = now, active
+        self.wake = None
+        returned = self._advance_work()
+        self._health()
+        queue = self._reactions()
+        if not self.forecast:
+            queue.extend(self._jobs(returned))
+        if queue:
+            admit(queue, self._denied, self._start, self._wait)
+            # A first phase can take a member down immediately. A drain
+            # never changes the reading, so this second pass suffices.
+            self._health()
+            added = self._reactions()
+            if added:
+                admit(added, self._limit, self._start, self._wait)
+                self._reactions()
+        for k, run in self.running.items():
+            task = self.tasks[k]
+            index = run.phase + 1
+            self._schedule(
+                run.start
+                + (
+                    task.phases[index].after
+                    if index < len(task.phases)
+                    else task.duration
+                )
+            )
+        return self.wake
+
+    def _audit(self, key: int) -> nm.RecordValue | None:
+        works = (*self.running, key) if key not in self.running else tuple(self.running)
+        questions = {q for k in works for q in self.plans[k].gate}
+        watched = set()
+        for k in works:
+            policies = self.plans[k].gate_policies
+            if policies:
+                watched.update(
+                    i
+                    for i in self.resolver.touched(self.tasks[k], self.active)
+                    if self.time.groups[i].policy in policies
+                )
+        if not questions and not watched:
+            return None
+
+        trial = copy(self)
+        trial.forecast = True
+        trial.running = self.running.copy()
+        trial.pending = self.pending.copy()
+        trial.last_wait = self.last_wait.copy()
+        trial.clocks = [copy(c) for c in self.clocks]
+        horizon = Fraction(self.time.horizon)
+        trial.active = tuple(replace(f, end=horizon) for f in self.active)
+        before = trial.case()
+        if key not in trial.running:
+            trial._start(key)
+        instant: Fraction | None = self.now
+        states = []
+        while instant is not None:
+            if instant > horizon:
+                return {'kind': 'horizon', 'at': instant}
+            wake = trial.advance(instant, trial.active)
+            if watched:
+                broken = self.resolver.broken(trial.active, trial._work())
+                for i in sorted(watched):
+                    if broken[i]:
+                        group = self.time.groups[i]
+                        return dict(
+                            kind='health',
+                            policy=self._policy(i).name,
+                            group=group.identity,
+                            at=instant,
+                            **_reading(broken[i][0]),
+                        )
+            if questions:
+                case = trial.case()
+                if not any(prev == case for _, prev in states):
+                    states.append((instant, case))
+            instant = wake
+        if questions:
+            assert self.gate is not None
+            return self._check(
+                GateRequest(
+                    tuple(sorted(questions, key=nm.address_order)),
+                    self.now,
+                    before,
+                    tuple(self.tasks[k] for k in self.running),
+                    self.tasks[key],
+                    tuple(states),
+                )
+            )
+        return None
+
+    def _check(self, request: GateRequest) -> nm.RecordValue | None:
+        assert self.gate is not None
+        try:
+            checks = self.gate(request)
+        except Exception as error:
+            raise CallbackError(error) from error
+        if not isinstance(checks, tuple):
+            raise TypeError(
+                f'gate {request.questions!r} must return a GateResult tuple'
+            )
+        if not checks:
+            return None
+        for check in checks:
+            if check['question'] not in request.questions:
+                raise ValueError(
+                    f'gate callback reported unrequested question {check["question"]!r}'
+                )
+            if check.get('at') not in {t for t, _ in request.states}:
+                raise ValueError('gate check must identify a projected instant')
+        reason = {k: _copy_record(v) for k, v in nm.gate_reason(checks).items()}
+        if any('kind' in check for check in checks):
+            raise GateStopped(reason)
+        return reason
+
+    def _intervals(self, key: int, end: Fraction, begin: str, finish: str) -> tuple:
+        intervals = []
+        opened = None
+        for row in self.history.get(key, ()):
+            if row.instant >= end:
+                break
+            if row.kind in (begin, finish):
+                if opened is not None and row.instant > opened.instant:
+                    intervals.append((opened.instant, row.instant, opened.phase))
+                opened = row if row.kind == begin else None
+        if opened is not None:
+            intervals.append((opened.instant, end, opened.phase))
+        return tuple(intervals)
+
+    def outcomes(self, end: Fraction):
+        """A last phase can complete at the excluded right edge without an event."""
+        for key, task in self.tasks.items():
+            status = 'task_never_started'
+            finish = None
+            for event in self.history.get(key, ()):
+                if event.instant >= end:
+                    break
+                if event.kind == 'task_start':
+                    status = 'task_still_running'
+                    finish = event.instant + task.duration
+                elif event.kind == 'task_return':
+                    finish = None
+            if finish is not None and finish <= end:
+                status = 'complete'
+            yield task, status, finish
+
+    def summary(self, end: Fraction) -> tuple[tuple[dict, ...], tuple[dict, ...]]:
+        health = tuple(
+            dict(
+                group=group.identity,
+                broken=tuple(
+                    (a, b)
+                    for a, b, _ in self._intervals(
+                        i, end, 'health_broken', 'health_restored'
+                    )
+                ),
+                drained=self._intervals(i, end, 'health_phase', 'health_end'),
+            )
+            for i, group in enumerate(self.time.groups)
+        )
+        plans: dict[str, dict] = {}
+        for task, status, finish in self.outcomes(end):
+            name = task.identity[0]
+            row = plans.setdefault(
+                name, dict(plan=name, done=0, not_started=0, not_finished=0, end=0)
+            )
+            if status == 'complete':
+                row['done'] += 1
+                if row['end'] is not None:
+                    row['end'] = max(row['end'], finish)
+            else:
+                row[
+                    'not_started' if status == 'task_never_started' else 'not_finished'
+                ] += 1
+                row['end'] = None
+        return health, tuple(plans.values())

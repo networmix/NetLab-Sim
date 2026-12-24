@@ -1,0 +1,276 @@
+"""Calendar tests use a counting resolver, independent of topology and forwarding."""
+
+from dataclasses import dataclass
+from fractions import Fraction
+from types import SimpleNamespace as Row
+
+import pytest
+
+pytest.importorskip('netlab_model')
+from netlab_sim._operations import Operations  # noqa: E402
+
+
+def phase(after=0, down=False):
+    return Row(after=after, down=down)
+
+
+def task(plan, member, duration, rank=(), phases=None):
+    return Row(
+        identity=(plan, 'nodes', member),
+        duration=duration,
+        rank=rank,
+        phases=phases or (phase(),),
+    )
+
+
+def plan(name, tasks, windows=None, gate=(), policies=()):
+    return Row(
+        name=name, tasks=tasks, windows=windows, gate=gate, gate_policies=policies
+    )
+
+
+@dataclass(frozen=True)
+class Fault:
+    member: str
+    end: int
+
+
+class Counts:
+    def __init__(self, members=(), minimum=0, limits=()):
+        self.members = set(members)
+        self.minimum = minimum
+        self.limits = limits
+
+    def usage(self, active, tasks, drains):
+        occupied = {x.member for x in active}
+        occupied.update(x.identity[2] for x, _ in (*tasks, *drains))
+        return tuple(len(s & occupied) for s in self.limits)
+
+    def broken(self, active, tasks):
+        down = {x.member for x in active}
+        down.update(t.identity[2] for t, p in tasks if t.phases[p].down)
+        up = len(self.members - down)
+        return (
+            (Row(bound='min_up', index=0, value=up, limit=self.minimum),)
+            if up < self.minimum
+            else (),
+        )
+
+    def touched(self, t, active):
+        return (
+            (0,) if t.identity[2] in self.members - {a.member for a in active} else ()
+        )
+
+    def resolve(self, active, *, tasks, drains):
+        return (
+            tuple(active),
+            tuple((t.identity[2], p) for t, p in tasks),
+            tuple((g.identity[2], p) for g, p in drains),
+        )
+
+
+def calendar(resolver, plans=(), health=None, gate=None, horizon=100):
+    policies = () if health is None else (health,)
+    groups = (
+        ()
+        if not policies
+        else (Row(identity=('auto', 'nodes', 'g'), policy=0, rank=()),)
+    )
+    time = Row(
+        maintenance=plans,
+        health=policies,
+        groups=groups,
+        limits=tuple(
+            Row(domain=str(i), kind='nodes', count=cap)
+            for i, (_, cap) in enumerate(resolver.limits)
+        ),
+        horizon=horizon,
+    )
+    resolver.limits = tuple(s for s, _ in resolver.limits)
+    events = []
+    ops = Operations(time, resolver, None, gate, events.append)
+    return ops, events
+
+
+def policy(delay=5, hold=0, phases=None, respect=()):
+    return Row(
+        name='auto',
+        groups=(0,),
+        for_time=delay,
+        hold=hold,
+        phases=(phase(),) if phases is None else phases,
+        respect=respect,
+    )
+
+
+def test_health_hold_escalation_and_summary():
+    ops, events = calendar(Counts('ab', 2), health=policy(5, 2, (phase(), phase(3))))
+    for t, members in [
+        (1, 'a'),
+        (4, 'b'),
+        (6, 'b'),
+        (9, 'b'),
+        (10, ''),
+        (11, 'a'),
+        (12, ''),
+        (14, ''),
+    ]:
+        ops.advance(Fraction(t), tuple(Fault(n, 100) for n in members))
+    assert [(e.instant, e.kind) for e in events] == [
+        (1, 'health_broken'),
+        (6, 'health_phase'),
+        (9, 'health_phase'),
+        (10, 'health_restored'),
+        (11, 'health_broken'),
+        (12, 'health_restored'),
+        (14, 'health_end'),
+    ]
+    assert events[0].breaches == (
+        {'bound': 'min_up', 'index': 0, 'value': 1, 'limit': 2},
+    )
+    assert events[2].phase == 1
+
+
+def test_audit_sees_due_reaction_and_recovery_but_not_sampled_repair():
+    calls = []
+
+    def gate(call):
+        calls.append(call)
+        return ()
+
+    jobs = [task('os', 'a', 9, phases=(phase(0, True), phase(8)))]
+    ops, _ = calendar(
+        Counts('ab', 2), [plan('os', jobs, gate=('safe',))], policy(5, 2), gate
+    )
+    ops.advance(Fraction(0), (Fault('x', 3),))
+    (call,) = calls
+    assert [t for t, _ in call.states] == [0, 5, 8, 9, 10]
+    assert [s[2] for _, s in call.states] == [
+        (),
+        (('g', 0),),
+        (('g', 0),),
+        (('g', 0),),
+        (),
+    ]
+    assert call.case[0][0].end == 100
+    assert all(s[0][0].end == 100 for _, s in call.states)
+
+
+def test_task_return_on_new_failure_and_retry_at_repair():
+    jobs = [task('os', 'a', 9, phases=(phase(), phase(2, True), phase(8)))]
+    ops, events = calendar(
+        Counts('ab', 1), [plan('os', jobs, policies=(0,))], policy(phases=())
+    )
+    for t in (0, 1, 2, 5, 7, 9, 13, 14):
+        ops.advance(Fraction(t), (Fault('b', 14),) if 1 <= t < 5 or 9 <= t < 14 else ())
+    assert [(e.instant, e.kind) for e in events if e.kind.startswith('task')] == [
+        (0, 'task_start'),
+        (2, 'task_return'),
+        (5, 'task_start'),
+        (7, 'task_phase'),
+        (13, 'task_phase'),
+        (14, 'task_end'),
+    ]
+
+
+def test_nightly_rollout_with_two_plans_and_shared_limit():
+    window = Row(start=0, end=3600, period=86400)
+    plans = [plan(n, [task(n, n, 3600, (i,))], (window,)) for i, n in enumerate('ab')]
+    ops, events = calendar(Counts(limits=[(set('ab'), 1)]), plans, horizon=90001)
+    now = Fraction(0)
+    while now is not None:
+        now = ops.advance(now, ())
+    assert [(e.instant, e.kind) for e in events if e.kind != 'task_wait'] == [
+        (0, 'task_start'),
+        (3600, 'task_end'),
+        (86400, 'task_start'),
+        (90000, 'task_end'),
+    ]
+
+
+def test_horizon_includes_delayed_return_and_unaffected_work_can_start():
+    first = task('os', 'a', 8, rank=(1,), phases=(phase(0, True),))
+    second = task('os', 'c', 8, rank=(2,))
+    ops, events = calendar(
+        Counts('ab', 2),
+        [plan('os', [first, second], policies=(0,))],
+        policy(5, 3),
+        horizon=10,
+    )
+    ops.advance(Fraction(0), ())
+    assert events[0].reason['kind'] == 'health'
+    assert events[1].kind == 'task_start'
+    ops, events = calendar(
+        Counts('ab', 2),
+        [plan('os', [first], gate=('check',))],
+        policy(5, 3),
+        horizon=10,
+    )
+    ops.advance(Fraction(0), ())
+    assert events[0].reason == {'kind': 'horizon', 'at': 11}
+
+
+def test_gate_return_for_wrong_question_is_an_error():
+    t = task('os', 'a', 5)
+    ops, _ = calendar(
+        Counts(),
+        [plan('os', [t], gate=('check',))],
+        gate=lambda _: ({'question': 'other'},),
+    )
+    with pytest.raises(ValueError, match='unrequested'):
+        ops.advance(Fraction(0), ())
+
+
+def test_complete_factory_in_twenty_batches_if_the_gate_holds():
+    # 40 leaves, 20 spines, disjoint selectors sharing the same five pod caps.
+    jobs = [[], []]
+    pods = [set() for _ in range(5)]
+    leaves = set()
+    for tier, width in enumerate((8, 4)):
+        for slot in range(width):
+            for pod in range(5):
+                name = f'n{tier}-{slot}-{pod}'
+                jobs[tier].append(
+                    task(
+                        str(tier),
+                        name,
+                        2400,
+                        (tier, slot, pod),
+                        (phase(), phase(600, True), phase(2280)),
+                    )
+                )
+                pods[pod].add(name)
+                if not tier:
+                    leaves.add(name)
+    calendar_limits = [(pod, 1) for pod in pods] + [(leaves, 2)]
+    window = Row(start=0, end=14400, period=86400)
+    plans = [plan(str(i), work, (window,)) for i, work in enumerate(jobs)]
+    ops, events = calendar(Counts(limits=calendar_limits), plans, horizon=604800)
+    now = Fraction(0)
+    while now is not None:
+        now = ops.advance(now, ())
+    ends = [event.instant for event in events if event.kind == 'task_end']
+    assert len(ends) == 60
+    assert len(set(ends)) == 20
+    assert max(ends) == 264000
+
+
+def test_summary_clips_at_coverage_and_counts_a_finish_at_the_horizon():
+    jobs = [
+        task('os', 'a', 6, rank=(1,)),
+        task('os', 'b', 7, rank=(2,)),
+        task('os', 'c', 7, rank=(3,)),
+    ]
+    ops, _ = calendar(
+        Counts('x', 1, [(set('abc'), 2)]), [plan('os', jobs)], policy(1, 2), horizon=6
+    )
+    for t in (0, 1, 3):
+        ops.advance(Fraction(t), (Fault('x', 100),))
+    health, tasks = ops.summary(Fraction(6))
+    assert health == (
+        {'group': ('auto', 'nodes', 'g'), 'broken': ((0, 6),), 'drained': ((1, 6, 0),)},
+    )
+    assert tasks == (
+        {'plan': 'os', 'done': 1, 'not_started': 1, 'not_finished': 1, 'end': None},
+    )
+    assert ops.summary(Fraction(1))[0][0]['drained'] == ()
