@@ -428,7 +428,7 @@ def test_imports_keep_the_clock_and_work_rules_independent_of_the_network():
         '_resources': {'_core'},
         '_changes': {'_core'},
         '_admission': set(),
-        '_campaigns': set(),
+        '_campaigns': {'_core'},
         '_health': {'_core'},
         '_operations': {'_admission', '_campaigns', '_health', 'netlab_model'},
         '_model': {'_model', '_core', '_exceptions'},

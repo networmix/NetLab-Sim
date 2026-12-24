@@ -5,6 +5,8 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from fractions import Fraction
 
+from netlab_sim._core import SimTime, held
+
 
 @dataclass(slots=True)
 class _Clock:
@@ -12,8 +14,8 @@ class _Clock:
     closed: bool = False
     displaced: bool = False
     finished: bool = False
-    good: Fraction | None = None
-    sick: Fraction | None = None
+    good: SimTime | None = None
+    sick: SimTime | None = None
     reported: tuple[frozenset[int], int] | None = None
     lost: set[int] = field(default_factory=set)
     affected: set[int] = field(default_factory=set)
@@ -114,18 +116,15 @@ class Campaigns:
         if not targets and not clock.displaced:
             clock.displaced = True
             clock.finished = False
-            clock.good = None
             emit(k, 'displaced')
         sick = ill > (1 - stage.done) * total
         if sick and clock.reported != (affected, total):
-            if clock.sick is None:
-                clock.sick = now
             clock.reported = affected, total
             emit(k, 'sick', ill=ill, of=total, targets=tuple(sorted(affected)))
         elif not sick and clock.sick is not None:
-            clock.sick = None
             clock.reported = None
             emit(k, 'well')
+        clock.sick = held(clock.sick, now, sick)
         if clock.sick is not None and stage.rollback is not None:
             due = clock.sick + Fraction(stage.rollback.after)
             if due <= now:
@@ -133,11 +132,10 @@ class Campaigns:
                 emit(k, 'closed', stage=clock.stage)
                 return True
             schedule(due)
-        if clock.finished or not targets or healthy < stage.done * total:
-            clock.good = None
-            return False
+        good = bool(targets) and healthy >= stage.done * total
+        clock.good = held(clock.good, now, good and not clock.finished)
         if clock.good is None:
-            clock.good = now
+            return False
         due = clock.good + Fraction(stage.hold)
         if due > now:
             schedule(due)

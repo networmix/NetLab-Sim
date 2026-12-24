@@ -769,6 +769,16 @@ class Environment:
 # ---------------------------------------------------------------------------
 
 
+def held(since: SimTime | None, now: SimTime, holds: bool) -> SimTime | None:
+    """When a condition began to hold without a break, or None if it does not.
+
+    *since* is the answer at the previous look.
+    """
+    if not holds:
+        return None
+    return now if since is None else since
+
+
 def _copy_exception(exc: BaseException) -> BaseException:
     """Create a copy of *exc* with a fresh traceback.
 

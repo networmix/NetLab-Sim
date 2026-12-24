@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from netlab_sim._core import SimTime
+from netlab_sim._core import SimTime, held
 
 
 @dataclass(slots=True)
@@ -22,14 +22,9 @@ class HealthClock:
     phase: int = 0
 
     def observe(self, now: SimTime, broken: tuple[int, ...]) -> None:
-        if broken:
-            if not self.broken:
-                self.since = now
-            self.recovered = None
-        elif self.broken:
-            self.since = None
-            if self.started is not None:
-                self.recovered = now
+        self.since = held(self.since, now, bool(broken))
+        started = self.started is not None
+        self.recovered = held(self.recovered, now, started and not broken)
         self.broken = broken
 
     def start(self, now: SimTime) -> None:
