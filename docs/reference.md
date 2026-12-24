@@ -491,12 +491,12 @@ interval starts only where the network or its placement changes.
 ### Coverage and convergence
 
 The horizon is exclusive. An event precisely there contributes no loss,
-peak or convergence. Convergence starts at the last model event or
-forwarding change within coverage, whichever is later. If neither occurs,
-the interval starts at zero. A model event that changes no forwarding,
-such as a backup link coming back, still restarts the interval. Table
-captures and end-of-coverage reports do not restart it. The
-interval must have positive duration and last at least the question's
+peak or convergence. Convergence starts at the last forwarding change
+or model event within coverage, excluding scheduled changes in demand,
+table captures and end-of-coverage reports. If neither occurs, the
+interval starts at zero. A backup link coming back restarts the interval
+even if forwarding stays the same. The interval must have positive
+duration and last at least the question's
 `quiet_time` (0 when omitted), which the run record repeats. A run whose
 last change is at 50 ms of a 100 ms horizon converges at 50 ms under
 `quiet_time: 50` and not under `quiet_time: 51`; one whose idle backup link
