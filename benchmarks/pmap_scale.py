@@ -1,8 +1,8 @@
 """Persistent map benchmark. Use one interpreter for all three runs.
 
-Use --repo to select a checkout and --label to identify its results.
-The repo argument takes precedence over editable installs. No benchmark plugin
-or coverage instrumentation is involved; construction is outside the timers.
+Run the driver of each revision in its own checkout; --label names its results.
+That checkout takes precedence over editable installs. No benchmark plugin or
+coverage instrumentation is involved; construction is outside the timers.
 """
 
 from __future__ import annotations
@@ -17,6 +17,7 @@ import statistics
 import sys
 import time
 import tracemalloc
+from pathlib import Path
 
 
 def timed(fn, count, rounds=7):
@@ -37,11 +38,10 @@ def timed(fn, count, rounds=7):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--repo', default=os.getcwd())
     parser.add_argument('--label', default='candidate')
     parser.add_argument('--shards', type=int, choices=(256, 512))
     args = parser.parse_args()
-    sys.path.insert(0, os.path.abspath(args.repo))
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
     from netlab_sim._model import derive
     from netlab_sim._model.network import Network
