@@ -1,0 +1,243 @@
+"""Campaign ownership and clocks, independent of work admission."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from fractions import Fraction
+
+
+@dataclass(slots=True)
+class _Clock:
+    stage: int = -1
+    closed: bool = False
+    displaced: bool = False
+    finished: bool = False
+    good: Fraction | None = None
+    sick: Fraction | None = None
+    reported: tuple[int, int] | None = None
+    lost: set[int] = field(default_factory=set)
+
+
+class Campaigns:
+    """Track desired values and form one eligible patch per plan and target."""
+
+    def __init__(self, specs, fields, stages):
+        self.specs = specs
+        self.stages = stages
+        self.initial = {
+            (target, f): value
+            for f, column in enumerate(fields)
+            for target, value in enumerate(column.initial)
+        }
+        self.clocks = [_Clock() for _ in self.specs]
+        self.updates = [dict(c.set) for c in specs]
+        self.index = [{t: i for i, t in enumerate(c.targets)} for c in self.specs]
+        # Each route remembers who assigned the work, including a closed
+        # campaign that is rolling back to a different owner.
+        self.routes = {}
+        self.owner = {}
+        self.entry = {}
+        self.patches = {}
+        self.paused = {}
+        self.priority = {}
+
+    def _installed(self, k, target, owner, values):
+        return all(
+            values[target, f] == value
+            for f, value in self.specs[k].set
+            if owner.get((target, f)) == k
+        )
+
+    def _unhealthy(self, k, target, broken):
+        return any(broken[g] for g in self.specs[k].judges[self.index[k][target]])
+
+    def _assign(self, values, broken):
+        owners = {}
+        for k, c in enumerate(self.clocks):
+            if c.stage < 0 or c.closed:
+                continue
+            for t in self.stages[k][c.stage]:
+                for f, _ in self.specs[k].set:
+                    owners[t, f] = k
+        for pair in self.initial:
+            old, new = self.owner.get(pair), owners.get(pair)
+            if old == new:
+                continue
+            t, f = pair
+            if old is not None and not self.clocks[old].closed:
+                retained = any(
+                    owners.get((t, j)) == old for j, _ in self.specs[old].set
+                )
+                if (
+                    not retained
+                    and self._installed(old, t, self.owner, values)
+                    and self._unhealthy(old, t, broken)
+                ):
+                    self.clocks[old].lost.add(t)
+            if new is not None:
+                self.clocks[new].lost.discard(t)
+            value = self.initial[pair] if new is None else self.updates[new][f]
+            if old is not None and self.clocks[old].closed:
+                k = old
+                rollback = self.specs[k].stages[self.clocks[k].stage].rollback
+                plan = rollback.plans[self.index[k][t]]
+            else:
+                assert new is not None
+                k = new
+                stage = self.entry[k, t][0]
+                plan = self.specs[k].stages[stage].plans[self.index[k][t]]
+            assert plan is not None
+            self.routes[pair] = k, plan, value
+        self.owner = owners
+
+    def _open(self, k, emit):
+        c = self.clocks[k]
+        c.stage += 1
+        c.good = c.sick = None
+        for rank, t in enumerate(self.stages[k][c.stage]):
+            self.entry.setdefault((k, t), (c.stage, rank))
+        emit(k, 'stage', stage=c.stage)
+
+    def _judge(self, k, now, values, broken, emit, schedule):
+        clock, spec = self.clocks[k], self.specs[k]
+        stage = spec.stages[clock.stage]
+        targets = {t for (t, _), owner in self.owner.items() if owner == k}
+        active = [t for t in targets if self._installed(k, t, self.owner, values)]
+        ill = sum(self._unhealthy(k, t, broken) for t in active)
+        total = len(targets) + len(clock.lost)
+        healthy = len(active) - ill
+        ill += len(clock.lost)
+        if clock.displaced != (not targets):
+            clock.displaced = not targets
+            clock.finished = False
+            clock.good = None
+            emit(k, 'displaced' if clock.displaced else 'restored')
+        sick = ill > (1 - stage.done) * total
+        if sick and clock.reported != (ill, total):
+            if clock.sick is None:
+                clock.sick = now
+            clock.reported = ill, total
+            emit(k, 'sick', ill=ill, of=total)
+        elif not sick and clock.sick is not None:
+            clock.sick = None
+            clock.reported = None
+            emit(k, 'well')
+        if clock.sick is not None and stage.rollback is not None:
+            due = clock.sick + Fraction(stage.rollback.after)
+            if due <= now:
+                clock.closed = True
+                emit(k, 'closed', stage=clock.stage)
+                return True
+            schedule(due)
+        if clock.finished or not targets or healthy < stage.done * total:
+            clock.good = None
+            return False
+        if clock.good is None:
+            clock.good = now
+        due = clock.good + Fraction(stage.hold)
+        if due > now:
+            schedule(due)
+            return False
+        if clock.stage + 1 < len(spec.stages):
+            self._open(k, emit)
+            return True
+        clock.finished = True
+        emit(k, 'finished', stage=clock.stage)
+        return False
+
+    def _requests(self, values):
+        self.paused.clear()
+        self.priority.clear()
+        wanted = {}
+        for pair, (k, plan, value) in self.routes.items():
+            if values[pair] == value:
+                continue
+            key = plan, pair[0]
+            c = self.clocks[k]
+            if c.sick is not None and not c.closed:
+                self.paused[key] = self.specs[k].name
+                continue
+            wanted.setdefault(key, []).append((pair, value))
+            rank = (self.specs[k].start, k, *self.entry[k, pair[0]])
+            self.priority[key] = min(rank, self.priority.get(key, rank))
+        self.patches = {key: tuple(sorted(patch)) for key, patch in wanted.items()}
+        for key in self.patches:
+            self.paused.pop(key, None)
+
+    def advance(self, now, values, broken, emit):
+        """Settle simultaneous decisions before handing work to the ready queue."""
+        for k, spec in enumerate(self.specs):
+            if spec.start == now and self.clocks[k].stage < 0:
+                self._open(k, emit)
+        while True:
+            self._assign(values, broken)
+            future = [Fraction(s.start) for s in self.specs if s.start > now]
+            changed = False
+            for k, c in enumerate(self.clocks):
+                if c.stage >= 0 and not c.closed:
+                    changed |= self._judge(k, now, values, broken, emit, future.append)
+            if not changed:
+                break
+        self._requests(values)
+        return min(future, default=None)
+
+
+def _matches(fault, fields, values) -> bool:
+    return tuple(values[fault.target, f] for f in fields) in fault.carriers
+
+
+def releases(fault, fields, values) -> bool:
+    """A forecast may remove a match, but cannot predict a repair."""
+    return fault.lasts is None and not _matches(fault, fields, values)
+
+
+class ValueFaults:
+    """One firing per continuous match. A timed repair survives a change of value."""
+
+    def __init__(self, faults, field_count, horizon):
+        self.faults = faults
+        self.fields = range(field_count)
+        self.horizon = horizon
+        self.active = {}
+        self.entered = {}
+
+    def advance(self, now, values):
+        """Return stopped indices, new intervals by index and the next deadline."""
+        ended = []
+        starts = {}
+        future = []
+        for i, fault in enumerate(self.faults):
+            carrier = _matches(fault, self.fields, values)
+            if i in self.active:
+                if fault.lasts is None:
+                    if carrier:
+                        continue
+                elif self.active[i] > now:
+                    future.append(self.active[i])
+                    continue
+                del self.active[i]
+                ended.append(i)
+            if fault.start is not None and now < fault.start:
+                future.append(Fraction(fault.start))
+                continue
+            if not carrier:
+                self.entered.pop(i, None)
+                continue
+            if fault.start is None:
+                due = self.entered.setdefault(i, now) + Fraction(fault.after)
+            elif fault.lasts is not None:
+                due = Fraction(fault.start)
+            else:
+                due = now
+            if due > now:
+                future.append(due)
+            elif due == now and i not in ended:
+                stop = (
+                    self.horizon if fault.lasts is None else now + Fraction(fault.lasts)
+                )
+                if stop > now:
+                    self.active[i] = stop
+                    starts[i] = (now, stop)
+                    if fault.lasts is not None:
+                        future.append(stop)
+        return tuple(ended), starts, min(future, default=None)
