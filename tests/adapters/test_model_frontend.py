@@ -1582,7 +1582,8 @@ def test_time_uses_the_bound_pair_offer_and_split(mocker, rate, scale, amounts):
     )
     model = n.build_model(doc)
     request = n.ask(model, 'time')
-    # The module rounds the decimal offer up once: 14 stays 14, 14.4999... is 15.
+    # NetLab-Model rounds the decimal offer up once: 14 stays 14, 14.4999... is
+    # 15.
     declared = -(-Fraction(str(rate)) * Fraction(str(scale)) // 1)
     assert declared == sum(amounts)
     pairs = request.pairs
@@ -1654,8 +1655,8 @@ def test_drawn_link_process_is_executed_for_each_occurrence_but_not_for_control(
 
 
 def test_drawn_faults_follow_the_document_seed():
-    # The study seed is written in the document; the run takes no seed of
-    # its own, and the module draws each occurrence's faults from it.
+    # The seed of the study is written in the document, and NetLab-Model draws
+    # the faults of each occurrence from it. The run takes no seed of its own.
     doc = model_document(
         ('A-B',),
         horizon=50,
@@ -3216,10 +3217,10 @@ def test_running_gate_sees_a_cause_that_leaves_forwarding_unchanged():
 
 
 def test_cases_handed_to_a_gate_carry_the_producing_model():
-    # Every case the gate sees, the empty one at zero included, is made by
-    # the module and names its model. The module asks on each, and refuses
-    # each nonempty one as the base of another model; the empty state fits
-    # any model.
+    # NetLab-Model makes every case that the gate sees, the empty one at zero
+    # included, and records its model in it. It accepts each as the base of a
+    # question on that model and refuses a nonempty one on another model. The
+    # empty case fits any model.
     doc = rail_document(
         {'spare': {}},
         {},

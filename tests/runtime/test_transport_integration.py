@@ -623,7 +623,7 @@ def test_datagram_fanout_stamps_each_receivers_distinct_generation():
 
 
 def test_default_processing_delay_makes_zero_delay_wire_delivery_future():
-    # Exercise main's new default separately from the dyadic timing fixtures.
+    # The other cases set exact binary delays; this one uses the default.
     config = c.AgentConfig(run_delay=0, listen_ports=(179,))
     sim = bind(
         wire_network(delay=0),

@@ -296,9 +296,10 @@ def test_fresh_equal_state_is_a_change_without_structural_comparison():
 
 
 def test_admission_walks_only_new_subtrees_and_identity_return_is_free():
-    """Principle 3: incremental trusted admission. A newly admitted state is
-    validated once; a state returned by identity costs nothing; a record
-    that reuses its previous fields by identity costs only what changed."""
+    """A newly admitted state is validated once, a state returned by identity
+    costs nothing, and a record that reuses its previous fields by identity
+    costs only what changed.
+    """
     reads = []
 
     @dataclass(frozen=True)

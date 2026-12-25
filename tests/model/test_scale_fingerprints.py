@@ -1,9 +1,8 @@
 """Forwarding fingerprints for the diamond and Clos networks.
 
-The failed diamond caps 125 Mb/s at
-100 Mb/s, failed directions have zero effective capacity, and directed
-attempts are attributed per demand in shared classes. The Clos splits
-whole units among the members of each group.
+The failed diamond caps 125 Mb/s at 100 Mb/s, failed directions have zero
+effective capacity, and directed attempts are attributed per demand in shared
+classes. The Clos splits whole units among the members of each group.
 
 The digest includes sorted FIB entries AND groups (including dependencies),
 all four placement arrays, edge labels and per-demand results. Test both the
