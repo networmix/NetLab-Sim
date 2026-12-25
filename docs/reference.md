@@ -183,10 +183,11 @@ To see this, remove the path through A from the example, so that nothing
 replaces the route when the direct link fails. If the port returns at 1000 ms,
 before Open/R withdraws the route at 1031 ms, traffic resumes at 1000 ms over
 the kept route. The withdrawal takes effect at 1081 ms, and the traffic is lost
-again until the routers have rediscovered each other at 61583 ms. The penalty of
-60000 ms runs from the detection at 20 ms, so a return at 41000 ms gives the
-same end of the loss, while a return at 70000 ms moves it to 71663 ms. Sim does
-not model rediscovery of the neighbour for forwarding over a kept route.
+again. The routers rediscover each other at 60522 ms, and traffic resumes at
+61583 ms, when S has installed the new route. The penalty of 60000 ms runs from
+the detection at 20 ms, so a return at 41000 ms gives the same end of the loss,
+while a return at 70000 ms moves it to 71663 ms. Sim does not model rediscovery
+of the neighbour for forwarding over a kept route.
 
 Sim models a single area with static costs and follows [Open/R
 81dae4c](https://github.com/facebook/openr/tree/81dae4ca2/openr). The profile is
