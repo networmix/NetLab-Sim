@@ -655,7 +655,9 @@ class NhtClient(_DeviceClient):
 
 
 class RibClient:
-    """The one door for a client's rows in one device and address family."""
+    """The routes of one client in one address family of a device. All changes
+    to them go through this handle.
+    """
 
     def __init__(self, owner: Device, profile: ClientProfile, af: int) -> None:
         self.network = owner.network

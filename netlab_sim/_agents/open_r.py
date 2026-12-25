@@ -132,10 +132,11 @@ class Publication:
     second_loopback: int | None = None
 
     def newer_than(self, other: Publication) -> bool:
-        """KvStoreUtil.cpp:400-458. One origin per key, no TTL updates.
+        """Whether this publication replaces *other* (KvStoreUtil.cpp:400-458).
 
-        The generation and sequence form the version. Compare the structured
-        payload in field order for a tie, since this profile has no wire codec.
+        The generation and the sequence number form the version. A tie is
+        decided by comparing the fields in order, since this profile has no
+        wire encoding. Each key has one origin, and there are no TTL updates.
         """
         if self is other:
             return False
@@ -180,8 +181,9 @@ def _reverse(node: int, edge: Edge, back: Edge) -> bool:
 def _topology_changed(
     before: PMap[int, Publication], after: PMap[int, Publication], changed: set[int]
 ) -> bool:
-    """Decision.cpp:37-49 and LinkState.cpp:316-390. Once the first
-    withdrawal has been processed, losing the reverse half changes no link.
+    """Whether the changed publications alter a link or a second loopback
+    (Decision.cpp:37-49, LinkState.cpp:316-390). After one end has withdrawn a
+    link, the withdrawal of the other end changes nothing.
     """
     for node in changed:
         prior = before.get(node)
@@ -212,7 +214,9 @@ def adjacencies(
 
 
 def routes(source: int, database: PMap[int, Publication]) -> tuple[Route, ...]:
-    """Decision (decision/LinkState.cpp:216-223,628-652 and Link.cpp:141-142)."""
+    """Shortest paths with all equal-cost first hops, as Decision computes them
+    (decision/LinkState.cpp:216-223,628-652 and Link.cpp:141-142).
+    """
     graph = adjacencies(database)
     distances = {source: 0}
     hops: dict[int, set[str]] = {source: set()}
@@ -255,7 +259,10 @@ def _publish(
     fired: set[str],
     timers: dict[str, SimTime | None],
 ) -> tuple[Route, ...]:
-    """Fib.cpp:413-427,568-579. A replacement supersedes a pending deletion."""
+    """The rows to publish, where an unreachable route is kept until its
+    deletion timer fires (Fib.cpp:413-427,568-579). A replacement cancels the
+    timer.
+    """
     wanted = {r.prefix[0]: r for r in new}
     for row in old:
         origin = row.prefix[0]
@@ -458,10 +465,13 @@ def _spark(
     timers: dict[str, SimTime | None],
     packets: list[c.Datagram],
 ) -> Port:
-    """Reflect identity to establish two-way reachability, then watch heartbeats.
+    """Run neighbour discovery on one port.
 
-    Spark.cpp:1314-1318,1432-1455,1622-1633,2065-2069,2388-2406.
-    InterfaceEntry.cpp:48-77 penalizes the transition down, not the return.
+    A neighbour is up once each end sees its own identity in a hello of the
+    other, and then while heartbeats arrive
+    (Spark.cpp:1314-1318,1432-1455,1622-1633,2065-2069,2388-2406). The link
+    penalty starts when the port goes down, not when it returns
+    (InterfaceEntry.cpp:48-77).
     """
     name = iface.name
     hello, beat, hold, down = (
@@ -596,10 +606,12 @@ def _flood(
     old: OpenRState,
     chosen: dict[str, int],
 ) -> tuple[PMap[int, Publication], tuple[c.Message, ...], set[int]]:
-    """One writer per key. A restart advances its generation before sending.
+    """Merge the publications received and send on what is new.
 
-    KvStoreUtil.cpp:344-584 and KvStore-inl.h:3544-3550,3666-3672,4494.
-    A full exchange repairs missed publications on each new session.
+    Only the origin writes its key, and after a restart it does so with a new
+    generation. The full exchange on each new session makes up for publications
+    that were missed (KvStoreUtil.cpp:344-584 and
+    KvStore-inl.h:3544-3550,3666-3672,4494).
     """
     changes: dict[int, int | None] = {}
     if db is not old.database:

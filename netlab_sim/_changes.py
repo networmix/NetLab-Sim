@@ -1,4 +1,6 @@
-"""Collect simultaneous inputs in model time and wake work once per batch."""
+"""Collect the inputs of each instant in model time, so that work is woken once
+for all of them.
+"""
 
 from __future__ import annotations
 
@@ -36,7 +38,9 @@ class Batch(Generic[_Fault]):
 
 
 class Changes(Generic[_Fault]):
-    """Reserve each instant on the caller's clock. Leave payloads to the caller."""
+    """The pending instants of a run, each reserved once on the clock of the
+    caller, who decides what happens at them.
+    """
 
     def __init__(self, horizon: Fraction, reserve: Callable[[Fraction], Call]):
         self.horizon = horizon

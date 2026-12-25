@@ -59,7 +59,9 @@ class Ticket:
 
 
 class Contention(Exception):
-    """Simultaneously eligible actions need an explicit ordering."""
+    """Several actions could start at once, exclude one another and have no
+    order.
+    """
 
     def __init__(self, keys: tuple[int, ...]):
         self.keys = keys
@@ -76,7 +78,9 @@ def _ordered(a: tuple, b: tuple) -> bool:
 
 
 def _decided(a: tuple, b: tuple) -> bool:
-    """Selection order breaks a tie only between targets of the same campaign."""
+    """Whether *a* goes before *b* without a dispute. The selection order of
+    targets breaks a tie only within one campaign.
+    """
     if a[0] != b[0] or _ordered(a[1], b[1]):
         return True
     left, right = a[2], b[2]
@@ -99,10 +103,12 @@ def admit(
     without: Callable[[int, frozenset[int]], _Reason | None],
     retry: bool = False,
 ) -> None:
-    """Only eligible actions whose relative order matters can be in dispute.
+    """Start every action that nothing denies, in the order of the queue.
 
-    Test a denied action before all tied winners at once. Two independent
-    winners can each fill a different limit that the action would need.
+    If a denied action could have started without the winners that are tied
+    with it, the order matters and is in dispute. All tied winners are left out
+    together in this test, since two of them can each fill a different limit
+    that the action needs.
     """
     ranks = {t.key: (t.ready, rank_key(t.rank), t.campaign) for t in tickets}
     queue = sorted(ranks, key=ranks.__getitem__)

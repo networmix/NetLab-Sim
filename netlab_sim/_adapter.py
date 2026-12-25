@@ -512,7 +512,8 @@ class ModelNetwork:
         return Fraction(value) * self.scale
 
     def _detection(self, node: int) -> SimTime:
-        # The module checks the live reporters as part of binding each effective case.
+        # NetLab-Model checks the reporting routers when it binds each
+        # effective case.
         column = self.request.model.nodes.get_column('detection_time')
         if column is None or column.state[node] != nm.State.STATED:
             return 0
@@ -1195,8 +1196,9 @@ class ModelNetwork:
                     excluded=(3 ^ wire.present) | mask(hard_links, excluded),
                     dropped=mask(drop_links, dropped),
                     last_resort=mask(last_links, last),
-                    # The module gives final costs, including the node's hike.
-                    # Native IGP takes the max of the node and link increments.
+                    # NetLab-Model gives final costs that already include the
+                    # increment of the node, while the IGP here takes the
+                    # larger of the node and link increments.
                     drain_metrics=tuple(
                         metrics[side] - base if side in metrics else 0
                         for side, base in zip(sides, wire.metrics, strict=True)
@@ -1220,8 +1222,8 @@ class _Schedule:
         self.model, self.sim, self.gate = model, sim, gate
         self.tunnels = tunnels
         self.resolver = nm.TimeCaseResolver(model.request.model)
-        # The module makes every case, the empty one included, so each carries
-        # the producing model's identity.
+        # NetLab-Model makes every case, the empty one included, so that each
+        # carries the identity of the model it belongs to.
         self.case = self.resolver.resolve(())
         self.events: list[Event] = []
         self.changed_at: SimTime | None = None
@@ -1508,7 +1510,9 @@ class _Schedule:
                     heappush(ready, (order[follower], follower))
 
     def _batch_starts(self) -> None:
-        """Resolve the actual case at each independent batch boundary."""
+        """Resolve the case of the network once for each batch of independent
+        starts.
+        """
         assert self.operations is not None
         ordered = list(self._ready_order())
         pending = {key for a, key, _ in ordered if a.kind == 'task_start'}
@@ -1529,7 +1533,9 @@ class _Schedule:
             self.actions.append((a, case))
 
     def _publish(self, instant: Fraction) -> None:
-        """A simultaneous end is one network transition, as are independent starts."""
+        """Commit simultaneous ends as one change of the network, and
+        independent starts as another.
+        """
         if not self.actions:
             return
         before = self.case

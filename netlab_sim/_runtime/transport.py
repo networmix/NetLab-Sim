@@ -12,7 +12,7 @@ The runtime interface used by publication (``netlab_sim._runtime.agents``):
 ``send_datagram``, ``send_message`` and ``session_op``; deliveries call back
 ``AgentRuntime.deliver``.
 
-Integration decisions:
+Rules for callers:
 - Datagram admission uses only local eligibility/configuration. A dead wire
   silently loses an admitted datagram, counted by budget.datagrams_lost_physical;
   LINK_DOWN/RX_DOWN are never agent-visible rejections.

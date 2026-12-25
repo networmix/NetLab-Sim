@@ -240,12 +240,17 @@ def _matches(fault, fields, values) -> bool:
 
 
 def releases(fault, fields, values) -> bool:
-    """A forecast may remove a match, but cannot predict a repair."""
+    """Whether these values end the fault. A fault with a repair time is not
+    released, because a forecast cannot know its repair.
+    """
     return fault.lasts is None and not _matches(fault, fields, values)
 
 
 class ValueFaults:
-    """One firing per continuous match. A timed repair survives a change of value."""
+    """The faults that depend on installed values. Each fires once while its
+    value stays matched, and one with a repair time lasts for that time even if
+    the value changes.
+    """
 
     def __init__(self, faults, field_count, horizon):
         self.faults = faults

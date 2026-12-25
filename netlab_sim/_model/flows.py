@@ -5,11 +5,12 @@ FLUID demands with identical forwarding (same family, destination, DSCP
 and packet template) share one class walk: destination-based forwarding
 is linear in inflow, so a class is walked once with all its sources and
 each demand's result is its rate times the class fractions. HASH demands
-execute the forward step per microflow. In cyclic forwarding a share
-keeps its own visited states and is lost after crossing the direction
-that closes its loop. A state is what a router looks up, so a packet that
-comes back plain is known to the router that took it out of a tunnel. Physical failures (``LINK_DOWN`` / ``RX_DOWN``) and MTU are
-checked per edge, so stale routing during debounce shows as drops.
+execute the forward step per microflow. In cyclic forwarding a share keeps its
+own visited states and is lost after crossing the direction that closes its
+loop. A state is what a router looks up, so a packet that comes back plain is
+known to the router that took it out of a tunnel. Physical failures
+(``LINK_DOWN`` / ``RX_DOWN``) and MTU are checked per edge, so stale routing
+during debounce shows as drops.
 """
 
 from __future__ import annotations

@@ -1,8 +1,9 @@
 """Advance bound maintenance and group health on the same model clock.
 
-The operator's forecast uses the same phase, health and limit transitions as
-the live calendar. It can finish a replacement and clear a matching fault, but cannot draw
-a future fault or start another job.
+The forecast of a gate uses the same phases, health clocks and limits as the
+live calendar. It can finish an installation and thereby end a fault that
+depends on the old value, and it includes announced outages. It neither draws
+future faults nor starts other tasks.
 """
 
 from __future__ import annotations
@@ -47,7 +48,9 @@ Gate = Callable[[GateRequest], nm.GateResult]
 
 
 class CallbackError(Exception):
-    """Keep callback errors out of the run's stop and adapter-refusal paths."""
+    """An error of the caller's gate, wrapped so that it is not taken for a
+    stop of the run or a refusal of the adapter.
+    """
 
     def __init__(self, original: Exception) -> None:
         self.original = original
@@ -101,7 +104,9 @@ def _copy_record(value: nm.RecordValue) -> nm.RecordValue:
 
 
 def _blocker(reason: nm.RecordValue) -> object:
-    """A later forecast of the same violation continues the original wait."""
+    """The part of a reason that identifies a wait. Without the time of the
+    violation, a later forecast of the same one continues the wait.
+    """
     if isinstance(reason, Mapping):
         if reason.get('kind') == 'gate' and 'checks' in reason:
             return tuple(
@@ -114,7 +119,9 @@ def _blocker(reason: nm.RecordValue) -> object:
 
 
 def _different_drains(left: nm.EffectiveTimeCase, right: nm.EffectiveTimeCase) -> bool:
-    """Compare actions on targets available in both forecasts."""
+    """Whether the drains differ on targets that are available in both
+    forecasts.
+    """
     a, b = left.drains, right.drains
     if replace(a, tasks=b.tasks) == b:
         return False
@@ -297,7 +304,9 @@ class Operations:
         )
 
     def _capacity_changes(self) -> dict[int, tuple[Fraction, bool]]:
-        """Installation time and whether the rate stays lower afterwards."""
+        """For each running task that installs a capacity, when it does and
+        whether the rate is lower from then on.
+        """
         index = self.capacity_field
         if index is None:
             return {}
@@ -528,7 +537,10 @@ class Operations:
         return any(self._clears_drop(f, installed) for f in self.active)
 
     def _down(self, key: int, faults: tuple[nm.TimedFault, ...]) -> bool:
-        """A dropping target still attracts traffic. Only down causes mask work."""
+        """Whether faults alone keep the target of a task down. A target that
+        only drops traffic does not count, since it still attracts traffic and
+        the work changes that.
+        """
         if not faults:
             return False
         down = tuple(
@@ -539,7 +551,9 @@ class Operations:
         return bool(down) and self.resolver.failed(self.tasks[key], down)
 
     def _shutdowns(self) -> dict[int, nm.TimedFault]:
-        """Include other jobs' down causes only in the target availability test."""
+        """The running shutdowns as faults, used only to test whether other
+        work keeps a target down.
+        """
         shutdowns = {}
         for k, run in self.running.items():
             task = self.tasks[k]
@@ -553,7 +567,9 @@ class Operations:
         return shutdowns
 
     def _stays_failed(self, key: int) -> bool:
-        """Can failures with no announced repair alone keep the target down?"""
+        """Whether failures without an announced repair alone keep the target
+        down.
+        """
         if not self.active:
             return False
         active = self.active
@@ -853,7 +869,10 @@ class Operations:
         return wake
 
     def _follow(self, trial: Operations) -> None:
-        """Replay the same inputs and drop repairs without the work under review."""
+        """Advance this baseline to the time of the trial with the same inputs,
+        including the end of a drop that the installation repairs, but without
+        the work under review.
+        """
         while self.wake is not None and self.wake < trial.now:
             self.wake = self._forecast_step(self.wake)
         # Releasing a matching drop can itself end a group withdrawal.
@@ -888,7 +907,9 @@ class Operations:
         return True
 
     def _overrun(self, baseline: Operations, horizon: Fraction) -> Fraction | None:
-        """Only a new deadline beyond the horizon blocks admission."""
+        """The first health deadline beyond the horizon that exists only
+        because of the work, or None.
+        """
         deadlines = []
         for i in range(len(self.clocks)):
             if not self._policy(i).phases:
@@ -901,7 +922,9 @@ class Operations:
     def _touched(
         self, key: int, policies: Collection[int], others: tuple[int, ...]
     ) -> frozenset[int]:
-        """The gated groups in which the task takes a member the others have not."""
+        """The groups of the gate's policies in which the task takes a member
+        that the other tasks have not taken.
+        """
         return frozenset(
             i
             for i in self.resolver.touched(
@@ -950,7 +973,9 @@ class Operations:
         baseline: Operations | None,
         exclude: frozenset[int],
     ) -> bool:
-        """Does work still affect the network, apart from installed rates?"""
+        """Whether the work still affects the network, apart from the rates
+        that it has installed.
+        """
         if key in self.running:
             task, run = self.tasks[key], self.running[key]
             # A live repair need not wait for the fault it clears.

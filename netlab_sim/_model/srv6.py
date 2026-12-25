@@ -6,8 +6,9 @@ Compression, encapsulation and forwarding use these shared records.
 Standards: RFC 8402 (SR architecture), RFC 8754 (SRH), RFC 8986 (network
 programming), RFC 9256 (SR Policy), RFC 9602 (5f00::/16), RFC 9800
 (NEXT-C-SID). Supported behaviours: H.Encaps and H.Encaps.Red at the
-headend; End and End.X with the PSP and USD flavors; End.DT46; NEXT-C-SID
-for those three (uN, uA, uDT46). Configuration rejects anything else.
+headend; End and End.X with the PSP and USD flavors; End.DT46; NEXT-C-SID for
+those three (uN, uA, uDT46); End.B6.Encaps.Red. Configuration rejects anything
+else.
 """
 
 from __future__ import annotations

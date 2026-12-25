@@ -131,8 +131,10 @@ class AgentConfig:
     it was sent); a zero value is valid only with positive link delays and
     the transport rejects a send whose delivery would not advance the clock."""
     inbox_limit: int = 10_000
-    """Maximum captured plus uncaptured inbox entries; overflow is an explicit
-    rejection of the delivery (never silent truncation)."""
+    """Maximum number of datagrams and messages in the inbox, those captured by
+    a run included. A delivery beyond it is rejected explicitly. Control
+    notifications have an allowance of their own.
+    """
     queue_limit: int = 1_000
     """Per-connection queued messages per direction."""
     size_limit: int = 1 << 20
