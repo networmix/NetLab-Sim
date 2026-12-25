@@ -74,6 +74,9 @@ for 0.3.0 needs the change below.
   to the router whose name sorts first. Before, it split each tunnel alone, so loss
   could be too high or low, and renaming a link could change it.
 - **`tie_break: fewer_hops`**, the default of a forwarding, was refused if written.
+- **A missing `fib_update_time`** ended the run with an `ExceptionGroup` that did
+  not name it if `spf_delay` was above zero. It is now refused like any other
+  missing value, once and with its place in the model.
 - **Work that another start makes safe**: a task whose gate refused it was not
   checked again when other work started at the same instant, and could miss its
   window. The gate is now asked again at that instant. Other limits can

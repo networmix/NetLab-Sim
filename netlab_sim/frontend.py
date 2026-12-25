@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from dataclasses import dataclass, replace
 from fractions import Fraction
 from hashlib import sha256
@@ -276,6 +276,14 @@ def run(
         adapter.loop_refusal(error)
     except SharingDidNotSettle as error:
         adapter.sharing_refusal(error)
+    except ExceptionGroup as group:
+        # A missing fact can be found both while a step is published and after it.
+        errors = tuple(_leaves(group))
+        refused = [error for error in errors if isinstance(error, nm.Refused)]
+        if len(refused) < len(errors):
+            raise
+        refusals = dict.fromkeys(row for error in refused for row in error.refusals)
+        raise nm.Refused(tuple(refusals)) from None
     else:
         limit = None
         if limit_context is not None:
@@ -324,6 +332,15 @@ def run(
             load_size_limit=limit,
         )
     raise callback_error
+
+
+def _leaves(error: Exception) -> Iterator[Exception]:
+    """The exceptions in a group and in the groups inside it, in order."""
+    if isinstance(error, ExceptionGroup):
+        for inner in error.exceptions:
+            yield from _leaves(inner)
+    else:
+        yield error
 
 
 def _loss_order(key: _LossKey) -> tuple[object, ...]:

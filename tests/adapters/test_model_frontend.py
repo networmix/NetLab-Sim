@@ -781,6 +781,43 @@ def test_change_at_horizon_is_not_counted():
     assert study.runs[1].convergence == {'reason': 'deadline_exceeded'}
 
 
+@pytest.mark.parametrize('spf_delay', [0, 0.02])
+def test_missing_fib_update_time_is_one_refusal(spf_delay):
+    doc = with_fault(model_document(), 'A-B')
+    doc['domains']['net']['spf_delay'] = spf_delay
+    for node in doc['network']['nodes'].values():
+        del node['fib_update_time']
+    with pytest.raises(n.Refused) as exc:
+        run(n.ask(n.build_model(doc), 'time'))
+    (issue,) = exc.value.refusals
+    assert (issue.rule, issue.message) == (
+        'missing-fact',
+        "Write fib_update_time on 'A'",
+    )
+    assert [place.key_path for place in issue.places] == [
+        ('network', 'nodes', 'A', 'fib_update_time')
+    ]
+
+
+def test_only_a_group_of_refusals_becomes_a_refusal(monkeypatch):
+    first, second = (n.Refusal('missing-fact', text) for text in ('first', 'second'))
+    refused = ExceptionGroup('inner', [n.Refused([first]), n.Refused([second])])
+    raised = ExceptionGroup('outer', [n.Refused([first]), refused])
+
+    def fail(*args):
+        raise raised
+
+    monkeypatch.setattr('netlab_sim.frontend._run_one', fail)
+    request = n.ask(n.build_model(model_document()), 'time')
+    with pytest.raises(n.Refused) as exc:
+        run(request)
+    assert exc.value.refusals == (first, second)
+    raised = ExceptionGroup('outer', [refused, RuntimeError('a defect')])
+    with pytest.raises(ExceptionGroup) as group:
+        run(request)
+    assert group.value is raised
+
+
 @pytest.mark.parametrize('missing', ['spf_delay', 'fib_update_time', 'local_repair'])
 def test_timing_fact_is_needed_for_its_effect_not_for_healthy_initialization(missing):
     doc = model_document(fib=0.2, detection=0.01)
