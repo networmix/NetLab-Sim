@@ -38,7 +38,7 @@ help:
 	@echo "  make lint          - Linting only (ruff + pyright)"
 	@echo "  make format        - Auto-format with ruff"
 	@echo "  make test          - Run tests with coverage"
-	@echo "  make qt            - Quick tests (no coverage, no benchmarks)"
+	@echo "  make qt            - Quick tests (no coverage, slow tests or benchmarks)"
 	@echo "  make venv-ft       - Create a free-threaded (no GIL) venv in ./venv-ft"
 	@echo "  make check-ft      - Run check-ci with the free-threaded venv"
 	@echo ""

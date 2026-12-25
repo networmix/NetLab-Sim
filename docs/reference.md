@@ -148,7 +148,8 @@ Each router calculates routes from its own link-state database. A link is used
 when both ends advertise each other on it, and it costs the larger of the two
 advertised metrics. A soft drain adds the domain's `metric` increment on the
 sending side before that comparison, and the increments of a router and of its
-port add up. Under BGP a soft drain also needs `as_path_prepend`.
+port add up. Open/R supports no other drain: `hard` and `last_resort` are
+refused. Under BGP a soft drain also needs `as_path_prepend`.
 
 The timers are fields of the domain in the model's time unit. The defaults below
 are in milliseconds.
@@ -325,9 +326,10 @@ argument.
 (`cycle`), its `time`, the `topology` and the `offers`. An offer is the traffic
 that a head sends into a mesh towards a tail at that instant, including what is
 lost on the way. A group without traffic has an offer of zero and still gets
-tunnels. The callback returns strict paths over the links of the topology, with
-at most one tunnel per path, and is called again only when the topology or an
-offer has changed.
+tunnels. The callback returns strict paths over the links of the topology that
+pass no router twice, each with a positive whole `weight` and at most one tunnel
+per path, for the heads and tails in `offers`. Any other answer raises an error.
+It is called again only when the topology or an offer has changed.
 
 With `shortest_paths` the topology contains the links inside the AS that neither
 end has detected as down, with the metric that each end advertises and the
@@ -390,10 +392,10 @@ none. A run does not converge while the controller has yet to read a change.
 
 **Limits.** Meshes and the forwarding beside them need `admission: none`. A
 question can use up to 63 meshes, and their heads must have `switchover: false`.
-Maintenance is supported only over Open/R, with soft drains that state a
-`metric`. The controller keeps its schedule during maintenance. A forwarding
-table cannot describe tunnels, so a capture reports
-`unsupported_capture_action`.
+Maintenance beside a mesh needs Open/R as the IGP. The work can leave its target
+in service, take it down or drain it softly with a `metric`. The controller
+keeps its schedule during maintenance. A forwarding table cannot describe
+tunnels, so a capture reports `unsupported_capture_action`.
 
 ### Traffic accounting
 
