@@ -22,14 +22,25 @@ from netlab_sim._health import HealthClock
 
 @dataclass(frozen=True, slots=True)
 class GateRequest:
-    """Projected cases at relevant instants in model units."""
+    """The states of the network in which a gate has to check its questions.
+
+    Times are offsets from the start of the run in the model's time unit.
+    """
 
     questions: tuple[str, ...]
+    """The names of the static questions to ask in every state."""
     time: Fraction
+    """When the check takes place."""
     case: nm.EffectiveTimeCase
+    """The state at that time, before the change that is being checked."""
     admitted: tuple[nm.TimedTask, ...]
+    """The tasks that have already started at this instant."""
     candidate: nm.TimedTask | None
+    """The task that asks to start or to shut its target down, or None when
+    running work is checked again after a change."""
     states: tuple[tuple[Fraction, nm.EffectiveTimeCase], ...]
+    """The projected states to check, each with the time at which it begins or
+    at which the demand of a question changes in it."""
 
 
 Gate = Callable[[GateRequest], nm.GateResult]

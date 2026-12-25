@@ -1,4 +1,7 @@
-"""Run time questions from a model without an external gate."""
+"""The `netlab-sim` command, which answers the time questions of a model file.
+
+It has no gate or controller callbacks and refuses questions that need them.
+"""
 
 from __future__ import annotations
 
@@ -63,20 +66,22 @@ def _replace(destination: Path, document: bytes) -> None:
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog='netlab-sim')
     commands = parser.add_subparsers(dest='command')
-    command = commands.add_parser('run', help='run time questions from a NetLab model')
+    command = commands.add_parser(
+        'run', help='answer the time questions of a NetLab-Model file'
+    )
     command.add_argument('model', type=Path, help='model file')
     command.add_argument(
         '--library',
         type=Path,
         action='append',
         default=[],
-        help='add a model library (repeatable)',
+        help='library file for the model (repeatable)',
     )
     command.add_argument(
         '--question',
         action='append',
         default=[],
-        help='select a question (repeatable, defaults to all)',
+        help='question to answer (repeatable, default: all questions)',
     )
     results = command.add_mutually_exclusive_group()
     results.add_argument(
@@ -86,7 +91,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         help='answers file (default: <model_stem>.answers.json); use - for stdout',
     )
     results.add_argument(
-        '--no-results', action='store_true', help='run without publishing answers'
+        '--no-results',
+        action='store_true',
+        help='run the questions without writing answers',
     )
     args = parser.parse_args(argv)
     if args.command is None:

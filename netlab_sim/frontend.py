@@ -1,4 +1,4 @@
-"""Answer model time questions with the native simulator."""
+"""Answer the time questions of a NetLab-Model model by simulation."""
 
 from __future__ import annotations
 
@@ -46,11 +46,17 @@ __all__ = ['ControllerRequest', 'GateRequest', 'Outputs', 'run']
 
 @dataclass(frozen=True, slots=True)
 class Outputs:
-    """Optional delivery rows, post-event table captures and direction loads."""
+    """What to record in each run besides loss, downtime, peak and convergence."""
 
     delivery: bool = False
+    """Record the offered, delivered and excused rate of every demand leaf, and
+    its loss rate by cause, for each interval between changes."""
     tables_at: tuple[nm.Number, ...] = ()
+    """Record the installed forwarding tables at these offsets from the start of
+    the run, in the model's time unit. An event at the same instant comes first."""
     loads: bool | tuple[str, ...] = False
+    """Record load, capacity and loss over time in both directions of every link
+    (`True`) or of the links with these addresses."""
 
     def __post_init__(self) -> None:
         if type(self.delivery) is not bool:
@@ -140,14 +146,23 @@ def run(
     event_budget: int | None = None,
     baseline_iterations: int = derive.DEFAULT_CONVERGENCE_ITERATIONS,
 ) -> nm.Result[nm.TimeStudy]:
-    """Run a bound loss_over_time request and return a result for netlab_model.attach.
+    """Simulate every run of a `loss_over_time` request.
 
-    A gated plan needs a callback returning a NetLab-Model GateResult.
-    A question whose demands use meshes needs a controller: a callback that gets
-    a ControllerRequest and returns the NetLab-Model Tunnels to install.
-    baseline_iterations limits preparation passes. event_budget limits
-    dispatched events per run after preparation. Check each run's covered
-    interval before using its measurements for the full horizon.
+    `request` comes from `netlab_model.ask`, and `netlab_model.attach` turns the
+    returned result into an answer.
+
+    Two kinds of question need a callback. If a maintenance plan has a `gate`,
+    `gate` receives a `GateRequest` and returns a `netlab_model.GateResult` with
+    the checks that block the work, or `()` to let it go on. If the demands use
+    the meshes of a `centralized_te` domain, `controller` receives a
+    `ControllerRequest` and returns the `netlab_model.Tunnel` paths to install.
+    An exception raised by a callback reaches the caller unchanged.
+
+    `baseline_iterations` limits the passes that bring the network to a steady
+    state before a run, and `event_budget` limits the events simulated after time
+    zero. A run that reaches either limit, or that a gate or a dispute between
+    tasks stops, covers less than the horizon, so check `covered` of the run
+    before reading its measurements as those of the whole horizon.
     """
     _require_model_version()
     if request.solver != 'netlab-sim' or request.time is None:

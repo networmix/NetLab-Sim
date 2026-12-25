@@ -34,16 +34,18 @@ _ROUNDS = 8
 
 @dataclass(frozen=True, slots=True)
 class ControllerRequest:
-    """What the controller knows at one read."""
+    """What the controller knows when it reads the network."""
 
     cycle: int
-    """1 for the first read after time zero, 0 for the reads before it."""
+    """The number of the read: 1 for the first after time zero, 0 for those before."""
     time: Fraction
     """The offset of the read in the model's time unit, negative before zero."""
     topology: tuple[nm.TopologyEdge, ...]
-    """The links that the IGP knows, with its metrics."""
+    """The directions of the links that the IGP knows, each with its advertised
+    metric and current capacity."""
     offers: tuple[nm.TunnelOffer, ...]
-    """The traffic every head sends into every mesh toward every tail."""
+    """The traffic that each head sends into a mesh toward each tail, including
+    what is lost on the way. A zero offer still asks for tunnels."""
 
 
 Controller = Callable[[ControllerRequest], Sequence[nm.Tunnel]]
