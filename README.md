@@ -11,7 +11,7 @@ A static calculation shows whether the network can carry its traffic once
 routing has converged. NetLab-Sim covers the time before that, when routers
 still forward by tables that no longer match the network.
 
-## Example: traffic lost after a link cut
+## Answer a time question
 
 Data centre DC1 sends 80 Gb/s to DC2 over two equal-cost paths, each through its
 own point of presence (PoP). Every link carries up to 100 Gb/s, and equal-cost

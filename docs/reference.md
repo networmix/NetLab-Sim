@@ -1,231 +1,135 @@
 # Reference
 
-NetLab-Sim runs time questions bound by NetLab-Model.
-
-## Native protocol agents
-
-Agent run delays, processing delays and timers accept exact rational seconds.
-With a rational clock and rational durations, wakes and message deliveries
-retain their exact times.
-
-On a link created with `add_link` or `add_p2p`, `delay` applies from the
-first endpoint to the second. Set `delay_back` to give the reverse direction
-a different delay. On an existing link, `Link.configure(delay=...)` sets
-both directions. Set `delay_back` to override the direction from the second
-endpoint in `Link.endpoints` to the first. Messages over a routed session
-take the sum of the delays in the sending direction along the path plus the
-sender's processing delay.
-
-An Ethernet port with `igp=False` is excluded from shortest-path routing.
-Agents can still form a direct adjacency on that port and an explicit route
-can send traffic through it. Only standalone Ethernet ports accept `igp=False`.
-
-When a port change affects only routes supplied by agents, the router waits
-while an agent run is scheduled on it. A new table opens the FIB installation
-window. Without one, the window opens once every agent run that was due at the
-port change has finished or its agent has been removed. Runs scheduled later
-do not extend the wait. An agent that finishes its calculation on a timer
-sets `AgentOutput.table_pending=True` through the intervening runs. Its
-first output with that flag clear ends its part of the wait. An IGP run that leaves the table unchanged keeps the
-wait in place. The ready port change opens the
-window immediately if no agent run is scheduled, if a static or other route
-depends on the port (including recursive next hops and unused backups), if
-the port has its own address, or if the router has an SR policy that it
-validates. A table from any source joins an open window. Changes to SRv6
-resolver settings can also open a window.
-
-An agent runs again when the programming status of its routes changes, or when
-a next hop that it tracks stays unreachable for another reason. Set
-`route_results=False` in its `AgentConfig` if neither should start a run.
-
-### Open/R
-
-Add `OpenRAgent(OpenRConfig(loopback, ports))` from `netlab_sim._agents` to
-each router. Use its unique IPv4 loopback as an integer and the names of
-its unnumbered point-to-point Ethernet ports as a tuple. Each port needs a
-positive metric, IGP enabled and a positive link delay. Set the metric on
-the interface when draining a port. Configuration times are in seconds.
-The [model profile](#openr-in-a-model) uses the same agent.
-
-### BGP
-
-`BgpAgent(BgpConfig(asn, loopback, ports, mesh))` makes a router a BGP
-speaker. Both classes are in `netlab_sim._agents`. Add one agent to every
-router with `Network.add_agent`:
-
-- `loopback` is the router's own IPv4 address as an integer. The router
-  advertises it as a /32.
-- `ports` lists the Ethernet ports to routers of other ASes. A session runs
-  over each. Create these ports with `igp=False`.
-- `mesh` lists the loopbacks of the other routers of the same AS. Sessions
-  between them need an IGP or other routes with a cost.
-- `decision_delay` is the time from noticing a change to a new table and the
-  UPDATEs that report it. BGP++ batches changes for 200 ms by default
-  before path selection and programming. Set the delay explicitly in a
-  model. Every link needs a positive delay.
-
-For a remote next hop, BGP tracks reachability and cost through the
-selected IPv4 /32 route from `shortest_paths` or Open/R. This applies to
-direct IGP routes to each advertised loopback. With tunnels, set
-`second_loopback` on `OpenRConfig` to a distinct IPv4 address. Open/R
-advertises both addresses together. A preferred static route, another client's route
-or an SR policy uses ordinary next-hop resolution. A default route alone
-cannot qualify a BGP next hop. A directly connected external peer follows
-the local port as soon as the router detects the failure. With
-`shortest_paths`, an internal port and its new IGP table become ready
-together. An external Ethernet port (`igp=False`) does not wait for that
-calculation. A FIB update already due at 100 ms accounts for a direct
-peer lost at 80 ms, even if SPF runs at 110 ms. The BGP decision timer
-and the time to install a table still apply.
-
-A router prefers higher LOCAL_PREF, then a shorter AS path, then an external
-path, then the nearest next hop. A path that contains the router's own AS is
-not used. With `multipath` (the default) traffic uses every path that is still
-equal, even through different ASes. Otherwise it uses one BGP path, over all
-equal IGP paths to its next hop.
-
-Only the best path is advertised, and a path from an internal peer never goes
-to another internal peer. Paths without `drain_asn` go before equal paths with
-it. Then the AS paths are compared number by number from left to right, with
-`drain_asn` as the largest number. If they are the same, the path from the peer
-that `ports` and `mesh` list first is the best.
-
-A session ends when the router notices that its port went down, even if the
-port is up again when the router acts. The peer gets a Cease as soon as the
-port is up, and a new session starts with the whole table. Without a path to
-the peer, a session and its messages wait for one. A router that was off for
-so short a time that no peer noticed keeps its other sessions. Once it is back
-it handles the messages that were waiting.
-
-To drain a router, set `as_path_prepend` with `Device.configure`. External
-peers then see its AS number that many extra times. Internal peers see
-`drain_asn` in front of every external path. The router's own choice does not
-change. Set `drain_metric` too if the IGP should avoid the router. `drain_asn`
-must not be the AS number of any router. To drain a link, set `as_path_prepend` on the ports
-at both ends with `Interface.configure`.
-
-There is no routing policy: every path is accepted and passed on, so any AS
-carries transit traffic. There are no hold, connect-retry or advertisement
-timers. MED, ORIGIN, communities, route reflection and IPv6 prefixes are not
-modelled.
-
-Both peers listen and try to open a missing BGP session. The first successful
-handshake cancels the opposing attempt. Even if both complete at the same
-time, the peers see one session at that instant. This models the effect of
-collision resolution (RFC 4271 §6.8) without a separate OPEN exchange.
-An external attempt takes one forward path delay. An internal attempt waits
-for paths between the loopbacks in both directions, then takes the longer
-of their delays. The native `BgpConfig.active_ports` option restricts local
-external attempts to the listed ports. Model questions leave both ends active.
-Once open, each direction carries updates with its own delay.
-
-### SR policy groups
-
-A controller that computes strict paths installs them as SR policies:
-
-- `SrPolicy(validate=False)` installs every segment list that can be encoded.
-  The head checks no SID and does not learn of a failure further along the
-  path. The lists stay until the owner replaces the policy, in the order
-  written: the first of them wins an exact tie in the split.
-- `device.policy_client(client).sync(policies)` makes the given policies all
-  that the client owns on the device. They change together when the device's
-  `fib_update_time` has passed.
-- With `local_repair`, the head leaves out a list whose first port it has
-  detected down and keeps the weights of the others. If no list is left, it
-  uses all of them and the traffic is lost on their ports.
-- `Nexthop(policy=PolicyByClass(endpoint, ((dscp, color), ...)))` is a route
-  through one policy per class (RFC 9256 section 8.6). The route is found
-  first, then the DSCP picks the policy. Another DSCP is dropped as
-  `POLICY_DOWN`. A `SteeringRule` matches before the route lookup.
-- `add_local_sid(END_X, persistent=True)` stays installed while its port is
-  down, so the loss is recorded on that link.
-- `add_local_sid(END_B6_ENCAPS_RED, policy=(color, endpoint))` applies a
-  policy of the same device to a packet that is already encapsulated (RFC 8986
-  section 4.14). Use it to continue a path that one list cannot hold.
+This page describes how NetLab-Sim answers the time questions of a
+[NetLab-Model](https://github.com/networmix/NetLab-Model/blob/v0.5.0/README.md)
+file: what a run simulates, how it measures the result and which models it
+accepts. The [language
+reference](https://github.com/networmix/NetLab-Model/blob/v0.5.0/docs/language.md)
+of NetLab-Model defines the fields of the model itself. The last sections cover
+the [command](#standalone-command), the [protocol
+agents](#native-protocol-agents) inside the simulator and the [checks of an
+installed wheel](#installed-wheel-checks).
 
 ## Model time questions
 
-Install `netlab-sim[model]`, which requires `netlab-model>=0.5.0,<0.6`.
-The [worked example](../README.md#answer-a-time-question) includes a complete
+Install `netlab-sim[model]`, which adds `netlab-model>=0.5.0,<0.6`. The [worked
+example](../README.md#answer-a-time-question) in the README contains a complete
 model and shows how to ask a question, run it and attach the answer.
 
-`run` accepts a bound `loss_over_time` request. It starts every run on the
-settled model, then applies the starting case, outages and process faults on
-a shared clock. NetLab-Model draws each occurrence's process faults from the
-seed written on the question. Sim takes no seed of its own. It uses the
-model's rates and a positive, explicit `units.resolution` to count whole
-units. A link's available capacity rounds down to whole units. At resolution
-1, a capacity of 2.5 carries 2. A positive capacity below one unit,
-including what a partial circuit cut leaves of a link, is refused at that
-link's `capacity` with the rule `range`. Sim schedules timers in rational
-seconds and converts back to model units.
+`netlab_sim.frontend.run` takes a request that `netlab_model.ask` has bound to a
+`loss_over_time` question and returns a result for `netlab_model.attach`. Its
+optional arguments are:
 
-When work finishes and another fault starts at the same instant, the
-calendar records both events. It applies their combined effect to the
-network before checking health and admitting more work. For example, if
-a circuit fails just as its maintenance ends, it stays down throughout.
+| Argument | Meaning |
+| --- | --- |
+| `outputs` | What to record besides the standard readings: [delivery and forwarding tables](#numbers-and-forwarding-captures) and [load series](#direction-load-series) |
+| `gate` | The callback that answers the [static questions of a maintenance gate](#answering-a-gate) |
+| `controller` | The callback that places the [tunnels of a mesh](#tunnels-and-their-controller) |
+| `baseline_iterations`, `event_budget` | Limits on the [preparation and the length of a run](#coverage-and-convergence) |
 
-Set `detection_time` on reporting nodes, `spf_delay` on the routing domain
-and `fib_update_time` on routers that install new forwarding tables.
-Changes learned while a shortest-path calculation is pending join that
-calculation. A newer ready table replaces a pending one without moving its
-installation deadline. Set `local_repair` explicitly when a failure can
-affect an installed multipath group.
+Every run starts from the settled network of the model. At time zero it applies
+its failure case, and from then on outages, random failures, maintenance and
+changes in demand take effect on one clock. NetLab-Model draws all random values
+from the `seed` of the question, so `run` takes no seed.
+
+Sim counts traffic in whole units of `units.resolution`, which must be written
+as a positive number. An offer rounds up to whole units and the capacity of a
+link rounds down: at resolution 1 a link of 2.5 carries 2. A link whose positive
+capacity comes to less than one unit, for example after some of its circuits
+have failed, is refused with the rule `range`, and so is one of more than 2^53
+units.
+
+### From a failure to new forwarding
+
+Three timers separate a failure from the new forwarding table:
+
+1. A router reports the loss of a port after its `detection_time`.
+2. The routing domain calculates new routes after its `spf_delay`. Changes
+   learned while a calculation is pending are included in it.
+3. The router installs the new table after its `fib_update_time`. If a newer
+   table becomes ready in the meantime, it is installed instead, at the time
+   already set.
+
+With a `detection_time` of 20 ms, an `spf_delay` of 10 ms and a
+`fib_update_time` of 50 ms, traffic therefore follows the new routes 80 ms after
+a link cut. Open/R and BGP add timers of their own, described under
+[Open/R](#openr-in-a-model) and [BGP](#bgp-in-a-model).
+
+What happens to the traffic before the new table is installed depends on
+`local_repair` of the sending router. Without it, the share assigned to a failed
+next hop is lost. With it, the router selects only among the next hops whose
+ports it still considers up as soon as it detects the failure, and keeps their
+relative weights. The installed table does not change. If no usable next hop is
+left, the router goes back to all of them with their original weights, and the
+traffic is lost on the failed ports. Next hops excluded by a hard drain are left
+out in every case, so traffic has no next hop when a drain excludes all of them.
+
+For example, a router forwards over three links and two of them fail. Once it
+has detected both failures it uses only the third link. If the third link then
+fails as well, a [recorded table](#numbers-and-forwarding-captures) shows all
+three links again, although none of them carries traffic. If a failure affects a
+group that still has a usable next hop, the model must state `local_repair` for
+that router, or the question is refused.
 
 When a router stops, each neighbour reports the loss after its own
-`detection_time`. A report on one link leaves the others unchanged.
-On restart after a reported outage the router samples its ports before
-starting its agents. A pause that no peer noticed preserves pending detection.
+`detection_time`, independently for each link. If the router returns before any
+of them has noticed, it keeps its tables, protocol sessions and pending
+detections. Otherwise it sees at once which of its ports went down while it was
+off, and under Open/R and BGP it starts again with empty tables and new
+sessions.
 
-With either IGP, a port failure changes forwarding immediately on
-detection. Only the IGP replaces or withdraws its route. Open/R keeps
-the route visible to BGP through `route_delete_delay`. A change in port
-availability alone starts no installation window for this route. If the
-port returns at 1000 ms and Open/R withdraws the route at 1031 ms,
-a 50 ms installation window puts the withdrawal in effect at 1081 ms
-when no other update is pending. A replacement
-IGP route updates recursive BGP forwarding in the same installation
-window, even if the next BGP decision is later. A change of equal-cost
-members alone needs no BGP decision. Neighbour rediscovery for forwarding
-over a retained route is not modelled, so traffic resumes when the port returns.
+Only a `down` failure is visible to routing. Elements that `drop` traffic keep
+their ports up and continue to attract it until a [health
+policy](#health-policies) withdraws them.
 
-Without local repair, traffic assigned to a failed member is lost.
-Hard drains exclude next hops first. With `local_repair` enabled, the
-sending router checks the remaining installed next hops each time it
-forwards traffic. If it detects one or more failures and at least one
-member remains locally usable, the router immediately selects only usable
-members and preserves their relative weights. Local repair does not rewrite
-the installed table.
+### Supported routing
 
-If the router detects the loss of the last usable member, it selects from
-all installed members except those excluded by hard drains, with their
-original weights. The same rule applies if all members fail together.
-Traffic sent to down interfaces is dropped. If hard drains exclude every
-member, there is no next hop to select.
+A model may have one routing domain, and it must contain every router. Domains
+that only group elements, for example for limits on maintenance, do not count.
+The domain can use:
 
-For example, suppose two of three links fail. Once the router detects both
-failures, it uses only the third link. If it detects the third failure
-before a new table is installed, all three links appear in the forwarding
-capture again, but none carries traffic.
+- `shortest_paths`, with equal shares or a weight table;
+- [`open_r`](#openr-in-a-model);
+- [`bgp`](#bgp-in-a-model), with `igp: shortest_paths` or `igp: open_r` inside
+  each AS;
+- any of these with [`centralized_te` meshes](#tunnels-and-their-controller)
+  beside it.
 
-NetLab-Model resolves the effects of active causes.
-A carrier-up drop keeps routing up. Use a `health` policy with
-`min_passing` to withdraw a target that cannot pass traffic. A continuous
-violation keeps one deadline even across a change from down to drop.
-Shortest-path
-calculation uses the routing domain's timer regardless of failure groups
-on the same routers. Sim uses the offer that NetLab-Model allocates to
-each leaf (a single source–destination pair in a demand expansion).
-Demands that NetLab-Model discards as `self_pair` or `filtered` use no
-forwarding capacity and have no delivery or loss rows. They have zero
-downtime for the covered period. A question with only discarded demands
-still returns a time result and marks covered capture offsets
-`no_forwarding`.
+Routers install every equal-cost next hop, including parallel links, without a
+limit on the size of the group. Under BGP, `multipath: false` limits a router to
+one BGP path.
+
+`admission: none` is the usual setting. `admission: controlled` is accepted
+without meshes and only as long as every link can carry all the traffic offered
+to it; otherwise the run is refused, naming the direction and the demands.
+
+A router that has no entries in a weight table splits traffic equally. A router
+with entries needs one for every next hop it installs while a demand can reach
+it over hops of positive weight, which during convergence can include a link
+back towards the source. This applies to the tables as they stand after all
+events of an instant, time zero included. A missing weight refuses the question
+and names the router, the link, the time and the failed elements. A next hop of
+weight zero gets no traffic, and if all installed weights are zero the traffic
+is lost at that router.
+
+Sim also refuses:
+
+- `units.resolution: auto`;
+- metrics of zero, and positive capacities that differ between the two
+  directions of a link; a link may have capacity in one direction only, except
+  between two ASes and under Open/R;
+- a `down` failure of a single direction; a `drop` can affect one direction;
+- pinned routes and traffic engineering outside a mesh;
+- demands that `combine` several sources or destinations.
+
+NetLab-Model refuses demands with `exclude` in time questions. The model has no
+fields for SRv6 locators, SIDs, policies or steering; Sim creates those that
+tunnels need.
 
 ### Open/R in a model
 
-In a domain with BGP, write the following to route between loopbacks within
-each AS.
+To run Open/R alone, write `forwarding: {routing: open_r, admission: none}`. To
+use it as the IGP under BGP:
 
 ```yaml
 domains:
@@ -236,69 +140,76 @@ domains:
     forwarding: {routing: bgp, igp: open_r, admission: none}
 ```
 
-For Open/R alone use `forwarding: {routing: open_r, admission: none}`.
-Omit `decision_delay` and the AS numbers. Give each link a positive
-`delay` in both directions and capacity in both directions. Each router
-has one IPv4 loopback (two with tunnels) and learns routes from its own
-link-state database. Both ends must advertise each other on matching
-ports. The cost is the larger of the two advertised metrics. A soft drain
-adds the domain's numeric increment on the sending side before comparison.
-Node and port increments add up. Under BGP also set `as_path_prepend`.
+`decision_delay` and the AS numbers belong to BGP and are omitted for Open/R
+alone. Every link needs capacity and a positive `delay` in both directions,
+because the delay determines when a routing message arrives.
 
-Time questions start from a settled network as for BGP. Each domain timer
-below uses model time units. The table shows defaults in milliseconds.
+Each router calculates routes from its own link-state database. A link is used
+when both ends advertise each other on it, and it costs the larger of the two
+advertised metrics. A soft drain adds the domain's `metric` increment on the
+sending side before that comparison, and the increments of a router and of its
+port add up. Under BGP a soft drain also needs `as_path_prepend`.
 
-| Domain field | Default (ms) | Effect |
+The timers are fields of the domain in the model's time unit. The defaults below
+are in milliseconds.
+
+| Field | Default (ms) | Effect |
 | --- | ---: | --- |
-| `link_down_delay`, `link_up_delay` | 1, 100 | Time to pass a detected loss or return to discovery |
-| `linkflap_initial_backoff`, `linkflap_max_backoff` | 60000, 300000 | An up-to-down transition starts the penalty. Another within the maximum doubles it up to that limit. Starting with a port down adds no penalty. Use zero for both to disable. |
-| `fastinit_hello_time`, `hello_time` | 500, 20000 | First probe after a port becomes eligible, then retry at the fast interval for six intervals and at the normal interval after that |
-| `hold_time` | 30000 | Neighbour lifetime since the last heartbeat. Heartbeats use one third of the smaller hold time. |
-| `adjacency_delay` | 1000 | Batch new adjacencies and metric edits, including soft drains. Reverting a metric keeps the first deadline. Losing any established neighbour publishes immediately and cancels the timer, even if that neighbour was still waiting for its first publication. |
-| `spf_delay`, `debounce_max` | required, 250 | Wait from a topology change to SPF. Each further batch of updates while waiting doubles the delay and starts it again. At the maximum (at least the initial delay) the deadline stays fixed. Zero initial delay means immediate SPF. |
-| `route_delete_delay` | 1000 | Keep an unreachable route until this delay expires. A replacement cancels deletion. |
+| `link_down_delay` | 1 | Time from the detected loss of a port until Open/R acts on it |
+| `link_up_delay` | 100 | Time from the return of a port until discovery starts on it |
+| `linkflap_initial_backoff`, `linkflap_max_backoff` | 60000, 300000 | A port that goes down is held back for the initial penalty after it returns. Another failure within the maximum doubles the penalty up to that maximum. A port that is down from the start has no penalty. Zero for both disables it |
+| `fastinit_hello_time`, `hello_time` | 500, 20000 | Discovery sends its first probe one fast interval after the port becomes eligible, repeats it at the fast interval six times and then at the normal one |
+| `hold_time` | 30000 | How long a neighbour stays up after its last heartbeat. Heartbeats are sent every third of the smaller hold time of the two ends |
+| `adjacency_delay` | 1000 | Time during which new adjacencies and changed metrics, soft drains included, are collected before they are published. Reverting a metric does not move the deadline. The loss of an established neighbour is published at once, together with everything collected so far |
+| `spf_delay`, `debounce_max` | required, 250 | Time from a topology change to the route calculation. Every further batch of updates during the wait doubles the delay and restarts it, until it reaches `debounce_max` (or `spf_delay` if that is larger); from then on the deadline stays. With `spf_delay: 0` the calculation is immediate |
+| `route_delete_delay` | 1000 | How long an unreachable route is kept. A replacement route cancels the deletion |
 
-For example, S sends 80 Gb/s to D directly (cost 1), with a spare path
-through A (cost 2 on each link). Link delays are 1 ms. The direct link
-fails at zero. Both ends notice at 20 ms and publish at 21. D's publication
-reaches S through A at 23. With `spf_delay: 10`, this moves the SPF deadline
-from 31 to 43. With `fib_update_time: 50`, S switches at 93 and loses
-7440 Gb/s·ms. A horizon ending while an update or a deletion is pending
-does not count as convergence.
+As an example, S sends 80 Gb/s to D over a direct link of cost 1 and can also
+reach it through A over two links of cost 2. All links have a delay of 1 ms,
+`detection_time` is 20 ms, `spf_delay` 10 ms and `fib_update_time` 50 ms. When
+the direct link fails at zero, both ends notice at 20 ms and publish at 21 ms,
+so S would calculate routes at 31 ms. At 23 ms the publication of D arrives
+through A, which doubles the delay and moves the calculation to 43 ms. S
+forwards through A from 93 ms on and has lost 7440 Gb/s·ms.
 
-This deterministic single-area profile follows
-[Open/R 81dae4c](https://github.com/facebook/openr/tree/81dae4ca2/openr).
-It starts undrained with static costs. It uses reflected hellos without
-jitter. Each router opens its own reliable session to each neighbour,
-exchanges databases on connection and sends versioned updates on that
-session. It uses the first Spark adjacency to come up and keeps it until
-that adjacency goes down. It then uses a remaining adjacency, if any.
-Port order breaks ties among simultaneous arrivals or several survivors.
-The two clients can use different links when one end detects a failure
-first. An incoming session does not determine the local client's port.
+A port failure and the withdrawal of a route are separate events. The failure
+affects forwarding as soon as the router detects it, while the route stays in
+the table until Open/R replaces it or `route_delete_delay` ends. A port change
+alone therefore does not start the installation of a new table. If the port
+returns at 1000 ms, before Open/R withdraws the route at 1031 ms, traffic
+resumes at 1000 ms over the kept route, and with a `fib_update_time` of 50 ms
+the withdrawal takes effect at 1081 ms. Sim does not model rediscovery of the
+neighbour for forwarding over a kept route.
 
-Publication time includes propagation over each link. A settled model starts
-heartbeat clocks at zero. One agent run processes simultaneous deliveries
-as one batch. Setting the link penalty or SPF time to zero is a
-simulation option. A data-only `drop` still passes protocol traffic. A long carrier
-delay can let a heartbeat expire first. A router returning after a reported
-outage starts a fresh generation. A port that went down while the router
-was off starts down, without another detection interval or a local flap
-penalty. Its neighbours retain their port penalties. A short outage that
-no peer reported preserves the router's state and detection delays.
-There is no graceful restart, separate initialization barrier, TTL refresh,
-rate limiting, programming failure, RTT measurement or wire encoding.
+Sim models a single area with static costs and follows [Open/R
+81dae4c](https://github.com/facebook/openr/tree/81dae4ca2/openr). The profile is
+deterministic: hellos have no jitter, and messages that arrive at the same
+moment are processed together. Each router opens its own session to each
+neighbour over the first adjacency that comes up and keeps it there until that
+adjacency goes down, then moves to another one if there is any. Ties are broken
+by port order. The two ends can thus use different parallel links. A new session
+exchanges the whole databases, and later updates are flooded over it.
+
+Heartbeats start at time zero in a settled model. A `drop` failure does not stop
+protocol messages. If detecting a port failure takes longer than `hold_time`,
+the heartbeats can expire first. A router that returns after a reported outage
+starts over without penalties on its own ports, while its neighbours keep
+theirs. Graceful restart, the initialization barrier, TTL refresh, rate limits,
+programming failures, RTT measurement and wire encoding are not modelled.
 
 ### BGP in a model
 
-With `routing: bgp` every router of the domain runs the [BGP agent](#bgp).
-NetLab-Model derives the sessions: one over each link between two ASes, and a
-full mesh between the loopbacks of each AS. The IGP runs only on links inside
-an AS. The domain needs `decision_delay`, and `spf_delay` if it has such links.
-An UPDATE takes the link's `delay` in the direction it is sent. Traffic does not
-wait for it.
+With `routing: bgp` every router of the domain is a BGP speaker. NetLab-Model
+derives the sessions: one over each link between two ASes, and a full mesh
+between the loopbacks inside each AS. The IGP runs only on links inside an AS.
+The domain needs `decision_delay`, the time from noticing a change to the new
+BGP table and the updates that report it, and `spf_delay` if it has links inside
+an AS. For comparison, BGP++ batches changes for 200 ms by default. Every link
+needs a positive `delay`, which is the time a routing message takes in that
+direction; user traffic is not delayed by it. A link between two ASes needs
+capacity in both directions.
 
-This fabric has one AS per leaf and one for both spines:
+The following fabric has one AS per leaf and one for both spines:
 
 ```yaml
 units: {rate: Gb/s, time: ms, resolution: 1}
@@ -336,26 +247,69 @@ questions:
     outages: [{failures: S1, start: 300}]
 ```
 
-`cut` loses 40 Gb/s for 91 ms, 3640 Gb/s·ms. S1 notices the cut at 20, decides
-at 30 and has a new table without a route to L1 at 80. Its withdrawal reaches L2
-at 31. L2 decides at 41 and installs at 91. Until then it sends half of the
-traffic to S1, where it is lost as `down` until 80 and as `no_route` after that.
-`drained` loses nothing: L2 has moved to S2 before S1 goes off.
+`cut` loses 40 Gb/s for 91 ms, 3640 Gb/s·ms in all. S1 notices the cut at 20 ms,
+decides at 30 ms and has a table without a route to L1 at 80 ms. Its withdrawal
+reaches L2 at 31 ms, and L2 decides at 41 ms and installs its new table at 91
+ms. Until then L2 sends half of the traffic to S1, where it is lost as `down`
+before 80 ms and as `no_route` after that. `drained` loses nothing, because L2
+has moved its traffic to S2 before S1 goes off.
 
-BGP opens its sessions and settles in the 3600 s before time zero, separately
-for every run. If a decision, an installation or a message is still pending at
-zero, the run reports `incomplete_baseline`. These events do not count towards
-`event_budget`. After zero the run converges only when no message is on its way.
+**Choice of a path.** A router prefers a shorter AS path, then a path from an
+external peer, then the nearest next hop by IGP cost. It ignores paths that
+contain its own AS number. With `multipath`, the default, traffic uses all paths
+that are still equal, even through different ASes; otherwise it uses one of
+them, over all equal IGP paths to its next hop.
 
-A router that comes back after a neighbour noticed its failure starts with empty
-BGP and forwarding tables. If no neighbour noticed, it keeps both. A drain
-lengthens paths by `as_path_prepend` copies. Drains of a router and of its link
-add up.
+**Advertisement.** A router advertises only its best path, and a path learned
+from an internal peer is not passed to another internal peer. If several paths
+are equal, one that has not been lengthened by a drain inside the AS comes
+first, then the one with the lower AS numbers, compared from left to right, and
+then the one from the peer listed first: external peers before internal ones,
+each in the order of the routers.
+
+**Next hops.** The next hop of an internal path is the loopback of the router
+where traffic leaves the AS, and it is followed through the IGP. When the IGP
+installs another route to that loopback, forwarding of the BGP routes that use
+it changes with the same table, even if the next BGP decision is still to come.
+A change among equal-cost IGP paths needs no BGP decision at all. When the IGP
+withdraws the route, the BGP path becomes unusable. An external path follows its
+own port instead. It is lost as soon as the router detects the failure, whether
+or not an IGP calculation is pending: if a table is due at 100 ms, an external
+port lost at 80 ms is already missing from it, even when the IGP calculates
+routes only at 110 ms.
+
+**Sessions.** Both peers try to open a missing session, and the first attempt
+that succeeds serves both; if both succeed at the same instant, there is still
+one session. This has the effect of collision resolution (RFC 4271, section 6.8)
+without a separate exchange. An attempt between external peers takes one delay
+of the link. An attempt between internal peers waits until there is a path
+between the loopbacks in both directions and then takes the longer of the two
+delays. A session ends when a router notices that its port went down, even if
+the port is up again by the time the router acts. The peer is told as soon as
+the port is up, and a new session starts with the whole table. If an internal
+session loses its path, the session and its messages wait for a new one.
+
+**Drains.** A soft drain lengthens paths by `as_path_prepend` copies of an AS
+number. External peers see additional copies of the router's own number.
+Internal peers see a reserved number, which no router of the model uses. The
+drained router's own choice of paths does not change. Drains of a router and of
+its link add up.
+
+BGP opens its sessions and settles during the 3600 s before time zero,
+separately for every run. If a decision, an installation or a message is still
+pending at zero, the run reports `incomplete_baseline`. After zero, a run
+converges only when no message is on its way.
+
+There is no routing policy, so every path is accepted and passed on, all paths
+have the same LOCAL_PREF and any AS carries transit traffic. Hold, connect-retry
+and advertisement timers, MED, ORIGIN, communities, route reflection and IPv6
+prefixes are not modelled.
 
 ### Tunnels and their controller
 
-The demands of a `centralized_te` mesh take strict SR tunnels that a controller
-installs. Pass `run` the controller, a callback:
+The demands of a `centralized_te` mesh are carried by strict SR tunnels that a
+controller places. Sim simulates the cycle of the controller and the routers,
+and leaves the choice of the paths to a callback:
 
 ```python
 def controller(request: ControllerRequest) -> Sequence[netlab_model.Tunnel]: ...
@@ -363,373 +317,159 @@ def controller(request: ControllerRequest) -> Sequence[netlab_model.Tunnel]: ...
 result = run(request, controller=controller)
 ```
 
-`netlab run` supplies one that places the tunnels with NetGraph. Sim itself
-computes no paths. A question whose demands use no mesh takes no notice of the
-argument, and a question with meshes and no controller is refused.
+`netlab run` supplies a controller that places the tunnels with NetGraph. A
+question that uses a mesh is refused without one, and other questions ignore the
+argument.
 
-**What the controller gets.** `ControllerRequest` has the number of the read
-(`cycle`), its `time`, the `topology` and the `offers`. With `shortest_paths` the topology
-includes the internal links that neither end has detected down, with the metric
-each end advertises. Both IGPs use current capacity. An offer is
-what a head sends into a mesh toward a tail at that instant, lost traffic
-included. A group without traffic has an offer of 0 and still gets tunnels. The
-callback is not called again until the topology or an offer changes. It returns
-strict paths over the given links, at most one tunnel per path.
+**What the controller sees.** A `ControllerRequest` has the number of the read
+(`cycle`), its `time`, the `topology` and the `offers`. An offer is the traffic
+that a head sends into a mesh towards a tail at that instant, including what is
+lost on the way. A group without traffic has an offer of zero and still gets
+tunnels. The callback returns strict paths over the links of the topology, with
+at most one tunnel per path, and is called again only when the topology or an
+offer has changed.
 
-With Open/R the controller can reach every enabled router in the domain,
-even across a data-plane partition. At each read it combines their databases.
-For each origin it takes the newest whole publication, including one with no
-edges. Only matching advertisements at both ends make a link. Both directions
-cost the larger metric, including soft drain increments. A read can precede
-publication or precede SPF. The snapshot lasts until the next read.
+With `shortest_paths` the topology contains the links inside the AS that neither
+end has detected as down, with the metric that each end advertises and the
+current capacity. With Open/R the controller reads the databases of all enabled
+routers, even if the network is partitioned, and takes the newest publication of
+each router. As in the route calculation, a link needs both ends to advertise it
+and costs the larger metric, soft drains included. A read can come before a
+change has been published. The last publication of a router that is off can
+survive in the databases of others, since publications do not expire, but its
+neighbours withdraw their side of the link. A router that restarts replaces what
+it published before. If all routers are off, the topology is empty.
 
-If every router is off the snapshot is empty. A disabled router contributes
-no database. Its last publication may survive in enabled routers until
-superseded or the last copy disappears. This profile has no TTL expiry.
-A neighbour's withdrawal alone removes their link. An empty database on
-restart contributes nothing. A stale copy cannot displace a newer one.
-The version compares restart generation first and then sequence, so the first
-local publication after a restart beats the old generation. As in KvStore,
-ties compare origin then value. Here each key has one writer, values compare
-by the ordered edges then the second loopback, and there are no TTL updates.
+**When tunnels change.** The first read comes `controller_phase` after zero, and
+the following ones every `controller_period`. The phase is a whole period for
+`worst`, the default, half a period for `mean`, or the time written. Routers
+receive the new tunnels `controller_delay` after the read, and each replaces all
+its groups at once when its own `fib_update_time` has passed, regardless of the
+others. If the tunnels of a later cycle arrive while a router is still
+installing, they take the place of the earlier ones in the same table at the
+same time. Before time zero the controller reads repeatedly until its tunnels
+stop changing; if they do not, the run is an `incomplete_baseline`.
 
-Losing a tunnel at its head leaves
-the route to the second loopback in place. Like the first, that route waits
-`route_delete_delay` for removal when SPF finds no replacement.
-
-**When tunnels change.** The first read comes `controller_phase` after zero and
-the next ones every `controller_period`. The phase is a whole period for
-`worst`, the default, half a period for `mean`, or the time written. The run
-records it with the word as `controller.mode`. Routers get their groups
-`controller_delay` after the read. Each one forwards by them when its own
-`fib_update_time` has passed, whatever the others still have to install, and
-replaces all its groups at once. Groups of a later cycle take the place of
-those that wait to be installed, in the same table at the same time. Before
-zero the controller reads until its tunnels no longer change. If they still do,
-the run is `incomplete_baseline`.
-
-**Which tunnels a flow takes.** Every router has a second loopback in the IGP.
-Under BGP the prefixes of meshed demands have it as their next hop, and other
-prefixes the first one. A router finds the route first. Its next hop names the
-tail, and the mesh of the demand picks the group. A mesh has groups between
-every two routers of an AS that have an external peer or are an end of its
-demands. Under `shortest_paths` it has them between the ends of each demand.
+**Which tunnels a flow takes.** A router first finds the route, whose next hop
+names the tail, and the mesh of the demand then selects the group of tunnels to
+that tail. For this, every router has a second loopback in the IGP. Under BGP it
+is the next hop of the prefixes of meshed demands, while other prefixes use the
+first loopback. Under BGP a mesh has groups between every two routers of an AS
+that have an external peer or are an end of one of its demands. Under
+`shortest_paths` and `open_r` it has them between the ends of each demand.
 
 **Who notices a failure.**
 
-| Failure | Tunnels |
-|---|---|
-| Of a link at the head | With `local_repair` the head takes the tunnel out of the group when its port notices. This is forwarding: neither BGP nor the controller takes part |
-| Further along | The head does not notice. The share of the tunnel is lost until the controller replaces it |
-| Of every tunnel of a group | The class is lost. It does not move to another mesh or to the IGP |
-| Of the tail | BGP follows the second loopback through the IGP, never through the tunnels. When the IGP removes the route, BGP takes another exit |
-| Of the head | A router that comes back after a neighbour noticed its failure has no groups until the controller's next cycle |
+| What fails | What happens to the traffic |
+| --- | --- |
+| A link at the head | With `local_repair` the head stops using the tunnel when it detects the failure |
+| A link further along | The head does not notice, and the share of that tunnel is lost until the controller replaces it |
+| Every tunnel of a group | The traffic is lost as `no_route`. It does not move to another mesh or to the IGP |
+| The tail | BGP follows the second loopback through the IGP, not through the tunnels. When the IGP removes the route, under Open/R after `route_delete_delay`, BGP takes another exit |
+| The head | After it returns from an outage that a neighbour noticed, it has no groups until the next cycle of the controller |
 
-For example, a head sends 40 Gb/s over two tunnels. A link in the middle of one
-fails at zero. With a period of 30000 ms, a `controller_delay` of 1000 and a
-`fib_update_time` of 50, it loses 20 × 31050 = 621000 Gb/s·ms. Had the link been
-the first, with a `detection_time` of 20, it would have lost 20 × 20 = 400.
+For example, a head sends 40 Gb/s over two tunnels, and a link in the middle of
+one of them fails at zero. With a period of 30000 ms, a `controller_delay` of
+1000 ms and a `fib_update_time` of 50 ms, it loses 20 × 31050 = 621000 Gb/s·ms.
+If the first link had failed, with a `detection_time` of 20 ms and
+`local_repair`, the loss would have been 20 × 20 = 400 Gb/s·ms.
 
-One segment list holds six links. A longer path goes on by a binding SID of the
-router after the sixth link. That router installs its part first and the head
-follows, so its new groups take one more `fib_update_time`. Other heads do not
-wait. If an SPF run is due at that router, its part comes after the run. A
-binding SID is never used again for another path. It stays until no head has it,
-installed or on the way.
+A segment list holds six links. A longer path continues from a binding SID on
+the router after the sixth link. That router installs its part first, after a
+pending route calculation if there is one, and the head follows, so its new
+groups take one more `fib_update_time`. Other heads do not wait.
 
-The run record has `controller: {period, delay, phase, mode}`. A `tunnel_down`
-event names each tunnel whose link fails. A `tunnels_installed` event comes
-when every router that a cycle changes has its groups, or those of a later
-cycle. It has the tunnels that the cycle itself `removed` and `added`. A later
-cycle can come first, if it changes only faster routers. A cycle without
-changes has no event. A run does not converge while the controller has not yet
-read a change. A loss for want of a tunnel is `no_route`.
+**In the results.** The run record has
+`controller: {period, delay, phase, mode}`, where `mode` tells how the phase was
+written. A `tunnel_down` event names each tunnel broken by a failure or by work,
+and the first failed link on it. A `tunnels_installed` event follows when every
+router that a cycle changes has its groups, or those of a later cycle, and lists
+the tunnels that the cycle `removed` and `added`. The event of a later cycle can
+come first if it changes only faster routers, and a cycle without changes has
+none. A run does not converge while the controller has yet to read a change.
 
-Time questions check the selected routing modes before asking for controller
-or detection times. They support `centralized_te` on a mesh and
-`shortest_paths`, `open_r` or `bgp` on its domain. Maintenance with meshes
-requires Open/R and supports numeric soft drains. The controller follows
-its normal schedule during maintenance. Sim refuses `admission: controlled`,
-more than 63 meshes and heads with `switchover: true`. A forwarding capture
-reports `unsupported_capture_action`, because a table has no tunnels.
-
-### Run results
-
-Each `TimeRunResult.context` identifies the case and question. A named
-study adds `study`. A sampled occurrence adds `occurrence`, and a control
-run sets `control`. A task studied alone adds `task`. NetLab-Model writes each
-run's source case from the bound request, with the causes active at zero,
-their joint consequences, and the exact chance or draw count. The run record
-reports the requested horizon, covered interval, status, units, precision and
-requested snapshots.
-
-`loss` integrates each leaf's shortfall in rate × time units. `downtime`
-adds up the time during which a demand receives less than its unexcused
-offer, after summing across the demand's leaves. `peak` retains the largest
-utilization and all directions tied when it first occurs. It excludes
-directions with zero capacity. If no direction has positive capacity during
-coverage, `peak` is `None`. `convergence` distinguishes the last forwarding
-table (FIB) update from the start of the final stable interval.
-
-`events` gives the causes and effective transition at each change. Events
-for a scheduled outage identify the cause as `{failure, effect, element}` with the outage's authored
-interval. For an outage `cut` of link `B-D` from 20 to 90, both
-`outage_start` and `outage_end` carry
-`{cause: {failure: cut, effect: down, element: {link: B-D}}, interval: [20, 90]}`.
-An outage active at zero is an event at zero, and NetLab-Model also lists
-its causes in the source case of every run, the control's included. A
-`health_broken` event names the affected group and the first violated
-bounds. The outage events keep their own intervals even when one health
-violation spans several outages.
-
-Add `notice` to a fixed outage to tell the operator when it will start
-and end. For example, `{failures: cut, start: 5, end: 9, notice: 3}`
-produces an `outage_notice` at 2 for each affected element. Each row
-gives the same `element` and inner `cause` as the start event, plus
-`start` and, for a repair before the horizon, `end`. The earliest notice
-is at zero. With `notice: 0` it immediately precedes the outage in the
-same instant. An outage starting at or beyond the horizon has no notice.
-The notice wakes the queue. It leaves forwarding and quiet time intact.
-
-`Result.native` holds the last covered interval's carried loads, in study
-and run order, as `((link, from, to), load)` pairs for every direction.
-A run with no coverage has no such pairs. Optional `delivery` rows give the
-offered, delivered and excused rates and the loss rate by cause. A new
-interval starts only where the network or its placement changes.
-
-### Coverage and convergence
-
-The horizon is exclusive. An event precisely there contributes no loss,
-peak or convergence. Convergence starts at the last forwarding change
-or model event within coverage, excluding scheduled changes in demand,
-outage notices, table captures and end-of-coverage reports. If neither occurs, the
-interval starts at zero. A backup link coming back restarts the interval
-even if forwarding stays the same. The interval must have positive
-duration and last at least the question's
-`quiet_time` (0 when omitted), which the run record repeats. A run whose
-last change is at 50 ms of a 100 ms horizon converges at 50 ms under
-`quiet_time: 50` and not under `quiet_time: 51`; one whose idle backup link
-returns at 8 s of a 10 s horizon does not converge under `quiet_time: 3`.
-If routing work is still pending at the horizon, or the final quiet
-interval is shorter than `quiet_time`, the run reports `deadline_exceeded`
-and keeps the full covered measurements.
-
-`baseline_iterations` bounds the clock-free preparation of each run (20
-passes by default). If it does not reach a fixed point, the run reports
-`incomplete_baseline`, with coverage `[0, 0)` and no interval readings or
-peak. An optional nonnegative integer `event_budget` limits the number of
-simulation events dispatched per run after preparation, which includes the time
-before zero under BGP, Open/R or a tunnel controller. Timers, deliveries and
-maintenance deadlines cancelled before their time do not count. If the next
-timestamp cannot be completed within that budget, Sim reports
-`budget_exceeded`. Coverage ends just before the unprocessed instant. An exhausted budget does not shorten a window if
-there are no more events inside it. The requested horizon stays unchanged
-and offsets outside actual coverage receive the stop reason. Check `TimeRunResult.covered`
-before using a measurement that needs the full horizon.
-
-### Numbers and forwarding captures
-
-Sim uses the exact numbers supplied by NetLab-Model. A model float means
-the shortest decimal spelling that reads back to the same binary value.
-NetLab-Model supplies the exact offer after scaling. A drawn scale applies
-to a whole run, including every outage, recovery and capture. The offer
-rounds up once to whole quanta before NetLab-Model splits it among leaves.
-A Python float passed separately, such as a capture offset, keeps its
-exact binary value. Time table reductions use integers for whole quantities
-and exact fractions for nonintegral values. NetLab-Model checks time rows at
-attachment and when building the answers document.
-
-`Outputs` checks `delivery` and `tables_at` when it is built. `delivery` is `True` or
-`False`, and `tables_at` is a sequence of `int`, finite `float` or
-`fractions.Fraction` offsets. Strings, byte strings and booleans are refused.
-An invalid offset is reported with its field and position, such as
-`outputs.tables_at[1]`. `run` requires distinct offsets in
-`[0, horizon)`, in model time units. A capture sees the forwarding tables
-installed after that instant's events. Without capture requests,
-`TimeRunResult.tables_at` is `None`. When captures are requested, each entry
-has an `instant` and either a `table` key into `TimeStudy.records` or a `reason`
-for unavailability. Entries follow the order of the requested offsets. The record
-includes forwarding-router identities, the routed case, next hops and
-weights, and whole-unit offers. Soft drains in force are recorded in
-`case.drain.soft`, including the sending end of a drained direction.
-
-To replay a capture, give
-`netlab_model.build_results` a mapping of the form
-`{"results": {"snapshot": record}}` and refer to `snapshot` in a placement
-question's `forwarding.table`. Pass the result to `netlab_model.ask` as
-`results=` and run the placement with NetGraph. A transient loop, a
-hard drain or a delivery-only drop can prevent a capture. The run keeps
-its measurements. Insufficient link capacity does not make a table unavailable.
-Replay applies the original model's link capacities to the recorded
-offers. While a campaign has changed a nominal capacity, the table
-format cannot reproduce the live state. Such offsets report
-`unsupported_capture_action`. Delivery and load measurements continue.
-
-An event's effective drain change names the hard and soft targets in force.
-The model's drain policy determines their metric changes and last-resort
-behavior, so the event does not repeat those actions. Releasing the last
-drain records empty target sets.
-
-### Direction load series
-
-Set `Outputs(loads=True)` to collect both directions of every wire, or
-pass a tuple such as `Outputs(loads=("A-C",))` to collect both directions
-of each listed link. The default `False` leaves collection off.
-`run` binds the selection through NetLab-Model before simulation. Use exact
-link addresses, including the member index of a counted link. NetLab-Model
-refuses empty tuples, duplicates and unresolved or ambiguous addresses.
-
-After `netlab_model.attach`, `study.scopes` holds the roster, and
-`run_result.loads` holds the corresponding series. For each scope,
-`series.directions[i]` gives the intervals for `roster.directions[i]`.
-An interval has `start`, `end`, `value` (traffic carried) and
-`capacity` (available capacity). Load intervals use exact `int` or
-`Fraction` values, including for whole quantities. Times are in the model's
-time unit, and traffic and capacity are in its rate unit. Intervals include their
-start and exclude their end. Equal neighbouring readings are merged.
-Every direction has readings only within the run's actual coverage.
-A side configured with zero capacity reads zero for both values.
-A hard drain or a drop can leave capacity available while traffic is zero.
-`series.loop_intervals` covers the times when any demand in the routing
-scope lost traffic to a loop. These intervals are available with delivery
-rows disabled and include loops outside the selected links.
-
-`series.loss` records rates by cause and demand priority. A row's `out`
-names the direction at its sender, `in_` names it at its receiver, and
-`at` names the router for loss of traffic it originated. For example, if
-A→B carries 100 Gb/s out of 130 over 10 seconds and all loss is from priority 1,
-the row for direction 0 in the answers document is:
-
-```json
-{"out": 0, "cause": "capacity", "priority": 1, "intervals": [[0, 10, 30]]}
-```
-
-Multiplying rate by duration gives 300 Gbit, or 37.5 GB. The cause can be
-`capacity`, `down`, `drop`, `hard_drain`, `loop` or `no_route`. A failed
-direction still chosen by a route records `down` at its output. At a router
-without a route, its own traffic is lost at `at` and arriving traffic on
-the respective inputs. A loop is recorded on the input where traffic returned.
-
-Loss rows come with any enabled `loads` selection, including with
-`delivery=False`. `out` and `in_` cover the selected directions and
-`at` covers all routers. Within coverage, an absent row or interval for one
-of those places means zero. Unselected directions have unknown loss.
-
-If the question's combined roster, load and loss series exceed the collection limit of
-16 MiB in estimated compact JSON bytes, all its studies omit `scopes` and
-`loads`. The live answer's
-`load_size_limit` gives the limit and the context in which it was exceeded.
-Loss, downtime, peak, requested delivery and captures remain available.
-
-### Supported routing
-
-Sim supports at most one routing domain. If present, it must include every
-leaf router. Use shortest paths with equal shares or a weight table, [Open/R](#openr-in-a-model), or
-[BGP](#bgp-in-a-model) with `admission: none` and `igp: shortest_paths` or
-`igp: open_r` inside an AS. Demands can also use
-[centralized meshes](#tunnels-and-their-controller). Sim installs all
-eligible equal-cost next hops, including parallel links, with no fixed group
-width. Under BGP, `multipath: false` limits a router to one BGP path. Each
-resolved demand leaf needs one source and one destination.
-
-A router without entries in the weight table splits equally. A router with
-entries needs a weight for every installed next hop when a demand can reach
-the router over positive-weight hops.
-During convergence that can include a link back to the source in a transient
-loop. The tables count as they stand after all events of an instant, time 0
-included. A missing weight refuses the question with the router, link, time
-and failed elements. A zero weight sends no traffic on that hop. When all
-installed weights at a router are zero, traffic reaching it is lost there.
-
-A link between two ASes needs capacity in both directions.
-
-Sim refuses automatic quantum planning, multiple domains,
-pinned routing, TE routing outside a mesh, multi-end `combine` demands, binding controlled admission,
-active zero metrics, positive asymmetric wire capacities and directional
-carrier-down faults. NetLab-Model refuses per-demand `exclude` when binding a
-time question. A model configures no SRv6 locators, SIDs, policies or steering
-of its own. Sim makes those that [tunnels](#tunnels-and-their-controller) need. A multi-domain refusal identifies the routing
-domains, not overlapping failure groups. When whole-unit capacity sharing
-does not settle, the refusal identifies the priority, demands and links
-involved. A delivery-only drop can affect just one direction while the
-carrier stays up.
-
-### Limits
-
-In the native simulator, dense cycles of recursive static routes can require
-exponentially many searches as the depth limit grows because different paths
-exclude different ancestors. The default depth limit is eight prefixes.
-Dense cycles can still require many searches at that limit.
+**Limits.** Meshes and the forwarding beside them need `admission: none`. A
+question can use up to 63 meshes, and their heads must have `switchover: false`.
+Maintenance is supported only over Open/R, with soft drains that state a
+`metric`. The controller keeps its schedule during maintenance. A forwarding
+table cannot describe tunnels, so a capture reports
+`unsupported_capture_action`.
 
 ### Traffic accounting
 
-Loads, capacity and utilization use the model's payload rates. A direction
-with zero effective capacity carries nothing and is excluded from the peak.
+Offers, loads and capacities are payload rates in the rate unit of the model. A
+direction whose effective capacity is zero carries nothing.
 
-Lower priority numbers are served first. At one priority, all sources send
-their offers on the installed forwarding. A binding direction gives each next
-unit to the claim with the greatest ratio of arrivals to one plus the amount
-already passed. An exact tie goes to the claim whose name sorts first. For
-example, offers of 4 and 12 on 12 pass 3 and 9 at resolution 1. Within a claim,
-Sim divides the passing units among its sources, then among each source's
-entries, by the same rule. Tunnels of one demand that share a link are entries
-of their own, in the order of the routers ahead of them. If traffic crosses a
-link again later on its way, the first crossing passes first. The same rule
-splits units among a group's next hops using their weights. An exact next-hop
-tie goes to the next router whose name sorts first. So does a tie between
-tunnels: at the first router where their paths part, the name that sorts first
-wins. Names of links matter only between parallel links. Controlled admission
-is supported only when no direction binds. Sim refuses binding controlled
-admission, naming the direction and claims.
+When a link cannot carry everything, demands with a lower priority number are
+served first. Among demands of one priority, each unit of capacity goes to the
+demand with the greatest ratio of arriving traffic to one plus the units it has
+already been given. Offers of 4 and 12 on a link of 12 thus pass 3 and 9 at
+resolution 1. The units of a demand are divided by the same rule among its
+sources and then among the ways its traffic arrives, where each tunnel counts
+separately. If traffic crosses a link again later on its path, the first
+crossing is served first. The rule also divides traffic among the next hops of a
+group, using their weights.
 
-A failed source or destination excuses its own traffic immediately, including
-traffic in a mesh. Interface addresses and static host routes with only
-`receive` next hops both identify local destinations. A shared address stays
-available while any owner is enabled. Excused traffic contributes neither
-loss nor downtime. An outage at a transit
-router or link does not excuse the demand.
+Exact ties go to the name that sorts first. Demands are compared by their own
+names, next hops by the name of the next router, and tunnels by the first
+routers at which their paths part. Link names matter only between parallel
+links.
 
-A route to a directly connected subnet forwards only to an address that the
-peer owns on that link. Otherwise the traffic is dropped locally. IPv4
-network and broadcast addresses on prefixes shorter than /31 are not
-forwarded.
+A failed source or destination excuses its own traffic at once, in a mesh as
+well. Excused traffic counts neither as loss nor as downtime. The failure of a
+router or link in between excuses nothing. Demands that NetLab-Model discards,
+such as one from a node to itself, use no capacity and have no rows for delivery
+or loss.
 
-An arriving share that revisits a router is lost after charging the closing
-direction once. Other shares keep going. A router knows a packet by what it
-looks up there. Traffic that reached it in a tunnel ending there and comes back
-outside one is lost, and so is traffic that comes back to the head of its
-tunnel. A router that only carried the tunnel has not looked up the packet
-inside. If the assignment of histories at a
-merge can change where shares loop, the run is refused and names the router
-and demand.
+Traffic that returns to a router it has already passed is lost on the link that
+closes the loop, after it has used the capacity of that link once. Other shares
+of the demand continue. A router recognizes traffic by what it looks up. Traffic
+that arrived in a tunnel ending at the router and comes back outside a tunnel is
+therefore in a loop, and so is traffic that returns to the head of its tunnel. A
+router in the middle of a tunnel has not looked at the packet inside and does
+not recognize it. In rare cases, when shares with different histories merge, it
+is ambiguous which of them loops. Sim then refuses the question and names the
+router and the demand. It also refuses, naming the priority, demands and links,
+when the division of capacity in whole units does not settle.
 
 ### Demand over time
 
-For a time question, Sim reads the run's initial offers and schedules one
-demand boundary at a time. It rounds each changed offer to whole units
-before splitting it among endpoints. A `demand_change` event names the
-demand record at every scheduled step, including steps that round to the
-same units. These events leave the quiet interval intact. A simultaneous
-routing change still restarts it. Control runs follow the means. Sampled
-runs follow their own draws, including any `redraw` clock.
+A run reads its first offers at time zero and then changes them at every step of
+the [demand
+profiles](https://github.com/networmix/NetLab-Model/blob/v0.5.0/docs/language.md#demand-profiles).
+Each offer is rounded to whole units before it is split among endpoints. The
+control run follows the mean values, and a drawn run follows its own draws,
+including any `redraw`.
 
-Within a run, Sim can reuse a placement when every source offers the
-same units again on an unchanged network. For example, a daily profile
-with 48 half-hour steps can reuse the first day's placements on later
-days. Sim keeps at most 64 reports and reduces that number on large
-networks. Eviction only causes a fresh calculation. An outage, repair
-or forwarding update invalidates the stored placements.
+Every step is recorded as a `demand_change` event with the name of the demand,
+even if the rounded offer stays the same. Such an event does not interrupt the
+quiet interval that [convergence](#coverage-and-convergence) requires.
+
+When the offers of an earlier step return while the network is unchanged, for
+example on the second day of a daily profile, Sim reuses the placement it has
+already calculated. It keeps at most 64 placements per run, and fewer on large
+networks. This affects only the running time.
 
 ### Maintenance and gates
 
-A `health` policy observes the state of each selected group. Its
-`require` accepts two bounds. `min_up` counts members outside the
-`down` state. `min_passing` also excludes members in the `drop` state.
-A drain leaves both counts unchanged. Neither bound needs traffic.
+A question with a list under `maintenance` runs the tasks of those plans
+together, subject to their windows, limits and gates. Plans, windows, phases and
+notices are defined in the [language
+reference](https://github.com/networmix/NetLab-Model/blob/v0.5.0/docs/language.md#maintenance-in-time);
+this section describes how Sim schedules the work. The map form, such as
+`{upgrade: {any: 1}}`, instead studies each task alone: it starts at zero
+without regard to windows, limits and gates, while health policies stay active.
 
-The following monitor drains a router after five continuous seconds
-in `down`, `drop` or a succession of the two. It keeps the drain until
-the router has been healthy for two seconds.
+#### Health policies
+
+A health policy observes groups of elements. `min_up` counts the members that
+are not down, and `min_passing` those that are neither down nor dropping
+traffic. Neither needs traffic to be present, and a drain changes neither count.
+A policy without `phases` only records when its groups are unhealthy.
+
+The following policy drains a router that has been unable to pass traffic for
+five seconds, whether it was `down`, in `drop` or first one and then the other,
+and returns it once it has been healthy for two seconds:
 
 ```yaml
 health:
@@ -741,266 +481,589 @@ health:
     phases: [{drain: hard}]
 ```
 
-With a fault on [1, 10), the group is unhealthy on [1, 10) and drained
-on [6, 12). Repair at 6 prevents the drain if the group stays healthy
-after starts at 6. A task taking another member down at the same instant
-continues the original violation and its clock. A policy without phases only
-observes. Each row of `TimeRunResult.health` identifies the group, its
-`broken` intervals and its `drained` intervals with zero-based phase numbers.
-The end of coverage closes any open intervals.
+If a router fails on [1, 10), its group is unhealthy on [1, 10) and drained on
+[6, 12). If it is repaired at 6, it is not drained. If work that starts at 6
+takes it down again, however, the violation continues without interruption and
+the drain begins then.
 
-List-form maintenance runs the bound plans together. Each task must fit
-in one window. A `period` repeats the window. Each phase replaces the
-previous one at its `after` offset from the start. Map-form maintenance
-runs one task per study from zero, bypassing admission and windows.
-Group monitors remain active.
+#### The order of events at one instant
 
-The plan's `max_parallel` counts running jobs. A live update with
-`phases: []` takes one place and leaves the target in service. The
-plan's `require` checks the current group bounds before admission.
+All events of an instant take effect together, before anyone reacts to them. Sim
+first completes the work that ends, then applies failures, repairs and new
+offers, evaluates the health of the groups and only then starts new work. If a
+link fails at the very moment its maintenance ends, it therefore stays down
+throughout.
 
-Pending tasks and automatic withdrawals share a queue. Work becomes ready
-at its first fitting window and a withdrawal when its timer expires.
-Earlier readiness wins, then `order` breaks ties. Tasks respect domain
-`max_unavailable` limits throughout the work. A monitor respects the
-limits it names in `respect_limits`. A start can leave an existing excess
-unchanged. If simultaneous eligible actions compete and their ranks
-cannot settle the order, `disputed` ends coverage before that instant.
-Sim tries a denied action before all tied winners together. This covers
-a task that needs two places taken by different winners.
-The run reason gives `instant` and the competing `members`. A dispute
-seen only in a forecast makes the candidate wait. A later repair may
-prevent the projected conflict altogether.
+#### The queue
 
-If a later action starts after an earlier refusal, Sim retries the waiting
-actions in the same order at that instant. For example, another shutdown
-can move traffic onto a spare path and clear a loss check. With `for: 0`,
-that shutdown can also withdraw a whole group. Another member of the
-group can then start work without using another place under the limit.
-A final health check can also restore a group or end its withdrawal.
-Sim retries waiting actions after each such change, keeping the original
-ticket order and wait reason. If a new shutdown breaks the group again,
-its observation clock starts afresh at that instant.
+Tasks and the drains of health policies wait in one queue. A task becomes ready
+when its first window opens in which it fits as a whole, and a drain when the
+policy's `for` expires. The earlier one goes first, and `order` decides between
+those that become ready at the same instant. If two such actions cannot both
+start and nothing ranks them, the run ends just before that instant as
+`disputed`, and its `reason` names the `instant` and the competing `members`.
+This includes an action that could start only if several equally ranked ones
+stepped aside together. If such a conflict appears only in the projection of a
+gate, the task waits, since a repair may still prevent it.
 
-The event log gives phase changes and wait reasons. A wait separates
-independent batches of starts. A task may return to the queue before
-its first down phase. If it stays in the queue until coverage ends,
-it counts as `not_started`. Once down, it finishes its remaining phases.
-A shutdown that breaks an installed tunnel records `tunnel_down` with
-the first failed link on the tunnel.
-Each plan in `TimeRunResult.tasks` has counts of `done`, `not_started`
-and `not_finished` tasks, and an `end` when all have finished. Completion
-at the end of coverage counts even though its event is outside. Every task
-not done there has a report, `task_still_running` or `task_never_started`,
-also in a run that stopped early.
+A task starts if all of these allow it:
 
-A plan's `gate` can name health policies and static questions. For a
-policy, every group where the task takes a previously available member
-must satisfy its bounds throughout the projection. The task also answers
-for a member that it takes only with other work that is down at the same
-time, such as a link whose two cables are under repair together. The policy's `counts`
-selects whether failures, work or both affect its reading. Sim checks
-the bounds immediately, without waiting for the withdrawal timer.
+- `max_parallel` of its plan, which counts the running tasks, including those
+  with `phases: []` that leave their target in service;
+- `max_unavailable` of every domain, which covers the tasks of all plans
+  together. A limit that is already exceeded does not stop a task that takes no
+  further place;
+- `require` of its plan, checked on the target before the start;
+- the `gate` of its plan.
 
-For static questions pass a callable as `run(request, gate=gate)`.
-Its `GateRequest` gives the question names, exact `time`, current `case`,
-work already `admitted` at this instant, and the `candidate`. The latter
-is `None` when checking running work after a change. The projection
-includes the proposed start, all known phases, reactions and returns.
-From receipt of a notice it also includes the announced cut and repair
-within that interval. An active fault without a notice persists to the
-horizon unless a projected installation removes a matching fault. Sampled
-repair times stay hidden. A notice during preparation leaves the task
-running until its check before shutdown. A task that cannot finish or leaves a new
-reaction deadline beyond the horizon waits.
+A drain of a health policy waits only for the domains named in its
+`respect_limits`.
 
-Sim compares the network with and without the proposed task at each
-projected instant. A gate checks the states where the work makes a
-difference. A second identical soft drain only starts to matter when
-the first one ends. A peak starting at 6 cannot block work from 4 to 6
-if the network would be the same at 6 without that work. For a live
-installation (`phases: []`), the gate normally applies throughout
-the task, including its start and excluding its end.
+When a waiting task is refused and something else then starts, ends or recovers
+at the same instant, Sim tries the waiting tasks again in the same order,
+because the change may have cleared the reason. For example, another shutdown
+can move traffic to a spare path, or withdraw a whole group so that work on
+another of its members takes no further place.
 
-Both forecasts follow health timers and announced outages. Different
-timers alone do not trigger questions. They can still lead to different
-withdrawals after the task ends.
+A task can return to the queue until its first `down` phase begins, since the
+gate is asked again immediately before that. From then on it completes all its
+phases, even if a limit is broken in the meantime. A task that returns starts
+its preparation from the beginning.
 
-Suppose a group withdraws after four seconds down and stays out for
-three seconds after recovery. An announced cut from 17 to 21 ends just
-in time to avoid withdrawal. Work from 15 to 17 on the same target
-makes the group withdraw at 19. Even with no timer running at 19,
-the gate checks the repair at 21 and the hold up to, but excluding, 24.
+The events record every phase and every wait with its reason. A wait is recorded
+again only when something else holds the task. For each plan,
+`TimeRunResult.tasks` counts the tasks `done`, `not_started` and `not_finished`
+and gives the `end` once all are done. A task that is not done when the run ends
+also has a `task_never_started` or `task_still_running` event at the end of
+coverage, even if the run stopped early. A task that ends exactly there counts
+as done, although the event of its end is no longer part of the run.
 
-If failures or other shutdowns already take the entire target down,
-even a live installation contributes no questions there. An earlier
-automatic withdrawal of a down link only matters if it affects other
-working elements or still differs after the link returns. A known
-repair can bring the task's questions back into scope. If only the
-installation clears a matching `down` failure, the target would stay
-down without that installation. Other tasks see the repair.
+#### What a gate checks
 
-A target with `effect: drop` still attracts traffic. A gate checks a
-drain that can overload a neighbor. A live repair that clears a drop
-tied to the installed value can start while the fault persists.
-Both forecasts include that repair and any resulting release of a
-group withdrawal. The gate still checks additional effects of the
-work, such as a temporary drain or a change in link capacity. A
-timed fault that survives the installation gives no such exemption.
+A gate lists health policies and static questions. Before a task starts, and
+again before it takes its target down, Sim projects the run from that moment to
+the end of the work and of everything that follows from it, such as the drain
+that a health policy starts because of the work and later releases. The
+projection contains the running tasks, all their phases, the timers of the
+health policies and the outages that have been announced with `notice`. A
+failure that has not been announced lasts to the horizon, because nobody knows
+when it will be repaired. A task that would end after the horizon, or that would
+leave a health policy waiting to act after it, does not start.
 
-While the candidate affects the network, Sim also asks the questions
-of running tasks that still affect it. When checking running work
-together, Sim compares against a forecast without those tasks.
-Changes in the applicable questions produce separate calls.
+A **health policy** in a gate must hold for every group in which the task takes
+a member that was available. It must hold at once, without the delay of its
+`for`, and throughout the projection. This includes members that go down only
+together with other work, such as a link whose two cables are repaired at the
+same time. `counts` of the policy decides whether failures, work or both are
+taken into account.
 
-For each `(at, case)` in `call.states`, ask each question using
-`netlab_model.ask(model, name, base=case, at=at)` on the producing model.
-For a final check exactly at the horizon, add `before=True` to read the
-last value within the run. With constant offers and no notices each distinct projected
-case appears with its first instant. It includes
-active faults and the tasks that are down. For example, on a three-rail
-route, a second rail taken down by work can leave forwarding unchanged
-while making one more cut fatal. The gate sees both states.
-Return a `GateResult` tuple with the blocking entries, each marked with
-its projected `at`. Return `()` if every check holds. Violations make work
-wait. Sim reuses a denial while the network and relative projection stay
-the same. It checks again before shutdown and revisits a block on running
-work when a phase changes or a group returns.
-A refusal sets `gate_refused` and ends coverage before that instant.
-The result keeps the diagnostics and covered measurements. An exception
-from the callback propagates unchanged. The standalone command refuses
-a plan requiring an external callback.
+A **static question** is asked in each projected state in which the task makes a
+difference to the network. The question brings its own demands, so work can be
+checked against a forecast that is larger than the offer of the run. It is also
+asked at every moment within the projection when those demands change. Its own
+failures come on top of the state: when two rails of a link are redundant and
+work takes one of them, forwarding does not change, but a question about one
+more cut sees that the next failure would break the link.
 
-When a gate question has known changes in demand, Sim tests projected
-states at those changes too. If a phase would start Δ seconds after
-admission and demand changes at B, the next opportunity can be B − Δ.
-This includes later phases of a health reaction caused by the task.
-For example, a drain that softens after 10 seconds can let work start
-at 2 when peak demand ends at 12. The same rule applies to announced
-outage boundaries. If shutdown follows two seconds of preparation,
-a known repair at 9 can allow a start at 7. This also applies after a
-task returns to the queue at shutdown. Its next attempt includes the
-full preparation again. A new forecast time alone does not repeat a
-wait for the same violation.
-For another job's completion, Sim waits for the actual event. An interruption can change that deadline.
+To find where the task makes a difference, Sim compares the projection with one
+that lacks the task. The following cases are results of that comparison:
+
+- A second soft drain of an element that is already drained counts only from the
+  end of the first.
+- Work from 4 to 6 is not blocked by a peak that begins at 6, if the network at
+  6 is the same without the work.
+- If failures or other shutdowns keep the whole target down anyway, the task
+  raises no question. Once an announced repair would bring the target back, it
+  does. An installation that alone would end the `down` failure of its target
+  asks nothing for the same reason, while the checks of other tasks see the
+  repair.
+- A task that takes nothing down (`phases: []`) is checked from its start to
+  just before its end.
+- A target that drops traffic still attracts it, so draining it can overload its
+  neighbours and is checked. Installing a value that ends the drop is allowed at
+  once, because both projections contain that repair. A drop that outlasts the
+  installation gives no such exemption. Other effects of the same task, such as
+  a drain or a lower capacity, are still checked.
+- A task can be the reason for a drain that begins after it. Suppose a policy
+  drains a group after four seconds down and releases it three seconds after
+  recovery. An announced cut from 17 to 21 alone does not reach the four
+  seconds. With work on the same target from 15 to 17, the group is drained at
+  19 and released at 24, and the gate checks the time up to 24.
+
+While a task is being considered, the questions of running tasks whose work
+still affects the network are asked as well. After a change, Sim also checks the
+running tasks together. If something in their gates no longer holds, they
+continue, but no task with a target in service starts until it does.
+
+A refused task is tried again when the state of the network changes, and at the
+start time that would move one of its phases to a known change. If demand falls
+at 12, and a health policy softens the drain of the target 10 seconds after the
+task has started, a start at 2 can be the first one that holds. If the target
+goes down after two seconds of preparation and an announced repair comes at 9,
+the task is tried at 7. For the end of another task Sim waits until it has
+happened, since that task may be interrupted.
+
+#### Announced outages
+
+`notice` on a fixed outage says when its start and end become known. The outage
+`{failures: cut, start: 5, end: 9, notice: 3}` gives an `outage_notice` event at
+2 for each affected element, with the `element` and `cause` of the later
+`outage_start`, the `start`, and the `end` if the repair comes before the
+horizon. A notice never comes before zero. With `notice: 0` it immediately
+precedes the outage at the same instant. An outage at or after the horizon has
+none. A notice changes neither forwarding nor the quiet interval, but Sim
+reconsiders the waiting work. A task that is already preparing continues until
+the check before its shutdown.
+
+#### Answering a gate
+
+Health policies are checked by Sim itself. For static questions, pass a callable
+as `run(request, gate=gate)`; `netlab run` supplies one that uses NetGraph. It
+receives a `GateRequest`:
+
+| Field | Content |
+| --- | --- |
+| `questions` | The names of the questions to ask |
+| `time`, `case` | The time of the check and the state of the network then |
+| `candidate` | The task that wants to start or to take its target down. `None` when running tasks are checked again |
+| `admitted` | The tasks that have already started at this instant |
+| `states` | The projected states, each as `(at, case)` |
+
+For each question and each `(at, case)`, call
+`netlab_model.ask(model, name, base=case, at=at)` on the model of the request
+and solve it. If `at` equals the horizon, add `before=True` to read the last
+value within the run. Return a `GateResult` tuple with an entry for each
+question that does not hold, made with `netlab_model.gate_violations` or
+`netlab_model.gate_refusal_reason` and marked with the `at` of its state, or
+`()` if everything holds. When different questions apply to different parts of
+the projection, Sim makes a separate call for each.
+
+If demands are constant and nothing has been announced, each distinct state
+appears once, with the first instant at which it occurs. Sim does not repeat a
+refused call while the network and the projection relative to the start stay the
+same.
+
+A violation makes the task wait. A question that is refused ends the run just
+before that instant with the status `gate_refused`; the run keeps its
+measurements and the diagnostics. An exception raised by the callback reaches
+the caller of `run` unchanged. The [standalone command](#standalone-command) has
+no callback and refuses plans whose gate has static questions.
 
 ### Campaigns
 
-A campaign sets desired attribute values or link capacities on
-successive groups of targets.
-The plan selected through `via` supplies the windows, duration, phases
-and admission rules. A target can run one installation at a time.
-The job takes all eligible changes for that target and plan at its
-start. Only completion changes the installed values. A later campaign
-can take over a field while the job runs. Sim checks what still needs
-installing after completion. A new failure of the target interrupts
-the job and leaves the old values in place.
+A
+[campaign](https://github.com/networmix/NetLab-Model/blob/v0.5.0/docs/language.md#campaigns)
+brings new attribute values or link capacities to groups of elements in stages.
+The maintenance plans named in `via` do the work, with their own windows,
+phases, limits and gates. This section describes how Sim carries it out.
 
-For a link, `set: {capacity: 20}` installs the same positive nominal
-rate in both directions. Use the model's rate units. Sim checks each
-proposed rate against the resolution and its whole-unit limit before
-the run. An equal rate needs no installation. A link with half its
-circuits working carries 10 of the new 20. Repair restores the full
-20. The controller reads the effective rate on its next cycle.
+#### Installations
 
-A gate sees the new rate at completion, including an installation
-with `phases: []`. A reduction extends the forecast through the
-horizon. For example, a reduction from 20 to 10 takes four seconds.
-Demand rises from 8 to 12 at 6 and returns to 8 at 12. A zero-loss
-gate can allow work to start at 8 and complete at 12. An increase
-does not extend the forecast beyond the task and its reactions.
+An element has one installation at a time. When it starts, the task takes all
+changes that are due on the element through the same plan, and the new values
+take effect when it ends. If a later campaign takes over a field in the
+meantime, Sim checks after the end what is still to be installed. A new failure
+of the element interrupts the task and leaves the old values in place. An
+element that already has the value needs no work.
 
-At equal readiness and plan rank, the earlier campaign goes first.
-Within one campaign, `first` and `any` give the selection order.
-Unordered targets or campaigns with the same start can cause a
-`disputed` result if they compete for the last place.
+At equal readiness and rank of the plan, the earlier campaign goes first. Within
+a campaign, `first` and `any` give the order of the elements. Elements without
+an order, or campaigns with the same `start`, can make the run `disputed` when
+they compete for the last place.
 
-Each stage must meet its `done` threshold for the full `hold`.
-A sick campaign pauses new installations. If it stays sick for the
-stage's `rollback.after`, it closes. A later campaign that owns the
-field and can install takes precedence, even while waiting for a window.
-Otherwise the closing campaign's rollback plan restores the last value
-actually installed here by a campaign that remains open, or the initial
-value. This can restore a version that previously failed on this target.
-An earlier campaign that never installed its version here must still
-schedule its own installation. A recovery can cancel a waiting rollback
-with `task_withdrawn`. A rollback already running keeps its assignment.
-If rollback would leave the value unchanged, the owner can request its
-installation immediately. A sick successor stays in the queue while the
-previous version rolls back. Each running task keeps the selection order
-it had at admission, even if its campaign pauses before shutdown.
+#### Stages, pauses and rollback
 
-Failures tied to values see all installations completed at that instant.
-A `while: matches` failure clears when the target stops matching.
-A timed repair continues across replacement. The same uninterrupted
-exposure cannot trigger another failure after repair. Reinstallation
-starts a new exposure even during repair. Sim checks campaign health
-after applying simultaneous repairs and failures. Campaign work on a
-failed target still obeys the other admission rules. Without a notice
-the operator cannot foresee the repair. For example, two parallel paths
-can each carry the full 12 Gb/s. R1 fails from 0 to 2 s and R2 from 1 to
-30 s. Normally the one second of overlap costs 12 Gb. Work starting with
-R1 down at 0 s and holding it down until 10 s costs 108 Gb, even with
-`max_loss: 0`. Repair does not reopen a committed shutdown.
+A stage is complete when its `done` share has had the values and been healthy
+for the whole `hold`. A campaign that is sick starts no installations. If it
+stays sick for the `after` of its `rollback`, it is closed, and the elements go
+back:
 
-A queued replacement
-that clears a matching failure can satisfy `min_up` for the group.
-Gate projections freeze campaign decisions and introduce only announced outages.
+- If a later campaign has reached the element and is not sick, its installation
+  comes next, even if it has to wait for a window.
+- Otherwise the rollback plan restores the value that was last installed on the
+  element by a campaign that is still open, or the initial value. This can be a
+  version that has failed here before. An earlier campaign whose value was never
+  installed here has to install it by a task of its own afterwards.
+- If the rollback would not change the value, nothing is restored, and the
+  campaign that now owns the element can start its installation at once.
 
-The event log records values in `task_start` and `task_end`, interruptions,
-withdrawn waits and changes in campaign health. The `targets` of
-`campaign_affected` name only targets affected for the first time.
-In `campaign_sick` they name every target currently counted as sick.
-A change of targets at the same count produces another event and keeps
-the original rollback deadline. The same target may finish
-several jobs. After `netlab_model.attach`, the run's `campaigns` give stage
-and health histories. Its `values` give counts by field over time, the
-peak number of distinct values (`most`) and its total duration (`most_time`).
+If the later campaign recovers while a rollback is waiting, the rollback is
+withdrawn with a `task_withdrawn` event. A rollback that is already running is
+completed. Running tasks also keep their order when their campaign pauses before
+they take the target down.
+
+#### Capacity
+
+`set: {capacity: 20}` installs a rate of 20 in both directions of a link, in the
+rate units of the model. Sim checks every such rate against `units.resolution`
+before the run. Failed circuits reduce the new capacity in proportion: with half
+of its circuits working the link carries 10, and after the repair 20. A tunnel
+controller sees the current capacity at its next read.
+
+A gate sees the new capacity from the end of the installation. A reduction can
+do harm at any later time, so the projection then reaches to the horizon; an
+increase does not extend it. For example, a reduction from 20 to 10 takes four
+seconds and leaves the link in service. Demand rises from 8 to 12 at 6 and
+returns to 8 at 12. A gate without loss lets the work start at 8, so that the
+lower capacity applies from 12.
+
+#### Failures that follow a value
+
+An outage whose failure set matches a value depends on what is installed. Values
+installed at the same instant are all in place before such failures are
+determined, and the health of campaigns is judged after all failures and repairs
+of the instant. A failure with `while: matches` ends when the element no longer
+has the value. A failure with a repair time lasts for that time, even if the
+value is replaced. After the repair, the same installation does not fail again;
+a new installation starts a new exposure, also during a repair.
+
+In `require` and in a gate, `min_up` does not count such a failure if an
+installation that would end it is waiting. The projection of a gate assumes that
+campaigns make no new decisions.
+
+Since an unannounced repair is unknown to the gate, work on a failed element can
+last longer than the failure itself. For example, each of two parallel paths can
+carry all 12 Gb/s. R1 is down from 0 to 2 s and R2 from 1 to 30 s, so without
+work they are down together for one second and 12 Gb are lost. Work on R1 that
+starts at 0 and keeps it down until 10 s raises that to 108 Gb, even if its gate
+has `max_loss: 0`.
+
+#### Records of a campaign
+
+`task_start` and `task_end` record the values of an installation, and further
+events record interruptions, withdrawn waits and changes in the health of a
+campaign. `campaign_affected` names the elements affected for the first time,
+and `campaign_sick` all that currently count as sick. When these change without
+the campaign recovering, there is another event, but the time until rollback
+continues. One element can complete several tasks.
+
+After `netlab_model.attach`, `campaigns` of a run holds the history of its
+stages and health, and `values` how many elements had each value over time, with
+the largest number of different values at once (`most`) and how long it lasted
+(`most_time`).
+
+### Run results
+
+`netlab_model.attach` turns the result into an answer with one `TimeStudy` per
+study and one `TimeRunResult` per run. Its rows are defined in [Time
+answers](https://github.com/networmix/NetLab-Model/blob/v0.5.0/docs/results.md#time-answers)
+of NetLab-Model. This section describes how Sim measures them.
+
+`context` identifies a run by question and case, and where they apply by the
+name of the study, the number of the drawn `occurrence`, the `control` mark or
+the single `task`. `run` holds the status, the requested horizon, the covered
+interval and the units.
+
+`loss` integrates the shortfall of each source–destination pair over time, in
+rate × time units. `downtime` is the time during which a demand as a whole
+received less than it offered, not counting [excused
+traffic](#traffic-accounting). `peak` is the highest utilization of any
+direction with capacity, with all directions that reached it at the moment it
+first occurred. It is `None` if no direction had capacity.
+
+`events` lists the changes in the order in which they took effect, each with its
+cause and the resulting change in failed and drained elements. The hard and soft
+drains given there are the targets in force; an empty set means that the last
+drain has ended. The metric changes follow from the domain's `drain` and are not
+repeated. A scheduled outage is recorded with its whole interval: for an outage
+`cut` of the link `B-D` from 20 to 90, both `outage_start` and `outage_end` have
+
+```text
+{cause: {failure: cut, effect: down, element: {link: B-D}}, interval: [20, 90]}
+```
+
+An outage that starts at zero has such an event too, and NetLab-Model also lists
+it among the causes of every run's case, that of the control run included.
+`health_broken` names the group and the first bounds that it broke. Each row of
+`health` gives the `broken` intervals of a group and its `drained` intervals
+with the number of the phase, counted from zero. Intervals still open at the end
+of coverage are closed there.
+
+`Result.native` holds the loads at the end of coverage, by study and run, as
+`((link, from, to), load)` for every direction.
+
+### Coverage and convergence
+
+A run covers the time from zero to the horizon, which is not included: an event
+exactly at the horizon has no effect on the results. Always compare `covered`
+with the horizon before using a measurement for the whole period, because a run
+can stop early:
+
+| Status | Meaning |
+| --- | --- |
+| `converged` | The network has settled, as described below |
+| `deadline_exceeded` | The whole horizon is covered, but the network had not settled, or not for long enough |
+| `incomplete_baseline` | The network did not settle before time zero. Nothing is covered |
+| `budget_exceeded` | The run reached `event_budget`. Coverage ends before the instant that could not be completed |
+| `gate_refused` | A question of a gate was refused |
+| `disputed` | Nothing decided which of several competing tasks goes first |
+
+A run converges if nothing changes for the `quiet_time` of the question before
+the horizon and no routing work is pending there. The quiet interval starts at
+the last change of forwarding or the last event, or at zero if there was none,
+and has to be longer than zero. Steps in demand, notices and table captures do
+not interrupt it, while the return of an idle backup link does, although
+forwarding stays the same. A run whose last change is at 50 ms of a 100 ms
+horizon converges at 50 ms with `quiet_time: 50`, but not with `quiet_time: 51`.
+`convergence` gives the `start` of the quiet interval and, separately, the time
+of the `last_fib_update`.
+
+Before time zero, Sim calculates the settled network in up to
+`baseline_iterations` passes, 20 by default. BGP, Open/R and tunnel controllers
+then run for 3600 s before zero. `event_budget` limits the number of simulated
+events after zero and is unlimited by default. Timers and messages that were
+cancelled before their time do not count, and a budget that is used up does not
+shorten a run in which nothing more happens.
+
+### Numbers and forwarding captures
+
+Amounts and times are exact: whole numbers are returned as `int`, others as
+`Fraction`. A decimal number in the model means the value as written. A Python
+`float` passed to `Outputs`, such as a capture offset, keeps its exact binary
+value, so use a `Fraction` for a decimal offset. When the amount of a demand is
+drawn, one draw applies to the whole run, including its outages and captures.
+
+`Outputs(delivery=True)` adds a row for each source–destination pair and each
+interval between changes of the network or the placement, with the offered,
+delivered and excused rate and the [loss by cause](#direction-load-series).
+
+`Outputs(tables_at=(0, 60))` records the installed forwarding tables at these
+offsets in model time units, after all events of that instant. Offsets must be
+distinct numbers within the horizon. `TimeRunResult.tables_at` has one entry per
+offset, in the order given, with the `instant` and either the name of a `table`
+in `TimeStudy.records` or a `reason` why there is none. It is `None` if no
+capture was requested.
+
+A record contains the next hops and weights of every router, the offers in whole
+units and the failed and soft-drained elements. Some states cannot be expressed
+in this form, and the run then keeps its measurements and gives one of these
+reasons:
+
+| Reason | State of the network |
+| --- | --- |
+| `loop` | The installed tables contain a loop |
+| `unsupported_capture_action` | There is a hard drain, a link that has lost some of its circuits, a capacity changed by a campaign, or a mesh |
+| `capture_has_delivery_only_drop` | An element drops traffic |
+| `local_detection_pending` | A router with `local_repair` has not yet detected a failed port |
+| `expanded_wire_capture_condition` | A failed link is one of several made by the same record |
+| `no_forwarding` | The question has no demands left, or the model has no routing domain |
+
+An offset outside coverage gets the reason for which the run stopped.
+
+To replay a record as a static question, pass
+`netlab_model.build_results({"results": {"snapshot": record}})` to
+`netlab_model.ask` as `results=`, write `snapshot` in the `forwarding.table` of
+a placement question and solve it with NetGraph. The replay uses the recorded
+offers and the link capacities of the original model.
+
+### Direction load series
+
+`Outputs(loads=("A-C",))` records the load, capacity and loss of both directions
+of the listed links over time, and `Outputs(loads=True)` those of every link.
+Write the exact address of a link, with the index of a counted member. An empty
+tuple, a repeated address and one that matches no link or several are refused.
+
+After `netlab_model.attach`, `study.scopes` lists the recorded directions, and
+`loads` of each run holds the series. `series.directions[i]` belongs to
+`roster.directions[i]` and consists of intervals with `start`, `end`, `value`,
+the traffic carried, and `capacity`, the capacity available. Neighbouring
+intervals with equal values are merged. A hard drain or a drop can leave
+capacity available while the traffic is zero. `series.loop_intervals` gives the
+times at which any demand lost traffic to a loop, also outside the selected
+links.
+
+`series.loss` gives rates of loss by place, cause and priority. The place is one
+of three: `out`, the direction at its sender; `in_`, the direction at its
+receiver; or `at`, the router where lost traffic originated.
+
+| Cause | Meaning | Place |
+| --- | --- | --- |
+| `capacity` | The direction was full | `out` |
+| `down` | A route still used a failed port or element | `out` |
+| `drop` | A link or a router dropped the traffic | `out` for a link, otherwise the router |
+| `hard_drain` | A hard drain left no next hop | the router |
+| `no_route` | The router had no route, or no tunnel for the demand | the router |
+| `loop` | The traffic returned to a router it had passed | `in_` |
+
+Loss at a router is attributed to `at` for traffic that starts there, and to
+`in_` of the respective directions for traffic that arrives. For example, if A→B
+can carry 100 Gb/s of an offered 130 Gb/s for 10 seconds and all of the loss has
+priority 1, the row for direction 0 in the answers document is
+
+```json
+{"out": 0, "cause": "capacity", "priority": 1, "intervals": [[0, 10, 30]]}
+```
+
+The rate times the duration is 300 Gbit, or 37.5 GB. Losses `out` and `in_` are
+recorded for the selected directions, and `at` for all routers. Within coverage,
+a missing row or interval for one of these means zero, while nothing is known
+about other directions.
+
+If the series of a question would exceed 16 MiB as compact JSON, all its studies
+omit `scopes` and `loads`, and `load_size_limit` of the answer gives the limit
+and the run that exceeded it. The other results are not affected.
 
 ### Standalone command
 
-Use `netlab-sim run MODEL` with a NetLab-Model file. Repeat `--library FILE`
-to load model libraries. Repeat `--question NAME` to select questions. With
-no selection the command runs all questions. NetLab-Model orders the
-questions and builds the shared
-answers document, including the NetLab-Model and NetLab-Sim versions
-for an answer from Sim. Read the document with
-`netlab_model.read_answers` without loading the input model.
+`netlab-sim run MODEL` answers the time questions of a model file and writes one
+answers document.
 
-The default path is `<model_stem>.answers.json` in the current directory.
-Use `-r FILE` or `--results FILE` to choose another path, and `-r -` to
-write only to stdout. `--no-results` runs and checks the selection without
-building a document and cannot be combined with `-r`.
+| Option | Effect |
+| --- | --- |
+| `--question NAME` | Answer this question; can be repeated. Without it, all questions of the model are selected |
+| `--library FILE` | Load a model library; can be repeated |
+| `-r FILE`, `--results FILE` | Write the answers to this file instead of `<model_stem>.answers.json` in the current directory. `-` writes them to stdout |
+| `--no-results` | Run and check the questions without writing a document. Cannot be combined with `-r` |
 
-All selected questions must answer and the document must pass validation
-and UTF-8 encoding before publication. The command replaces a destination
-file atomically and preserves an existing regular file's permission bits.
-A new file gets the process's default permissions. The staged data is
-private to the owner until the final mode is set just before replacement.
-An interruption during writing removes the temporary file. An interrupt
-immediately after its creation, before cleanup is registered, may leave
-a temporary file. A refusal leaves an existing destination unchanged and
-prints no answer document on stdout.
-A stdout write error exits with status 1. Bytes already accepted by the
-reader cannot be taken back. An `incomplete_baseline` run fails the whole
-selection and names its question and status on stderr. It also fails with
-`--no-results`. A `deadline_exceeded` run still reports its measured
-window. The command exits with 0 for success, 1 for a refused or failed run,
-2 for invalid arguments and 130 on interruption.
+The command refuses questions of other types, static questions in a gate and
+tunnel meshes; use `netlab run` of NetLab for those. `netlab_model.read_answers`
+reads the document without the model.
 
-### Installed wheel checks
+The document is written only if every selected question has been answered. A run
+with `incomplete_baseline` fails the whole selection, also with `--no-results`,
+and the command names the question on stderr. Runs that stopped early for
+another reason are written with the interval they covered. An existing file is
+replaced in one step and keeps its permissions; if the command fails or is
+interrupted, the old file stays as it was. In rare cases an interruption can
+leave a hidden `.tmp` file beside it.
 
-From the repository root, after [development setup](../README.md#development),
-install the wheel build tools and NetGraph in the same environment.
+The exit status is 0 on success, 1 if a question is refused, a run fails or the
+answers cannot be written, 2 for invalid arguments and 130 after an
+interruption.
+
+## Native protocol agents
+
+Inside the simulator, routing protocols are agents that run on each router and
+exchange messages over the simulated links. Model questions create and configure
+them automatically. This section is for those who use the agents directly in
+tests or experiments. The modules have names that start with an underscore and
+may change without notice. All times are in seconds, and exact rational values
+stay exact.
+
+`Network.add_agent` adds an agent to a router. An agent runs again when the
+programming status of its routes changes or when a next hop that it tracks stays
+unreachable for another reason; `route_results=False` in its `AgentConfig` turns
+this off.
+
+On a link created with `add_link` or `add_p2p`, `delay` applies from the first
+endpoint to the second, and `delay_back`, if given, in the other direction.
+`Link.configure(delay=...)` sets both unless `delay_back` is given as well. A
+message over a routed session takes the sum of the delays along its path plus
+the processing delay of the sender.
+
+`igp=False` leaves a port out of shortest-path routing. Only standalone Ethernet
+ports accept it. Agents can still form an adjacency over it, and an explicit
+route can use it.
+
+### Installing routes from agents
+
+When a port changes, the router normally installs a new table after its
+`fib_update_time`. If only routes of agents depend on the port, it first waits
+for the agents that are due to run at that moment, so that their new routes are
+part of the same table. Agents scheduled later do not prolong the wait, and
+removing an agent ends its part of it. An agent that needs several runs for one
+calculation sets `AgentOutput.table_pending=True` until the last of them. A new
+table from any source starts the installation, or joins one that has already
+started. A route calculation of the IGP that changes nothing does not end the
+wait.
+
+The router does not wait if a static or other route depends on the port, also as
+a recursive next hop or an unused backup, if the port has an address of its own,
+or if the router has an SR policy that it validates. Changes to the SRv6
+settings of a router can also start an installation.
+
+### Open/R
+
+`OpenRAgent(OpenRConfig(loopback, ports))` from `netlab_sim._agents` runs the
+profile described under [Open/R in a model](#openr-in-a-model). `loopback` is
+the unique IPv4 address of the router as an integer, and `ports` the names of
+its unnumbered point-to-point Ethernet ports. Each port needs a positive metric
+and must take part in the IGP, and each link needs a positive delay. To drain a
+port, change its metric on the interface. With tunnels, `second_loopback` gives
+a second address that is advertised together with the first.
+
+### BGP
+
+`BgpAgent(BgpConfig(asn, loopback, ports, mesh))` from `netlab_sim._agents`
+makes a router a BGP speaker that follows the rules under [BGP in a
+model](#bgp-in-a-model). Every router needs one, and every link a positive
+delay.
+
+- `loopback` is the IPv4 address of the router as an integer. It is advertised
+  as a /32.
+- `ports` lists the Ethernet ports to routers of other ASes, each with one
+  session. Create them with `igp=False`.
+- `mesh` lists the loopbacks of the other routers of the same AS. Sessions to
+  them need an IGP or other routes with a cost.
+- `decision_delay` is the time from noticing a change to the new table and the
+  updates that report it. It is zero by default.
+- `active_ports` limits the external ports on which this router opens sessions.
+  By default both peers try.
+- `drain_asn` is the number that lengthens the paths of a drained router inside
+  its AS. No router may have it as its AS number.
+
+For an internal path, the agent follows the selected /32 route to the next hop
+from `shortest_paths` or Open/R. If a static route, a route of another client or
+an SR policy is preferred, ordinary recursive resolution applies. A default
+route alone does not make a next hop reachable.
+
+To drain a router, set `as_path_prepend` with `Device.configure`, and also
+`drain_metric` if the IGP should avoid it. To drain a link, set
+`as_path_prepend` with `Interface.configure` on the ports at both ends.
+
+### SR policy groups
+
+A controller that calculates strict paths installs them as SR policies:
+
+- `SrPolicy(validate=False)` installs every segment list that can be encoded.
+  The head does not check the SIDs and does not learn of a failure further along
+  the path. The lists stay in the order written until the owner replaces the
+  policy, and the first one wins an exact tie in the split.
+- `device.policy_client(client).sync(policies)` replaces everything that the
+  client owns on the device by the given policies. The change takes effect as a
+  whole after `fib_update_time`.
+- With `local_repair`, the head leaves out the lists whose first port it has
+  detected as down and keeps the weights of the others. If none is left, it uses
+  all of them, and the traffic is lost on their ports.
+- `Nexthop(policy=PolicyByClass(endpoint, ((dscp, color), ...)))` is a route
+  that uses one policy per class (RFC 9256, section 8.6). The route is found
+  first, and the DSCP then selects the policy. Traffic with another DSCP is
+  dropped as `POLICY_DOWN`. A `SteeringRule`, in contrast, matches before the
+  route lookup.
+- `add_local_sid(END_X, persistent=True)` stays installed while its port is
+  down, so that the loss is recorded on that link.
+- `add_local_sid(END_B6_ENCAPS_RED, policy=(color, endpoint))` applies a policy
+  of the same device to a packet that is already encapsulated (RFC 8986, section
+  4.14). Use it to continue a path that does not fit into one list.
+
+### Forwarding on connected subnets
+
+A router forwards to a directly connected subnet only if the peer on that link
+owns the address, and otherwise drops the packet. It does not forward to the
+network and broadcast addresses of IPv4 prefixes shorter than /31. The addresses
+of interfaces and static host routes that have only `receive` next hops are
+local destinations. An address shared by several routers stays reachable while
+any of them is enabled.
+
+### Limits
+
+Recursive static routes are resolved to a depth of eight prefixes by default. If
+they form dense cycles, the number of searches can grow exponentially with that
+depth, because each path excludes different routes, and it can be large even at
+the default.
+
+## Installed wheel checks
+
+After the [development setup](../README.md#development), install the build tools
+and NetGraph in the same environment and run the script from the root of the
+repository:
 
 ```bash
 venv/bin/python -m pip install 'setuptools>=77' wheel 'ngraph>=0.30.0,<0.31'
 bash .superset/check-model-adapter.sh
 ```
 
-The script builds a local Sim wheel without fetching dependencies and checks
-attachment, answers publication and recorded-table replay. It requires the
-same tests to be collected in the checkout and with the wheel installed.
-A skipped adapter test fails the check.
-Only the replay checks need NetGraph. Sim itself answers time questions
-without it.
+It builds a wheel of the checkout without downloading anything, installs it in a
+temporary directory and runs against it the tests of attachment, answers files
+and the replay of recorded tables. A skipped test counts as a failure. NetGraph
+is needed only for the replay.
