@@ -1,11 +1,13 @@
 # Development
 
-- Setup: `bash .superset/workspace.sh setup`. Each worktree gets its own venv.
-  Setup leaves shared Git hooks alone. Add the `model` extra for time-question
-  tests and NetGraph for replay as described in the [README](README.md#development)
-  and [reference](docs/reference.md#installed-wheel-checks).
-- Superset **Run**: `bash .superset/workspace.sh check` runs lint, types and
-  the tests available with the installed dependencies, with coverage (`make check-ci`).
+- `bash .superset/workspace.sh setup` creates a virtual environment for the
+  worktree and does not touch the Git hooks that worktrees share. Tests of time
+  questions also need the `model` extra, as described in the
+  [README](README.md#development), and the replay tests need NetGraph, as
+  described in the [reference](docs/reference.md#installed-wheel-checks).
+- `bash .superset/workspace.sh check` runs `make check-ci` in that environment:
+  lint, types and, with coverage, the tests that the installed dependencies
+  allow.
 - `make qt` runs the tests without coverage, slow tests or benchmarks;
   `venv/bin/python -m pytest --no-cov --benchmark-enable tests/test_benchmarks.py`
   reports timings.

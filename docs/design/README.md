@@ -1,9 +1,10 @@
 # Design
 
 The [routing domains](routing-domains.md) and [timed effects](timed-effects.md)
-pages describe the internal simulator. The protocol and route-policy pages
-specify planned work for Open/R and BGP. The [reference](../reference.md)
-lists the features available through model time questions.
+pages describe the simulator as it works now. The protocol and route-policy
+pages specify the target for Open/R, BGP and route policy; the
+[roadmap](../roadmap.md) says which part of it is implemented. The
+[reference](../reference.md) describes what model time questions can use.
 
 ## Which document decides what
 
@@ -14,8 +15,8 @@ lists the features available through model time questions.
 | What is planned, in which order, and its state | The [roadmap](../roadmap.md), the only place with status |
 | Where a requirement came from | The proposals, at a fixed commit: [protocols](https://github.com/networmix/NetLab-Sim/blob/4da1a032bed0eb681bd46b7c73a0ff5e44d47a6b/docs/design/archive/protocols-r8.md), [route policy](https://github.com/networmix/NetLab-Sim/blob/4da1a032bed0eb681bd46b7c73a0ff5e44d47a6b/docs/design/archive/routing-policy-r4.md) and its [validation](https://github.com/networmix/NetLab-Sim/blob/4da1a032bed0eb681bd46b7c73a0ff5e44d47a6b/docs/design/archive/routing-policy-reviews.md), [network layer](https://github.com/networmix/NetLab-Sim/blob/4da1a032bed0eb681bd46b7c73a0ff5e44d47a6b/docs/design/archive/network-layer-r17.md). Their names, code sketches and measurements do not describe the release. The current design takes precedence. |
 
-When a design page and the code disagree, the code describes today and the
-page describes the target; the plan row says which slice closes the gap. When
+When a design page and the code disagree, the code describes today and the page
+describes the target; the roadmap row says which slice closes the gap. When
 a proposal and a design page disagree, the design page wins.
 
 ## Pages
@@ -43,8 +44,8 @@ slice needs only its own contract and those it depends on.
 
 Rules for these pages:
 
-- One home per requirement. The plan holds order and state; a design page holds
-  the rule; neither repeats the other.
+- Each requirement is stated in one place. The roadmap holds order and state, a
+  design page holds the rule, and neither repeats the other.
 - A design page names no status and no schedule. Planned names (records,
   modules, settings) are written as code-formatted names and are not links;
   links to code point only at files that exist.

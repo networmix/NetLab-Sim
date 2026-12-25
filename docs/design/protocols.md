@@ -5,9 +5,9 @@ holds the common design decisions, the minimum contracts for the next slices
 (F0 and F5) and the requirements that F1a, C6, S1a and S1b must meet. Later
 slices keep their requirements in the original proposal and are listed under
 [Pending contracts](#pending-contracts). The [oracle timing](#oracle-timing) section
-describes the implemented simulator. The proposed protocol interfaces are
-unavailable. See the [roadmap](../roadmap.md) for status and the
-[design index](README.md) for the scope of each page.
+describes the implemented simulator. The interfaces proposed in the other
+sections are not available unless the [roadmap](../roadmap.md) says so. The
+[design index](README.md) gives the scope of each page.
 
 Two kinds of statement appear here:
 
@@ -274,29 +274,30 @@ and X implements.
 
 ### Oracle timing
 
-The native oracle uses one learned topology. A timed run keeps physical
-availability separate from that topology. A surviving endpoint reports
-each link of a failed device after its own carrier debounce. Packet and
-fluid forwarding use physical availability for drops and the local
-oper state for next-hop pruning. A disabled device's derived tables stay
-intact until a surviving endpoint reports its outage. A reported failure
-clears the device's tables. Its return starts a local rebuild.
-Placement applies the same [payload capacity and load rules](../reference.md#traffic-accounting)
-to a settled state and to a state measured between events.
-Continuous class fractions are reusable only when every leg and terminal
-already lands on an exact quantum. Otherwise the placement walks each claim
-at its actual offer. Earlier priorities consume residual capacity before the
-next priority starts. When there is contention, the walk checks the
-allocation against actual downstream arrivals after upstream drops.
+The oracle uses one learned topology, and a timed run keeps the physical
+availability of links separate from it. When a device fails, the surviving end
+of each of its links reports the loss after its own carrier debounce. Forwarding
+uses physical availability to decide what is dropped, and the local oper state
+to decide which next hops are pruned. The tables of a disabled device stay as
+they are until a surviving endpoint reports the outage. The report clears them,
+and the device rebuilds them when it returns.
+Placement applies the same [payload capacity and load
+rules](../reference.md#traffic-accounting) to a settled state and to a state
+measured between events. The fractions calculated for a class of traffic can be
+reused only when every leg and terminal lands on an exact quantum; otherwise the
+placement walks each claim at its actual offer. Each priority uses the capacity
+that the earlier ones have left. When claims compete, the walk checks the
+allocation against the traffic that actually arrives downstream after the drops
+upstream.
 
-The SPF and FIB bands keep a first deadline per device. A change to
-learned adjacencies, metrics or prefixes starts SPF, which reads the
-learned topology at its deadline and publishes the ready table, including
-connected rows and interface eligibility. The FIB resolves against that
-ready view, not a carrier transition still waiting for SPF, and publishes
-both address families in one commit. A newer ready view replaces the
-pending one without rescheduling. Synchronous convergence bypasses the
-deadlines. Model time questions set these timers from the model's
+SPF and FIB installation each have one pending deadline per device, which later
+changes do not move. A change to learned adjacencies, metrics or prefixes starts
+SPF. At its deadline SPF reads the learned topology and publishes the ready
+table, including connected rows and interface eligibility. The FIB resolves
+against that ready view, not against a carrier transition that still waits for
+SPF, and publishes both address families in one commit. A newer ready view
+replaces the pending one at the same deadline. Synchronous convergence ignores
+the deadlines. Model time questions set these timers from the model's
 `spf_delay`, `detection_time` and `fib_update_time`.
 
 ## F5: protocol toolkit
@@ -310,7 +311,8 @@ Shared pieces both protocols use, so neither builds its own:
   slots.
 - **SPF**: a pure ECMP Dijkstra over integer node ids returning distances,
   first hops and predecessor sets. Today the oracle IGP
-  (`netlab_sim/_model/igp.py`) and the reference agent
+  (`netlab_sim/_model/igp.py`), the Open/R agent
+  (`netlab_sim/_agents/open_r.py`) and the reference agent
   (`netlab_sim/_agents/reference.py`) each have their own; the toolkit gives
   protocols one.
 - **Timers**: Open/R exponential backoff, async debounce, throttle, jitter
@@ -333,17 +335,17 @@ proxy rejecting an undeclared attribute read.
 
 ## F1a: order-independent resolver
 
-The depth limit applies to each path from its starting prefix. The default
-limit of eight includes the starting prefix and the direct exit. The resolver
-skips every prefix already on that path. Only the search starting at a prefix
-publishes the status of its rows. A static row that cannot be installed because
-its next hops are unresolved reports `UNRESOLVED`. A prospective next-hop
-query can report `LOOP_DETECTED`.
+The resolver follows each path from its starting prefix, skips every prefix that
+is already on the path and stops at a depth limit. The default limit of eight
+includes the starting prefix and the direct exit. Only the search that starts at
+a prefix publishes the status of its rows. A static row whose next hops cannot
+be resolved reports `UNRESOLVED`, and a prospective next-hop query can report
+`LOOP_DETECTED`.
 
 `resolve_via_default` allows a recursive lookup to use the default route.
 With `lpm_fallthrough`, a lookup can try a less specific match after an
-unresolved prefix. A programmed receive or discard ends that lookup.
-`all_or_nothing` rejects a forwarding group if a leg is unresolved.
+unresolved prefix, unless it meets a programmed receive or discard.
+`all_or_nothing` rejects a forwarding group if one of its legs is unresolved.
 The resolver combines surviving next hops and normalizes their weights.
 By default it keeps all merged next hops. Setting
 `ResolutionPolicy.max_ecmp_paths` explicitly limits the group to the first

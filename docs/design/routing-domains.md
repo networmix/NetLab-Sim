@@ -1,48 +1,61 @@
 # Routing domains and shortest paths
 
-This page describes the internal routing oracle. The [model interface](../reference.md#model-time-questions)
-accepts at most one routing domain.
+This page describes how the built-in shortest-path routing (the oracle) treats
+routing domains. The [model interface](../reference.md#model-time-questions)
+accepts at most one routing domain; the mechanism below supports several.
 
-The oracle reads one learned physical topology per address family. For each
-flow, the set of barred routers is derived from its endpoints and routing
-domain membership, using the transit rule: a router is eligible for a flow
-if it belongs to no routing domain, or if any of its domains permits transit
-or holds one of the flow's ends.
-The oracle removes those routers' adjacencies and prefix advertisements
-before computing shortest paths. It does not confine the computation to
-routers in the source's domain.
+## Which routers a flow may use
 
-The physical topology and the timer pipeline are shared. The oracle enumerates
-distinct eligibility masks from configured source memberships and destination
-host ownership, not from offered traffic. Each distinct nonempty set of barred
-routers gets its own oracle rows and resolved table before any flow needs it.
-Equivalent source memberships and destination ownership are grouped before
-forming pairs, so repeating an endpoint with the same eligibility adds no table.
-The empty mask uses the ordinary table. Different sources with the same
-destination can therefore choose different next hops at the same transit
-router. Both the fluid walk and the packet-by-packet hash walk carry the
-original endpoints through every hop. Each router selects the context using
-its own installed endpoint selector. The ready selector comes from the same
-topology as its ready oracle rows, and FIB installation publishes it with
-those tables even when their rows did not change. Placement still accounts
-for every direction on one common capacity ledger.
+A router is eligible for a flow if it belongs to no routing domain, or if any of
+its domains permits transit or contains one of the ends of the flow. For each
+flow the oracle removes the adjacencies and prefix advertisements of the other
+routers, the barred ones, before it calculates shortest paths. It does not
+confine the calculation to the domain of the source. All flows share one learned
+topology per address family.
 
-A report is learned immediately throughout the network. Every affected
-router runs all of its computations at its own SPF deadline. It resolves
-and installs all ready contexts in the same FIB stage as its ordinary table.
-Adding, removing or changing a demand only changes placement. It neither
-starts SPF nor advances forwarding generations.
-Placement observes only installed contexts. It may read different table
-generations at different routers. A capture checks each scoped table for
-cycles and, when installed address ownership differs, checks the paths formed
-by routers selecting different contexts for the same endpoints.
+Two sources with the same destination can therefore choose different next hops
+at the same transit router. Both the fluid walk and the packet-by-packet walk
+carry the original endpoints through every hop, and each router uses them to
+select one of its installed tables.
 
-The [native witnesses](../../tests/runtime/test_routing_domains.py) check
-directional loads, concurrent flows with different eligibility, a lost
-eligible path, first-report detection and local SPF timing, and replacement
-of a ready table without postponing its FIB deadline. They also check that
-unrelated traffic leaves a failure deadline unchanged, that a new offer uses
-the existing table immediately, and that capture detects scoped cycles at zero
-offer. An address acquiring a second owner leaves the old 4 Gb/s path in use
-until the forwarding router installs at 1.375 s. The next interval carries
-10 Gb/s, whether the new selection is a new or previously installed table.
+## Tables
+
+Each distinct nonempty set of barred routers has its own oracle rows and its own
+resolved table, called a context here. Flows that bar no router use the ordinary
+table. The sets follow from the configured domain memberships of the sources and
+from the ownership of the destination addresses, not from the offered traffic,
+so every table exists before a flow needs it. Endpoints with the same
+eligibility are grouped first, and repeating such an endpoint adds no table.
+
+The selector that maps endpoints to contexts is calculated from the same
+topology as the rows. It is installed together with the tables, even when their
+rows did not change.
+
+## Timing
+
+A failure report is learned immediately throughout the network. Every affected
+router runs all its calculations when its own SPF delay ends, and installs all
+contexts in the same step as its ordinary table. Adding, removing or changing a
+demand changes only the placement: it neither starts SPF nor installs a table.
+
+Placement reads the installed contexts, which can come from different
+calculations at different routers, and accounts for every direction in one
+common capacity ledger. A capture of the tables checks each context for cycles.
+When the installed address ownership differs between routers, it also checks the
+paths that arise from routers selecting different contexts for the same
+endpoints.
+
+## Tests
+
+The [routing-domain tests](../../tests/runtime/test_routing_domains.py) check
+loads by direction, concurrent flows with different eligibility, the loss of an
+eligible path, detection by the first report, local SPF timing, and the
+replacement of a ready table without a later installation. They also check that
+unrelated traffic does not move the time of an installation, that a new offer
+uses the existing table at once, and that a capture finds cycles in a context
+without traffic.
+
+One of the cases gives an address a second owner. The old path, which carries
+4 Gb/s, stays in use until the forwarding router installs the new selection at
+1.375 s, and the next interval carries 10 Gb/s, whether the selected table is new
+or was already installed.
