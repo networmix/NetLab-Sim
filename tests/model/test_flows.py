@@ -288,7 +288,7 @@ class TestPerDemandAccounting:
         assert sim.timeline.delivered_series() == [(0, pytest.approx(100e6)), (5, 0.0)]
 
 
-class TestReviewRegressions:
+class TestLossAttributionAndReuse:
     def test_lossy_units_small_demand_fits(self):
         net, R = build_diamond()
         net.add_demand('d1', 'R1', '10.0.0.3', 1e6)  # 1 Mbit/s over a 100 Mbit/s link

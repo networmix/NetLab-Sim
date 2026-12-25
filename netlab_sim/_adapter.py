@@ -525,7 +525,7 @@ class ModelNetwork:
         if len(domains) > 1:
             names = tuple(model.domains.addresses[domain.row] for domain in domains)
             _refuse(
-                f'Domain-scoped routing is unavailable for {", ".join(names)}',
+                f'NetLab-Sim supports one routing domain. Found {", ".join(names)}',
                 tuple(self.place('domains', domain.row) for domain in domains),
                 *names,
             )
@@ -625,7 +625,8 @@ class ModelNetwork:
         ):
             plan = self.time.maintenance[0].name
             _refuse(
-                f'{plan}: NetLab-Sim does not run maintenance beside meshes',
+                f'{plan}: maintenance beside meshes needs Open/R as the IGP: write '
+                'routing: open_r, or igp: open_r under routing: bgp',
                 self.place('maintenance', model.maintenance.row(plan)),
                 plan,
             )
@@ -647,8 +648,9 @@ class ModelNetwork:
         name = self.request.model.links.identity(wire.row)
         demands = self._demand_names(tied.claims)
         _refuse(
-            f'Controlled admission binds on {name} from {sender}, priority {tied.priority}, '
-            f'demands {", ".join(demands)}',
+            'NetLab-Sim cannot limit traffic, which admission: controlled requires here: '
+            f'demands {", ".join(demands)} of priority {tied.priority} exceed the capacity '
+            f'left on {name} from {sender}. Write admission: none to send the whole offer',
             self.place('links', wire.row, 'capacity'),
             name,
             sender,
@@ -944,7 +946,9 @@ class ModelNetwork:
                 ):
                     name = self.nodes[node]
                     _refuse(
-                        f'{name}: write local_repair for this affected installed group',
+                        f'{name}: a next hop has failed while others remain. Write '
+                        'local_repair: true if the router moves to them when it '
+                        'detects the failure, false if it waits for routing',
                         self.place('nodes', node, 'local_repair'),
                         name,
                         rule='missing-fact',

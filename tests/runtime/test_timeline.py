@@ -424,8 +424,8 @@ def test_ipv4_constant_smoke():
     assert AddressFamily.IPV4 == 4
 
 
-class TestReviewRegressions:
-    """Timeline logging for forwarding changes and retained records."""
+class TestEventsAndSettledSeries:
+    """Which events a change logs, and the series once the network has settled."""
 
     def test_fib_event_when_only_group_weights_change(self):
         from netlab_sim._model.addressing import to_int

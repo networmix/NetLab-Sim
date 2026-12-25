@@ -737,7 +737,9 @@ def test_only_binding_controlled_admission_is_refused():
     (issue,) = exc.value.refusals
     assert (issue.rule, issue.message, issue.elements, issue.places[0].key_path) == (
         'not-implemented',
-        'Controlled admission binds on A-B (A, B) from A, priority 0, demands d',
+        'NetLab-Sim cannot limit traffic, which admission: controlled requires here: '
+        'demands d of priority 0 exceed the capacity left on A-B (A, B) from A. '
+        'Write admission: none to send the whole offer',
         ('A-B (A, B)', 'A', 'd'),
         ('network', 'links', 'A-B', 'capacity'),
     )
@@ -796,6 +798,12 @@ def test_timing_fact_is_needed_for_its_effect_not_for_healthy_initialization(mis
     (issue,) = exc.value.refusals
     assert (issue.rule, issue.places[0].key_path[-1]) == ('missing-fact', missing)
     assert issue.elements == (('net',) if missing == 'spf_delay' else ('A',))
+    if missing == 'local_repair':
+        assert issue.message == (
+            'A: a next hop has failed while others remain. Write local_repair: true '
+            'if the router moves to them when it detects the failure, false if it '
+            'waits for routing'
+        )
 
 
 def test_nonzero_spf_and_fib_are_separate_from_detection():
@@ -1749,7 +1757,7 @@ def test_unsupported_routing_domains_are_located_not_failure_groups(group):
     (issue,) = exc.value.refusals
     assert (issue.rule, issue.message, issue.elements) == (
         'not-implemented',
-        'Domain-scoped routing is unavailable for left, right',
+        'NetLab-Sim supports one routing domain. Found left, right',
         ('left', 'right'),
     )
     assert tuple(place.key_path for place in issue.places) == (

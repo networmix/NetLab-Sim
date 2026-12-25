@@ -807,6 +807,21 @@ def test_what_it_does_not_run_is_refused(path_, value, message):
         frontend.run(n.ask(n.build_model(doc), 'loss'), controller=lambda request: ())
 
 
+def test_maintenance_beside_meshes_needs_open_r():
+    doc, _ = long_ring()
+    question = doc['questions']['loss']
+    del question['failures']
+    question['maintenance'] = ['work']
+    work = {'select': {'links': 'A0-A8'}, 'duration': 10, 'phases': []}
+    doc['maintenance'] = {'work': work}
+    row = refusal(doc)
+    assert (row.rule, row.elements) == ('not-implemented', ('work',))
+    assert row.message == (
+        'work: maintenance beside meshes needs Open/R as the IGP: write '
+        'routing: open_r, or igp: open_r under routing: bgp'
+    )
+
+
 @pytest.mark.parametrize(
     ('failure', 'fact', 'other'),
     [('R-P1', 'local_repair', 'P1-E1'), ('P1-E1', 'switchover', 'R-P1')],

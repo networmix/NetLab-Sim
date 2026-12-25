@@ -156,7 +156,7 @@ Not scheduled. One entry per item: what it is, and why it is not scheduled or wh
   study needs to guarantee that tunnels leave a link before work starts.
 - **Several routing domains in model time studies**: a user wants regions or planes with their own
   timers, IGP and controller in one question. The adapter refuses more than one domain
-  (`Domain-scoped routing is unavailable`, [`_adapter.py`](../netlab_sim/_adapter.py)), although the
+  (`NetLab-Sim supports one routing domain`, [`_adapter.py`](../netlab_sim/_adapter.py)), although the
   engine already scopes transit and SPF timing ([routing domains](design/routing-domains.md)). F4 is
   the rest of the engine work. Meshes in several domains also need NetLab-Model to accept them.
 - **Route reflectors in model time studies**: a user wants to see how reflection hides paths and delays
