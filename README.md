@@ -1,10 +1,21 @@
 # NetLab-Sim
 
-## How much data is lost before forwarding recovers?
+NetLab-Sim simulates how an IP network behaves over time while it reacts to
+failures and planned work. It reads a
+[NetLab-Model](https://github.com/networmix/NetLab-Model/blob/v0.5.0/README.md)
+file, follows failure detection, route calculation and the installation of new
+forwarding tables, and reports how much traffic is lost along the way and when
+the network settles again.
 
-**2 Gbit lost, then back to 80 Gb/s.** In this model, DC1 sends 80 Gb/s to
-DC2 over two independent, equal-cost paths. Each of the four links has
-100 Gb/s of capacity. Equal-cost multipath (ECMP) sends 40 Gb/s over each path.
+A static calculation shows whether the network can carry its traffic once
+routing has converged. NetLab-Sim covers the time before that, when routers
+still forward by tables that no longer match the network.
+
+## Example: traffic lost after a link cut
+
+Data centre DC1 sends 80 Gb/s to DC2 over two equal-cost paths, each through its
+own point of presence (PoP). Every link carries up to 100 Gb/s, and equal-cost
+multipath routing puts 40 Gb/s on each path.
 
 ```text
         PoP1
@@ -14,30 +25,19 @@ DC2 over two independent, equal-cost paths. Each of the four links has
         PoP2
 ```
 
-NetLab-Sim answers NetLab-Model's `loss_over_time` questions. It simulates
-failure detection, route calculation and forwarding updates so you can
-measure delivery during the transition.
+When the link between DC1 and PoP1 is cut, the path through PoP2 has room for all
+80 Gb/s, but DC1 uses it only after installing a new forwarding table. In this
+model the installation takes 50 ms, and until then half of the traffic is still
+sent to the failed link.
 
-| Time | What happens | Delivered to DC2 |
-| --- | --- | ---: |
-| Before the cut | Both paths carry traffic | 80 Gb/s |
-| 0–50 ms | DC1 detects the cut to PoP1 immediately. The installed forwarding still sends half the traffic that way. | 40 Gb/s |
-| 50–100 ms | The forwarding update sends all traffic via PoP2. | 80 Gb/s |
-
-The lost volume is 40 Gb/s × 0.05 s = 2 Gbit. The surviving path has enough
-capacity throughout. Full delivery resumes when forwarding changes.
-
-## Answer a time question
-
-In an empty directory, use Python 3.11 or later and install the model extra.
+Install the package with its `model` extra, which adds NetLab-Model. Python 3.11
+or later is required.
 
 ```bash
 python -m pip install 'netlab-sim[model]'
 ```
 
-Save this as `recovery.yaml`. The two paths have the same total routing
-metric. The model disables local repair, which would let DC1 skip the
-failed next hop before the forwarding update.
+Save the model as `recovery.yaml`:
 
 ```yaml
 units: {rate: Gb/s, time: ms, resolution: 1}
@@ -63,8 +63,14 @@ questions:
   recovery: {type: loss_over_time, demands: sync, failures: [cut], horizon: 100}
 ```
 
-Save this as `recovery.py` and run `python recovery.py`. Case 0 is the
-no-failure control. Case 1 applies the cut at time zero.
+The rule and the domain set the delays of the reaction. Routers notice a failed
+port at once (`detection_time`), start calculating routes without delay (`spf_delay`)
+and need 50 ms to install the result (`fib_update_time`). Local repair is off
+because it would let DC1 stop using the failed port as soon as it notices the cut,
+and nothing would be lost. The question `recovery` follows the network for 100 ms
+after the cut.
+
+Save this script as `recovery.py` and run `python recovery.py`:
 
 ```python
 import netlab_model as nm
@@ -87,103 +93,72 @@ print(f"{study.value('lost', 1) / 1000:g} Gbit lost")
 2 Gbit lost
 ```
 
-Each delivery row gives a rate for one interval. The loss is the total
-shortfall over the 100 ms run. Sim records it in Gb/s × ms, so the script
-divides by 1,000 to convert to Gbit.
+Run 0 of the study is a control without the failure, and run 1 has the cut at time
+zero. The loss is the missing rate multiplied by its duration, 40 Gb/s × 50 ms.
+Since the model counts time in milliseconds, the script divides by 1,000 to print
+gigabits.
 
-To run the same question from the command line, use
+The same question can be run from the command line:
 
 ```bash
 netlab-sim run recovery.yaml --question recovery
 ```
 
-The command writes `recovery.answers.json` in the current directory. In
-the cut run, `loss[0].volume` is `2000` in Gb/s × ms,
-`downtime[0].duration` is `50` ms of partial delivery, and
-`peak.utilization` is `"4/5"`, or 80% of the surviving links' capacity.
-Use `-r -` to write the answer to stdout. [Standalone command options](https://github.com/networmix/NetLab-Sim/blob/v0.4.0/docs/reference.md#standalone-command)
+This writes `recovery.answers.json` to the current directory. In its run with the
+cut, `loss[0].volume` is `2000` (Gb/s × ms), `downtime[0].duration` is `50` because
+delivery was incomplete for 50 ms, and `peak.utilization` is `"4/5"`, reached on the
+path through PoP2 once it carries all the traffic. The
+[command reference](https://github.com/networmix/NetLab-Sim/blob/v0.4.0/docs/reference.md#standalone-command)
+lists the other options.
 
-## Explore from here
+## What it can simulate
 
-- **Test a shared duct.** If the first 3 km of both fibres share a duct,
-  one excavation can cut both paths. Delivery falls to 0 Gb/s even if
-  you upgrade all four links to 200 Gb/s. Routing the second fibre
-  separately lets its path carry all 80 Gb/s after convergence.
-  [Describe physical routes and failures with NetLab-Model](https://github.com/networmix/NetLab-Model/blob/v0.5.0/README.md)
-- **Inspect forwarding before and after the update.** Pass
-  `tables_at=(0, 60)` to `Outputs` to record the installed tables at those
-  offsets in milliseconds. Replay a capture with NetGraph for a static
-  traffic placement question.
-  [Forwarding captures and replay](https://github.com/networmix/NetLab-Sim/blob/v0.4.0/docs/reference.md#numbers-and-forwarding-captures) ·
-  [NetGraph](https://github.com/networmix/NetGraph/blob/v0.30.0/README.md)
-- **Run Open/R on every router.** With a Model version that reads Open/R, use
-  `routing: open_r` alone or `routing: bgp, igp: open_r` to resolve BGP next
-  hops over the routes each router has learned. Set a positive link delay.
-  With either IGP, iBGP opens once both loopbacks have a path to each other.
-  Both peers try to open each iBGP or eBGP session. The first successful
-  attempt establishes one session for both peers, even on a tie.
-  BGP follows the published route to a remote next hop.
-  A directly connected external peer follows its own port even while an
-  IGP calculation is pending. Local repair can redirect traffic before
-  a remote route changes.
-  Each neighbour detects an outage on its own timer and can move its
-  Open/R session to a surviving parallel link independently. A restarting router
-  sees a port that failed during the outage as down from the start.
-  A port change alone starts no Open/R installation timer. With tunnels,
-  Open/R advertises both loopbacks. The controller combines the newest
-  publications from all enabled routers, including across a partition.
-  [Open/R timers and example](docs/reference.md#openr-in-a-model)
-- **Vary demand between runs.** Each run keeps its drawn offer across
-  outages and recoveries. Forwarding captures use that same offer.
-- **Account for failed endpoints.** A disabled sender or receiver excuses
-  its traffic immediately, including demands carried by a tunnel mesh.
-- **Track load, capacity and loss on a link.** Pass `loads=("DC1-PoP2",)` to
-  `Outputs` for both directions of DC1–PoP2. Each run gives intervals for
-  traffic carried, capacity available and loss by cause and priority.
-  [Direction load series](https://github.com/networmix/NetLab-Sim/blob/v0.4.0/docs/reference.md#direction-load-series)
-- **Study outages and maintenance.** Measure how long a group is unhealthy,
-  withdraw it after a delay and roll out phased work in recurring windows.
-  A fault starting when work ends takes effect before the next admission.
-  Shutdown events identify affected tunnels. Domain limits can cover
-  several plans. A gate can check group health
-  or ask a caller to test static questions throughout a proposed task,
-  including cuts that matter only if another component fails.
-  A start, a group withdrawal or a recovery can let a waiting task
-  start at the same instant. Gates check a withdrawal even when the
-  target drops traffic, since its neighbors may take the load.
-  A live repair can clear the drop without waiting for traffic to
-  recover first. A peak starting just as the network returns to
-  normal cannot block the work.
-  Schedule demand changes and check work against a separate forecast.
-  Give a scheduled outage a `notice` period so the gate can plan around
-  the cut and its repair. With `notice: 0` the repair becomes known
-  when the outage starts. A task returned to the queue can restart
-  preparation in time for that repair. The gate follows a withdrawal
-  through its effects after repair. A timer that never changes the
-  network cannot extend the check.
-  Repeated offers can reuse a placement while the network stays unchanged.
-  A campaign can install a version or replace link capacity in stages,
-  pause on unhealthy targets and roll back. A reduction in capacity
-  makes the gate check demand through the horizon. Running tasks keep
-  their order during a pause. Work on a failed target can outlast an
-  unannounced repair even with a zero-loss gate.
-  [Demand over time](docs/reference.md#demand-over-time) ·
-  [Campaigns](docs/reference.md#campaigns) ·
-  [Maintenance and gates](docs/reference.md#maintenance-and-gates) ·
-  [Run and build models from the command line](https://github.com/networmix/NetLab/blob/v0.12.0/README.md#run-and-build-models-from-the-command-line)
+Routers can run shortest-path routing or Open/R, or BGP with either of them inside
+each AS, and every protocol has its own timers. Traffic can also take SR tunnels
+that a central controller places and periodically recalculates. See
+[Open/R](https://github.com/networmix/NetLab-Sim/blob/v0.4.0/docs/reference.md#openr-in-a-model),
+[BGP](https://github.com/networmix/NetLab-Sim/blob/v0.4.0/docs/reference.md#bgp-in-a-model) and
+[Tunnels and their controller](https://github.com/networmix/NetLab-Sim/blob/v0.4.0/docs/reference.md#tunnels-and-their-controller).
 
-The public interface is `netlab_sim.frontend` (`run`, `Outputs`, `GateRequest`
-and `ControllerRequest`) and `netlab-sim run`. The `model` extra requires
-`netlab-model>=0.5.0,<0.6`. Sim runs time questions without NetGraph.
-Time questions install every eligible equal-cost next hop, including
-parallel links, unless a BGP domain sets `multipath: false`. Demands that NetLab-Model discards, such as a demand
-from a node to itself, contribute no traffic or loss.
-[Reference](https://github.com/networmix/NetLab-Sim/blob/v0.4.0/docs/reference.md#model-time-questions)
+During a run, elements can fail and return on a schedule or at random, and
+[demand can change](https://github.com/networmix/NetLab-Sim/blob/v0.4.0/docs/reference.md#demand-over-time)
+with a daily profile or an uncertain forecast. Health policies watch groups of
+elements and can take a group out of service when too few of its members work.
+
+Maintenance plans take elements out of service, work on them inside recurring
+windows and bring them back. Before a task starts, its gate can check the health of
+a group or place the demand on the network as it will be during the work, and the
+task waits if a limit would be broken. A campaign uses the same machinery to install
+a version or change link capacity in stages, and can pause or roll back when the
+changed elements become unhealthy. See
+[Maintenance and gates](https://github.com/networmix/NetLab-Sim/blob/v0.4.0/docs/reference.md#maintenance-and-gates) and
+[Campaigns](https://github.com/networmix/NetLab-Sim/blob/v0.4.0/docs/reference.md#campaigns).
+
+Besides loss, a run can record
+[the load, capacity and loss of chosen links](https://github.com/networmix/NetLab-Sim/blob/v0.4.0/docs/reference.md#direction-load-series)
+over time and
+[the forwarding tables installed at chosen moments](https://github.com/networmix/NetLab-Sim/blob/v0.4.0/docs/reference.md#numbers-and-forwarding-captures).
+A recorded table can be replayed as a static placement question in
+[NetGraph](https://github.com/networmix/NetGraph/blob/v0.30.0/README.md).
+
+## Using it with the other packages
+
+NetLab-Sim answers the `loss_over_time` questions of a model and needs only
+NetLab-Model for that. It does not compute paths for a tunnel controller or answer
+the static questions of a maintenance gate. A caller supplies those as Python
+callbacks, and `netlab run` of
+[NetLab](https://github.com/networmix/NetLab/blob/v0.12.0/README.md) comes with
+both, built on NetGraph. The `netlab-sim` command has neither and refuses questions
+that need them.
+
+The public Python interface is the module `netlab_sim.frontend`. The
+[reference](https://github.com/networmix/NetLab-Sim/blob/v0.4.0/docs/reference.md#model-time-questions)
+describes it together with the exact rules of the simulation and its limits.
 
 ## Development
 
-From the repository root, set up the worktree and add the model extra to
-run the time-question tests.
+In a clone of the repository, create the virtual environment `venv`, add the
+`model` extra for the tests of time questions, and run the checks:
 
 ```bash
 bash .superset/workspace.sh setup
@@ -191,12 +166,14 @@ venv/bin/python -m pip install -e '.[dev,model]'
 make check-ci
 ```
 
-`make check-ci` checks formatting, lint, types and tests with coverage.
-`make qt` skips coverage, slow tests and benchmarks. CI covers Python 3.11
-through 3.14 and free-threaded 3.14t.
-[Installed wheel checks](https://github.com/networmix/NetLab-Sim/blob/v0.4.0/docs/reference.md#installed-wheel-checks) ·
-[Roadmap](https://github.com/networmix/NetLab-Sim/blob/v0.4.0/docs/roadmap.md)
+`make check-ci` checks formatting, lint and types and runs the tests with coverage.
+For a quicker run, `make qt` leaves out coverage, slow tests and benchmarks. CI runs
+the full checks on Python 3.11 to 3.14 and on the free-threaded build of 3.14.
+Replaying recorded tables also needs NetGraph, as described under
+[Installed wheel checks](https://github.com/networmix/NetLab-Sim/blob/v0.4.0/docs/reference.md#installed-wheel-checks).
+Planned work is listed in the
+[roadmap](https://github.com/networmix/NetLab-Sim/blob/v0.4.0/docs/roadmap.md).
 
 ## License
 
-MIT
+[MIT](https://github.com/networmix/NetLab-Sim/blob/v0.4.0/LICENSE)
