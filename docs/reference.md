@@ -36,8 +36,9 @@ Sim counts traffic in whole units of `units.resolution`, which must be written
 as a positive number. An offer rounds up to whole units and the capacity of a
 link rounds down: at resolution 1 a link of 2.5 carries 2. A link whose positive
 capacity comes to less than one unit, for example after some of its circuits
-have failed, is refused with the rule `range`, and so is one of more than 2^53
-units.
+have failed, is refused with the rule `range`. So are a capacity and a sum of
+all offers of more than 2^53 units, for which a larger `units.resolution` is
+needed.
 
 ### From a failure to new forwarding
 
@@ -158,7 +159,7 @@ are in milliseconds.
 | --- | ---: | --- |
 | `link_down_delay` | 1 | Time from the detected loss of a port until Open/R acts on it |
 | `link_up_delay` | 100 | Time from the return of a port until discovery starts on it |
-| `linkflap_initial_backoff`, `linkflap_max_backoff` | 60000, 300000 | A port that goes down is held back for the initial penalty after it returns. Another failure within the maximum doubles the penalty up to that maximum. A port that is down from the start has no penalty. Zero for both disables it |
+| `linkflap_initial_backoff`, `linkflap_max_backoff` | 60000, 300000 | A port that goes down gets the initial penalty, which runs from the detected loss and not from the return. Discovery on the port waits until both the penalty and `link_up_delay` have passed. Another failure within the maximum doubles the penalty up to that maximum. A port that is down from the start has no penalty. Zero for both disables it |
 | `fastinit_hello_time`, `hello_time` | 500, 20000 | Discovery sends its first probe one fast interval after the port becomes eligible, repeats it at the fast interval six times and then at the normal one |
 | `hold_time` | 30000 | How long a neighbour stays up after its last heartbeat. Heartbeats are sent every third of the smaller hold time of the two ends |
 | `adjacency_delay` | 1000 | Time during which new adjacencies and changed metrics, soft drains included, are collected before they are published. Reverting a metric does not move the deadline. The loss of an established neighbour is published at once, together with everything collected so far |
@@ -176,11 +177,16 @@ forwards through A from 93 ms on and has lost 7440 Gb/s·ms.
 A port failure and the withdrawal of a route are separate events. The failure
 affects forwarding as soon as the router detects it, while the route stays in
 the table until Open/R replaces it or `route_delete_delay` ends. A port change
-alone therefore does not start the installation of a new table. If the port
-returns at 1000 ms, before Open/R withdraws the route at 1031 ms, traffic
-resumes at 1000 ms over the kept route, and with a `fib_update_time` of 50 ms
-the withdrawal takes effect at 1081 ms. Sim does not model rediscovery of the
-neighbour for forwarding over a kept route.
+alone therefore does not start the installation of a new table.
+
+To see this, remove the path through A from the example, so that nothing
+replaces the route when the direct link fails. If the port returns at 1000 ms,
+before Open/R withdraws the route at 1031 ms, traffic resumes at 1000 ms over
+the kept route. The withdrawal takes effect at 1081 ms, and the traffic is lost
+again until the routers have rediscovered each other at 61583 ms. The penalty of
+60000 ms runs from the detection at 20 ms, so a return at 41000 ms gives the
+same end of the loss, while a return at 70000 ms moves it to 71663 ms. Sim does
+not model rediscovery of the neighbour for forwarding over a kept route.
 
 Sim models a single area with static costs and follows [Open/R
 81dae4c](https://github.com/facebook/openr/tree/81dae4ca2/openr). The profile is
@@ -366,7 +372,7 @@ that have an external peer or are an end of one of its demands. Under
 | --- | --- |
 | A link at the head | With `local_repair` the head stops using the tunnel when it detects the failure |
 | A link further along | The head does not notice, and the share of that tunnel is lost until the controller replaces it |
-| Every tunnel of a group | The traffic is lost as `no_route`. It does not move to another mesh or to the IGP |
+| Every tunnel of a group | The traffic does not move to another mesh or to the IGP. It is lost as `down` while the failed tunnels are installed, and as `no_route` once the controller has removed them |
 | The tail | BGP follows the second loopback through the IGP, not through the tunnels. When the IGP removes the route, under Open/R after `route_delete_delay`, BGP takes another exit |
 | The head | After it returns from an outage that a neighbour noticed, it has no groups until the next cycle of the controller |
 
@@ -588,9 +594,10 @@ that lacks the task. The following cases are results of that comparison:
   a drain or a lower capacity, are still checked.
 - A task can be the reason for a drain that begins after it. Suppose a policy
   drains a group after four seconds down and releases it three seconds after
-  recovery. An announced cut from 17 to 21 alone does not reach the four
-  seconds. With work on the same target from 15 to 17, the group is drained at
-  19 and released at 24, and the gate checks the time up to 24.
+  recovery. An announced cut from 17 to 21 alone ends just as the group would be
+  drained, so the group stays in service. With work on the same target from 15
+  to 17, the group is drained at 19 and released at 24, and the gate checks the
+  time up to 24.
 
 While a task is being considered, the questions of running tasks whose work
 still affects the network are asked as well. After a change, Sim also checks the
@@ -649,7 +656,8 @@ A violation makes the task wait. A question that is refused ends the run just
 before that instant with the status `gate_refused`; the run keeps its
 measurements and the diagnostics. An exception raised by the callback reaches
 the caller of `run` unchanged. The [standalone command](#standalone-command) has
-no callback and refuses plans whose gate has static questions.
+no callback and refuses plans whose gate has static questions, unless the
+question studies each task alone and so ignores gates.
 
 ### Campaigns
 
@@ -786,36 +794,38 @@ of coverage are closed there.
 
 ### Coverage and convergence
 
-A run covers the time from zero to the horizon, which is not included: an event
-exactly at the horizon has no effect on the results. Always compare `covered`
-with the horizon before using a measurement for the whole period, because a run
-can stop early:
+A run covers the time from zero to the horizon, which is not included. An event
+exactly at the horizon is not recorded and has no effect on loss, peak or
+convergence, but a task that ends there still [counts as done](#the-queue).
+Always compare `covered` with the horizon before using a measurement for the
+whole period, because a run can stop early:
 
 | Status | Meaning |
 | --- | --- |
 | `converged` | The network has settled, as described below |
 | `deadline_exceeded` | The whole horizon is covered, but the network had not settled, or not for long enough |
 | `incomplete_baseline` | The network did not settle before time zero. Nothing is covered |
-| `budget_exceeded` | The run reached `event_budget`. Coverage ends before the instant that could not be completed |
+| `budget_exceeded` | The next event would have exceeded `event_budget`. Coverage ends before the instant that could not be completed, which can be zero |
 | `gate_refused` | A question of a gate was refused |
 | `disputed` | Nothing decided which of several competing tasks goes first |
 
 A run converges if nothing changes for the `quiet_time` of the question before
 the horizon and no routing work is pending there. The quiet interval starts at
 the last change of forwarding or the last event, or at zero if there was none,
-and has to be longer than zero. Steps in demand, notices and table captures do
-not interrupt it, while the return of an idle backup link does, although
-forwarding stays the same. A run whose last change is at 50 ms of a 100 ms
-horizon converges at 50 ms with `quiet_time: 50`, but not with `quiet_time: 51`.
-`convergence` gives the `start` of the quiet interval and, separately, the time
-of the `last_fib_update`.
+and has to be longer than zero. Without a `quiet_time` any such interval is
+enough. Steps in demand, notices and table captures do not interrupt it, while
+the return of an idle backup link does, although forwarding stays the same. A
+run whose last change is at 50 ms of a 100 ms horizon converges at 50 ms with
+`quiet_time: 50`, but not with `quiet_time: 51`. `convergence` gives the `start`
+of the quiet interval and, separately, the time of the `last_fib_update`.
 
 Before time zero, Sim calculates the settled network in up to
 `baseline_iterations` passes, 20 by default. BGP, Open/R and tunnel controllers
 then run for 3600 s before zero. `event_budget` limits the number of simulated
-events after zero and is unlimited by default. Timers and messages that were
-cancelled before their time do not count, and a budget that is used up does not
-shorten a run in which nothing more happens.
+events from time zero on, those at zero included. It is a non-negative integer
+or `None`, the default, for no limit. Timers and messages that were cancelled
+before their time do not count, and a budget that is used up does not shorten a
+run in which nothing more happens.
 
 ### Numbers and forwarding captures
 
@@ -823,7 +833,9 @@ Amounts and times are exact: whole numbers are returned as `int`, others as
 `Fraction`. A decimal number in the model means the value as written. A Python
 `float` passed to `Outputs`, such as a capture offset, keeps its exact binary
 value, so use a `Fraction` for a decimal offset. When the amount of a demand is
-drawn, one draw applies to the whole run, including its outages and captures.
+drawn, the draw holds for the whole run and its outages, unless the demand has a
+[`redraw`](#demand-over-time) that replaces it from time to time. A capture uses
+the offers in force at its instant.
 
 `Outputs(delivery=True)` adds a row for each source–destination pair and each
 interval between changes of the network or the placement, with the offered,
@@ -831,10 +843,11 @@ delivered and excused rate and the [loss by cause](#direction-load-series).
 
 `Outputs(tables_at=(0, 60))` records the installed forwarding tables at these
 offsets in model time units, after all events of that instant. Offsets must be
-distinct numbers within the horizon. `TimeRunResult.tables_at` has one entry per
-offset, in the order given, with the `instant` and either the name of a `table`
-in `TimeStudy.records` or a `reason` why there is none. It is `None` if no
-capture was requested.
+distinct, not negative and less than the horizon, and each is an `int`, a finite
+`float` or a `Fraction`. `TimeRunResult.tables_at` has one entry per offset, in
+the order given, with the `instant` and either the name of a `table` in
+`TimeStudy.records` or a `reason` why there is none. It is `None` if no capture
+was requested.
 
 A record contains the next hops and weights of every router, the offers in whole
 units and the failed and soft-drained elements. Some states cannot be expressed
@@ -881,10 +894,10 @@ receiver; or `at`, the router where lost traffic originated.
 | Cause | Meaning | Place |
 | --- | --- | --- |
 | `capacity` | The direction was full | `out` |
-| `down` | A route still used a failed port or element | `out` |
+| `down` | A route or a tunnel still used a failed port or element | `out` |
 | `drop` | A link or a router dropped the traffic | `out` for a link, otherwise the router |
 | `hard_drain` | A hard drain left no next hop | the router |
-| `no_route` | The router had no route, or no tunnel for the demand | the router |
+| `no_route` | The router had no route, or no tunnel installed for the demand | the router |
 | `loop` | The traffic returned to a router it had passed | `in_` |
 
 Loss at a router is attributed to `at` for traffic that starts there, and to
@@ -901,9 +914,11 @@ recorded for the selected directions, and `at` for all routers. Within coverage,
 a missing row or interval for one of these means zero, while nothing is known
 about other directions.
 
-If the series of a question would exceed 16 MiB as compact JSON, all its studies
-omit `scopes` and `loads`, and `load_size_limit` of the answer gives the limit
-and the run that exceeded it. The other results are not affected.
+Sim estimates the size of the recorded directions and series of a question as
+compact JSON and rounds this estimate up. If it exceeds 16 MiB, all studies of
+the question omit `scopes` and `loads`, and `load_size_limit` of the answer
+gives the limit and the run that exceeded it. The other results are not
+affected.
 
 ### Standalone command
 
@@ -917,9 +932,10 @@ answers document.
 | `-r FILE`, `--results FILE` | Write the answers to this file instead of `<model_stem>.answers.json` in the current directory. `-` writes them to stdout |
 | `--no-results` | Run and check the questions without writing a document. Cannot be combined with `-r` |
 
-The command refuses questions of other types, static questions in a gate and
-tunnel meshes; use `netlab run` of NetLab for those. `netlab_model.read_answers`
-reads the document without the model.
+The command refuses questions of other types and those that need a callback: for
+the static questions of a gate that is in force, or for tunnel meshes. Use
+`netlab run` of NetLab for them. `netlab_model.read_answers` reads the document
+without the model.
 
 The document is written only if every selected question has been answered. A run
 with `incomplete_baseline` fails the whole selection, also with `--no-results`,

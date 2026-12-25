@@ -151,18 +151,22 @@ def run(
     `request` comes from `netlab_model.ask`, and `netlab_model.attach` turns the
     returned result into an answer.
 
-    Two kinds of question need a callback. If a maintenance plan has a `gate`,
-    `gate` receives a `GateRequest` and returns a `netlab_model.GateResult` with
-    the checks that block the work, or `()` to let it go on. If the demands use
-    the meshes of a `centralized_te` domain, `controller` receives a
-    `ControllerRequest` and returns the `netlab_model.Tunnel` paths to install.
-    An exception raised by a callback reaches the caller unchanged.
+    Two kinds of question need a callback. If the `gate` of a maintenance plan
+    has static questions, `gate` receives a `GateRequest` and returns a
+    `netlab_model.GateResult` with the checks that block the work, or `()` to let
+    it go on. Health policies in a gate need no callback, and a question that
+    studies each task alone ignores gates. If the demands use the meshes of a
+    `centralized_te` domain, `controller` receives a `ControllerRequest` and
+    returns the `netlab_model.Tunnel` paths to install. An exception raised by a
+    callback reaches the caller unchanged.
 
     `baseline_iterations` limits the passes that bring the network to a steady
-    state before a run, and `event_budget` limits the events simulated after time
-    zero. A run that reaches either limit, or that a gate or a dispute between
-    tasks stops, covers less than the horizon, so check `covered` of the run
-    before reading its measurements as those of the whole horizon.
+    state before a run. `event_budget`, a non-negative integer or None for no
+    limit, counts the events from time zero on. A run covers less than the
+    horizon if its network does not settle before time zero, if the next event
+    would exceed the budget, or if a gate or a dispute between tasks stops it. So
+    check `covered` of the run before reading its measurements as those of the
+    whole horizon.
     """
     _require_model_version()
     if request.solver != 'netlab-sim' or request.time is None:
