@@ -92,11 +92,25 @@ class _Binding:
     sid: sr.LiteralSid
 
 
+@dataclass(frozen=True, slots=True)
+class Settled:
+    """All that a controller knows while no router has anything left to install."""
+
+    known: _Reading
+    groups: dict[int, tuple[nm.Tunnel, ...]]
+    joints: dict[_Joint, _Binding]
+    colors: int
+
+
 class TunnelControl:
     """The controller of one run and the groups it has put into the routers."""
 
     def __init__(
-        self, model: ModelNetwork, sim: Simulation, controller: Controller
+        self,
+        model: ModelNetwork,
+        sim: Simulation,
+        controller: Controller,
+        settled: Settled | None = None,
     ) -> None:
         assert model.request.controller is not None
         self.model, self.sim, self.controller = model, sim, controller
@@ -129,6 +143,21 @@ class TunnelControl:
         self.scheduled = 0
         self.open: list[_Cycle] = []
         """The cycles that some router has still to install."""
+        if settled is not None:
+            self.known, self.colors = settled.known, settled.colors
+            self.answer = dict(settled.groups)
+            self.planned = dict(settled.groups)
+            self.installed = dict(settled.groups)
+            self.configured = dict(settled.groups)
+            self.joints = dict(settled.joints)
+
+    def settled(self) -> Settled:
+        """What a run that starts from the same network needs to go on from here."""
+        assert self.known is not None
+        assert self.answer == self.planned == self.installed == self.configured
+        assert not (self.wanted or self.given or self.due or self.open)
+        assert not (self.scheduled or self.unchecked)
+        return Settled(self.known, dict(self.answer), dict(self.joints), self.colors)
 
     # -- reading ----------------------------------------------------------------
 

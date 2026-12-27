@@ -14,6 +14,7 @@ import netlab_model as nm  # pyright: ignore[reportMissingImports]
 from netlab_sim._adapter import (
     Disputed,
     Event,
+    Flow,
     ModelNetwork,
     capture_record,
     require_controller,
@@ -35,12 +36,18 @@ from netlab_sim._model.flows import (
     ProfilePlacements,
     SharingDidNotSettle,
 )
+from netlab_sim._model.network import Network
 from netlab_sim._operations import CallbackError, Gate, GateRequest, GateStopped
 from netlab_sim._recovery import Recovery
 from netlab_sim._runtime import Simulation
 from netlab_sim._runtime.simulation import BudgetExceeded
 from netlab_sim._runtime.timeline import FibEvent
-from netlab_sim._tunnels import Controller, ControllerRequest, TunnelControl
+from netlab_sim._tunnels import (
+    Controller,
+    ControllerRequest,
+    Settled,
+    TunnelControl,
+)
 
 __all__ = [
     'ControllerRequest',
@@ -199,6 +206,42 @@ def _warm_up(
     return None
 
 
+@dataclass(frozen=True, slots=True)
+class _Start:
+    """The healthy network at time zero, with no event ahead."""
+
+    flows: tuple[Flow, ...]
+    network: Network
+    tunnels: Settled | None
+
+
+class _Starts:
+    """Where the runs of one request start from.
+
+    Until time zero a run depends only on what the demands offer then. A run with
+    the offers of the one before it goes on from the network that it settled. The
+    network is an immutable tree, but sessions and timers of routing agents are
+    outside it, so runs with agents settle their own.
+    """
+
+    def __init__(self) -> None:
+        self.last: _Start | None = None
+
+    def of(self, model: ModelNetwork) -> _Start | None:
+        last = self.last
+        return last if last is not None and last.flows == model.flows else None
+
+    def keep(
+        self, model: ModelNetwork, sim: Simulation, tunnels: TunnelControl | None
+    ) -> None:
+        if sim.env.peek() == float('inf'):
+            self.last = _Start(
+                model.flows,
+                sim.network.fork(),
+                None if tunnels is None else tunnels.settled(),
+            )
+
+
 def _require_model_version() -> None:
     """Refuse a NetLab-Model outside the bounds of the `model` extra."""
     install = "Run `pip install 'netlab-sim[model]'`"
@@ -305,6 +348,7 @@ def _run(
             collector = None
             scopes = None
     try:
+        starts = _Starts()
         studies: list[nm.TimeStudy] = []
         terminal_loads = []
         for study_index, study in enumerate(request.studies):
@@ -357,6 +401,7 @@ def _run(
                     collector,
                     timeline,
                     (study_index, run_index),
+                    starts,
                     check_only=check_only,
                 )
                 if collector is not None and collector.exceeded:
@@ -520,6 +565,7 @@ def _run_one(
     collector: LoadCollector | None,
     timeline: nm.DemandTimeline | None,
     indices: tuple[int, int],
+    starts: _Starts,
     *,
     check_only: bool = False,
 ) -> tuple[nm.TimeRunResult | None, tuple[tuple[_Direction, nm.RecordValue], ...]]:
@@ -587,12 +633,12 @@ def _run_one(
         )
 
     agents = model.bgp is not None or model.open_r
+    warm = agents or controller is not None
+    ready = starts.of(model)
     try:
         sim = Simulation(
-            Environment(
-                initial_time=-_WARM_UP if agents or controller is not None else 0
-            ),
-            model.network.fork(),
+            Environment(initial_time=-_WARM_UP if warm and ready is None else 0),
+            (model.network if ready is None else ready.network).fork(),
             event_budget=event_budget,
             baseline_iterations=baseline_iterations,
             keep_roots=1,
@@ -603,13 +649,21 @@ def _run_one(
     except derive.ConvergenceLimit as error:
         stop_reason = str(error)
         return (None if check_only else result('incomplete_baseline', Fraction(0))), ()
-    tunnels = None if controller is None else TunnelControl(model, sim, controller)
-    if agents or tunnels is not None:
-        stop_reason = _warm_up(sim, tunnels, 'Open/R' if model.open_r else 'BGP')
-        if stop_reason is not None:
-            return (
-                None if check_only else result('incomplete_baseline', Fraction(0))
-            ), ()
+    tunnels = None
+    if controller is not None:
+        settled = None if ready is None else ready.tunnels
+        tunnels = TunnelControl(model, sim, controller, settled)
+    if ready is None:
+        if warm:
+            stop_reason = _warm_up(sim, tunnels, 'Open/R' if model.open_r else 'BGP')
+            if stop_reason is not None:
+                return (
+                    None if check_only else result('incomplete_baseline', Fraction(0))
+                ), ()
+        if not agents:
+            starts.keep(model, sim, tunnels)
+    else:
+        assert sim.state is ready.network.state
     model.require_routing_timers(sim)
     if outputs.recovery:
         recovery = Recovery(model, sim, tunnels)

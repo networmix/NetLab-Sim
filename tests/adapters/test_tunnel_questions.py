@@ -343,6 +343,43 @@ def test_the_controller_is_asked_only_when_something_has_changed():
     assert volumes(run) == {'x1': 0, 'gold': 0, 'bulk': 0}
 
 
+def test_runs_with_the_same_offers_start_from_one_settled_network():
+    links = DIAMOND | {'B C': 40}
+    demands = {'one': ('A', 'D', 60), 'two': ('B', 'C', 10)}
+    paths = {
+        ('gold', 'A', 'D'): ('A B D', 'A C D', 'A B C D', 'A C B D'),
+        ('gold', 'B', 'C'): ('B C', 'B A C', 'B D C'),
+    }
+    names = [ends.replace(' ', '-') for ends in links]
+
+    def simulate(*failures):
+        """The calls of the controller, and the answer of each run with a failure."""
+        doc = network(links, demands, failures=list(failures))
+        doc['failures'] = {name: {'links': name, 'effect': 'down'} for name in failures}
+        bound = n.build_model(doc)
+        request = n.ask(bound, 'loss')
+        controller = Controller(bound, paths)
+        outputs = frontend.Outputs(delivery=True, loads=True)
+        result = frontend.run(request, controller=controller, outputs=outputs)
+        answers = []
+        for study in n.attach(bound, request, result).studies:
+            for run in study.runs:
+                if 'control' not in run.context:
+                    answers.append(
+                        (run.run, run.loss, run.downtime, run.peak, run.convergence)
+                        + (run.events, run.delivery, run.loads)
+                    )
+        return [call.cycle for call in controller.asked], answers
+
+    calls, together = simulate(*names)
+    alone = [simulate(name) for name in names]
+    assert len(together) == len(names)
+    assert together == [answer for _, answers in alone for answer in answers]
+    # The healthy tunnels are asked for once. Then each run asks for its own.
+    assert calls.count(0) == 1
+    assert calls[1:] == [cycle for own, _ in alone for cycle in own[1:]]
+
+
 def test_the_events_name_the_tunnels():
     run, _ = ask(cut('P1-E1'))
     down = events(run, 'tunnel_down')
@@ -496,9 +533,9 @@ def test_what_is_given_at_one_instant_is_validated_once(monkeypatch):
     run, _ = ask(*long_ring(), {'gold': 1})
     (cycle,) = events(run, 'tunnels_installed')
     assert len(cycle['added'][0]['links']) == 8
-    # The ends and SIDs of all routers, the first tunnels of each of the two runs, the
-    # joint, and its head.
-    assert len(validated) == 5
+    # The ends and SIDs of all routers, the first tunnels, from which both runs start,
+    # the joint, and its head.
+    assert len(validated) == 4
 
 
 # -- cycles that overlap -----------------------------------------------------------

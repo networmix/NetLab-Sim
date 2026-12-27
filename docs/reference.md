@@ -354,7 +354,10 @@ router twice, for the heads and tails in `offers`. A tunnel holds in `lsps` the
 numbers of the LSPs that take its path, whole numbers from 0 to one less than
 the `count` or `up_to` of the mesh. A path and a number occur once for a mesh,
 head and tail. Any other answer raises an error. It is called again only when
-the topology, an offer or a load beside the meshes has changed.
+the topology, an offer or a load beside the meshes has changed. Without BGP and
+Open/R, consecutive runs whose demands offer the same at time zero start from one
+settled network, and the callback is asked for its tunnels once. So the callback
+has to give the same answer to the same request.
 
 **How traffic is divided.** All units that enter the group of a mesh towards a
 tail form one sequence, in the order of the demands, and take the LSPs in use in

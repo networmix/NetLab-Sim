@@ -57,6 +57,10 @@ callback written for 0.3.0 needs the change below.
   them places LSPs on links that this traffic already fills.
 - **Speed**: routers that get SIDs or tunnels at one instant are now checked together,
   so runs with meshes take less time to set up and to follow the controller.
+  The runs of a question now start from one settled network if no router runs BGP or
+  Open/R and their demands offer the same at time zero. This saves most of the time of
+  a question with many failures that fill few links. A `controller` callback is then
+  asked for the tunnels of the healthy network once, not once for each run.
 - **Refusals**: a question that Sim does not answer is refused under the rule
   `not-implemented`, not `release-1`.
 - **Random failures**: **BREAKING** A question with `random_failures` can give
