@@ -1789,16 +1789,22 @@ def _loss_groups(
     full: Collection[int],
     capacity: Sequence[int],
     walks: Iterable[tuple[_Plan, tuple[_Transmission, ...]]],
+    unordered: Iterable[Collection[int]] = (),
 ) -> list[tuple[tuple[int, ...], bool]]:
     """The full edges in the order in which traffic comes to them.
 
     ``walks`` are those of the demands without any loss. Edges that lose traffic
     for each other, in a ring, are one group, marked True. If the same traffic
     crosses two edges of one capacity in a row, only the first one can lose it.
+    ``unordered`` has the edges of each demand whose order there is not known.
     """
     after: dict[int, set[int | None]] = defaultdict(set)
     before: dict[int, set[int | None]] = defaultdict(set)
-    seen: list[list[tuple[int, int, int]]] = []
+    seen: list[tuple[_Plan, list[tuple[int, int, int]]]] = []
+    for edges in unordered:
+        for edge in edges:
+            after[edge].add(None)
+            before[edge].add(None)
     for plan, transmissions in walks:
         rows = [
             (*t.entry, t.edge_id, int(t.offered))
@@ -1821,7 +1827,9 @@ def _loss_groups(
                 after[edge].add(out[v][0][0] if alone else None)
             for edge, _ in out[v]:
                 before[edge].add(into[v][0][0] if alone else None)
-        seen.append([(v, plan.successors[v][leg], edge) for v, leg, edge, _ in rows])
+        seen.append(
+            (plan, [(v, plan.successors[v][leg], edge) for v, leg, edge, _ in rows])
+        )
     follows = {
         edge
         for edge in full
@@ -1832,16 +1840,31 @@ def _loss_groups(
     }
     binding = sorted(set(full) - follows)
     next_: dict[int, set[int]] = {edge: set() for edge in binding}
-    for legs in seen:
+    for edges in unordered:
+        for edge in next_.keys() & set(edges):
+            next_[edge] |= next_.keys() & set(edges)
+    for plan, rows in seen:
         last: dict[int, set[int]] = defaultdict(set)
-        # Transmissions are in the order of the traffic.
-        for v, successor, edge in legs:
-            if edge in next_:
-                for past in last[v]:
-                    next_[past].add(edge)
-                last[successor].add(edge)
-            else:
-                last[successor] |= last[v]
+        # Transmissions are in the order of the components. In one where traffic
+        # can meet a router again, each edge can come before each other one.
+        for i, component in groupby(rows, key=lambda row: plan.component_of[row[0]]):
+            legs = [
+                (plan.component_of[successor] if successor >= 0 else -1, edge)
+                for _, successor, edge in component
+            ]
+            inner = {edge for j, edge in legs if j == i and edge in next_}
+            last[i] |= inner
+            for past in last[i] if inner else ():
+                next_[past] |= inner
+            for j, edge in legs:
+                if j == i:
+                    continue
+                if edge in next_:
+                    for past in last[i]:
+                        next_[past].add(edge)
+                    last[j].add(edge)
+                else:
+                    last[j] |= last[i]
     groups = _tarjan(binding, {e: sorted(later) for e, later in next_.items()})
     return [(tuple(g), len(g) > 1 or g[0] in next_[g[0]]) for g in reversed(groups)]
 
@@ -1884,6 +1907,13 @@ def _in_series(plan: _Plan, entries: tuple[_Entry, ...]) -> bool:
         seen.add(vertex)
         work += plan.successors[vertex]
     return False
+
+
+def _comes_back(plan: _Plan, entry: _Entry) -> bool:
+    """Whether an entry leads to a router that traffic can meet again from there."""
+    vertex, leg = entry
+    successor = plan.successors[vertex][leg]
+    return successor >= 0 and plan.component_of[successor] == plan.component_of[vertex]
 
 
 def _route(plan: _Plan, entry: _Entry) -> tuple[tuple[str, int], ...]:
@@ -2277,32 +2307,91 @@ def derive_placement(
         return out
 
     def in_order(full: list[int]) -> dict[str, _Limits]:
-        """Settle the full edges in the order of the traffic, a ring in rounds."""
+        """Settle the full edges in the order of the traffic, a ring in rounds.
+
+        Each ring has a procedure of its own, so that traffic that meets a router
+        again in one part of the network does not change what another part carries.
+        """
         first: dict[tuple[str, int, int], int] = {}
         walks = []
+        unordered: list[set[int]] = []
+        tangled: set[int] = set()
         for d in members:
-            if any(asks[d.id].get(e) for e in full):
+            crossed = {e for e in full if asks[d.id].get(e)}
+            if crossed and d.mode == HASH:
+                # The walk of microflows does not show what they meet first.
+                unordered.append(crossed)
+                tangled |= crossed
+            elif crossed:
                 trial[d.id] = rates(d, {}, first, apart=bool(numbers[d.id]), whole=True)
                 walk = trial[d.id].walk
                 assert walk is not None
                 plan = plan_of(d, (d.source,), trial[d.id].apart)
                 walks.append((plan, walk.transmissions))
-                for e in full:
+                for e in crossed:
                     entries = tuple(sorted(trial[d.id].sent(e)))
-                    if len(entries) > 1 and _shared_order(plan, entries) is None:
-                        return {}  # It comes back to an edge and waits for itself.
+                    if (
+                        len(entries) > 1 and _shared_order(plan, entries) is None
+                    ) or any(_comes_back(plan, entry) for entry in entries):
+                        tangled.add(e)  # The traffic can wait for itself there.
             for policy, (start, count) in numbers[d.id].items():
                 first[policy] = start + count
         limits: dict[str, _Limits] = {}
-        for edges, again in _loss_groups(full, residual, walks):
-            if again:
+        for edges, again in _loss_groups(full, residual, walks, unordered):
+            if not again:
+                arrivals()
+                wanted = reduced(limits, {e: divide(e) for e in edges})
+                renew(members, trial, numbers, limits, wanted)
+                limits = wanted
+            elif tangled.isdisjoint(edges):
                 limits = in_rounds(edges, limits)
-                continue
-            arrivals()
-            wanted = reduced(limits, {e: divide(e) for e in edges})
+            else:
+                limits = from_full_load(limits, limits, frozenset(edges))
+        return limits
+
+    def from_full_load(
+        limits: dict[str, _Limits],
+        settled: dict[str, _Limits],
+        edges: Collection[int],
+    ) -> dict[str, _Limits]:
+        """Repeat the loss rule on some edges at once, from all that comes to them.
+
+        ``settled`` are the limits of the edges before them. The first round goes on
+        from ``limits``, which stay if they hold already.
+        """
+        seen: set[tuple] = set()
+        contenders: set[str] = set()
+        congested: set[int] = set()
+        rounds: int | None = max(64, len(edges) + 1)
+        for _ in range(max(64, len(edges) + 1)):
+            over = [
+                e
+                for e, asked in arrivals().items()
+                if e in edges and asked > residual[e]
+            ]
+            wanted = reduced(settled, {e: divide(e) for e in over})
+            if limits == wanted:
+                return limits
+            signature = tuple(
+                (name, tuple((e, tuple(rows[e].items())) for e in sorted(rows)))
+                for name, rows in sorted(wanted.items())
+            )
+            if signature in seen:
+                rounds = None
+                break
+            seen.add(signature)
+            for name, rows in wanted.items():
+                if own := rows.keys() & set(over):
+                    contenders.add(row_of[name])
+                    congested |= own
             renew(members, trial, numbers, limits, wanted)
             limits = wanted
-        return limits
+        raise SharingDidNotSettle(
+            members[0].priority,
+            contenders,
+            ((e, edge_links[e]) for e in congested),
+            rounds,
+        )
 
     def in_rounds(
         edges: tuple[int, ...], limits: dict[str, _Limits]
@@ -2317,7 +2406,7 @@ def derive_placement(
         crossing = {
             d.id: [e for e in edges if e in plan_edges(d)]
             for d in members
-            if not plan_edges(d).isdisjoint(edges)
+            if d.mode == FLUID and not plan_edges(d).isdisjoint(edges)
         }
         ring = frozenset(edges)
         carried: dict[tuple[str, int], dict[_Entry | None, int]] = {}
@@ -2388,43 +2477,9 @@ def derive_placement(
             e = min(full)
             names = sorted({row_of[name] for name in trial if asked_of(name).get(e)})
             raise ControlledAdmissionBinds(e, edge_links[e], priority, names)
-        # Traffic that can meet a router again waits for itself, and the walk of
-        # microflows does not show what it meets first.
-        if full and all(
-            d.mode == FLUID
-            and not any(again for _, again in plan_of(d, (d.source,)).components)
-            for d in members
-        ):
-            reductions = in_order(full)
-        # The ordinary step for all links confirms that state, or finds one.
-        seen: set[tuple] = set()
-        contenders: set[str] = set()
-        congested: set[int] = set()
-        settled = False
-        rounds = max(64, n + 1)
-        for _ in range(rounds):
-            over = [e for e, asked in arrivals().items() if asked > residual[e]]
-            next_limits = reduced({}, {e: divide(e) for e in over})
-            if reductions == next_limits:
-                settled = True
-                break
-            signature = tuple(
-                (name, tuple((e, tuple(limits[e].items())) for e in sorted(limits)))
-                for name, limits in sorted(next_limits.items())
-            )
-            if signature in seen:
-                rounds = None
-                break
-            seen.add(signature)
-            for name, limits in next_limits.items():
-                contenders.add(row_of[name])
-                congested.update(limits)
-            renew(members, trial, numbers, reductions, next_limits)
-            reductions = next_limits
-        if not settled:
-            raise SharingDidNotSettle(
-                priority, contenders, ((e, edge_links[e]) for e in congested), rounds
-            )
+        if full:
+            # The rule for all links at once confirms the state, or finds one.
+            from_full_load(in_order(full), {}, range(n))
 
         for d in members:
             result = trial[d.id]

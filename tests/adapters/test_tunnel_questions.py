@@ -1161,30 +1161,53 @@ def test_controller_reads_the_new_rate_on_both_directions_after_installation():
     ] == [(0, [200, 200]), (1, [300, 300])]
 
 
-def test_a_ring_of_full_links_settles_from_nothing_carried():
+@pytest.mark.parametrize('meet', [None, False, True])
+def test_a_ring_of_full_links_settles_from_nothing_carried(meet):
     # One LSP each over YZX, ZYX and XZY, where X, Y and Z take 3, 2 and 1 units.
     # Nothing arrives. If d0 delivered a unit, that state would keep itself too, and
-    # rounds that start from the full load end there.
+    # rounds that start from the full load end there. A loop of other traffic between
+    # U and V changes nothing in the ring, nowhere near it or with M1-M2, a full link
+    # after the ring, in common.
     rooms, paths, demands, links = {'X': 3, 'Y': 2, 'Z': 1}, {}, {}, {}
     for name, way, rate in (('d0', 'YZX', 3), ('d1', 'ZYX', 1), ('d2', 'XZY', 3)):
-        hops = [f'{name}-in', *(x + end for x in way for end in '12'), f'{name}-out']
+        hops = [f'{name}-in', *(x + end for x in way for end in '12')]
+        hops += [*(['M1', 'M2'] if meet else []), f'{name}-out']
         demands[name] = {'source': hops[0], 'destination': hops[-1], 'rate': rate}
         paths[name, hops[0], hops[-1]] = (' '.join(hops),)
         for a, b in zip(hops, hops[1:], strict=False):
             room = rooms[a[0]] if a[0] == b[0] and a[0] in rooms else 1000
             links[f'{a}-{b}'] = {'ends': [a, b], 'metric': 1, 'capacity': room}
             links[f'{a}-{b}']['delay'] = 1
-    doc = document(horizon=10)
-    nodes = {node: FACTS for wire in links.values() for node in wire['ends']}
+    doc = document(horizon=1000)
+    if meet is not None:
+        doc = cut('V-G', horizon=1000)
+        ways = ('S-M1', 1), ('M1-M2', 1), ('M2-U', 1), ('U-V', 1), ('V-G', 1)
+        for name, metric in (*ways, ('U-W', 4), ('W-G', 3)):
+            room = {'M1-M2': 5}.get(name, 1000)
+            links[name] = {'ends': name.split('-'), 'metric': metric, 'capacity': room}
+            links[name]['delay'] = 1
+    nodes = {node: dict(FACTS) for wire in links.values() for node in wire['ends']}
+    if meet is not None:
+        nodes['U'] |= {'fib_update_time': 500, 'local_repair': False}
     doc['network'] = {'nodes': nodes, 'links': links}
+    ringed = tuple(demands)
+    if meet is not None:
+        demands['other'] = {'source': 'S', 'destination': 'G', 'rate': 5}
     doc['demands'] = demands
     doc['domains']['wan'] = {
         'nodes': '**',
         'spf_delay': 10,
         'controller_delay': 1000,
         'forwarding': {'routing': 'shortest_paths', 'admission': 'none'},
-        'meshes': {name: {'demands': name, 'count': 1, **MESH} for name in demands},
+        'meshes': {name: {'demands': name, 'count': 1, **MESH} for name in ringed},
     }
     outputs = frontend.Outputs(delivery=True)
-    run, _ = ask(doc, paths, dict.fromkeys(demands, 1), outputs=outputs)
-    assert [row['delivered'] for row in run.delivery] == [0, 0, 0]
+    run, _ = ask(doc, paths, dict.fromkeys(ringed, 1), outputs=outputs)
+    rows = [row for row in run.delivery if row['leaf']['demand'] in ringed]
+    assert {(row['leaf']['demand'], row['delivered']) for row in rows} == {
+        (name, 0) for name in ringed
+    }
+    looped = [
+        row['leaf']['demand'] for row in run.delivery if dict(row['loss']).get('loop')
+    ]
+    assert set(looped) == (set() if meet is None else {'other'})

@@ -456,9 +456,10 @@ router and the demand.
 Links can lose traffic for each other in a ring. Sim settles them in the order of
 a placement question: links without such a ring one after another along the
 traffic, and the links of a ring together, in rounds that start from nothing
-carried. If the rounds do not settle, before time zero or later, Sim refuses the
-question and names the moment, the priority, the demands and the links. See
-[sharing within a
+carried. If traffic that is in a loop crosses links of a ring there, the rounds of
+that ring start from all that arrives. Other rings are not affected. If the
+rounds do not settle, before time zero or later, Sim refuses the question and
+names the moment, the priority, the demands and the links. See [sharing within a
 priority](https://github.com/networmix/NetLab-Model/blob/v0.5.0/docs/language.md#sharing-within-a-priority).
 
 ### Demand over time

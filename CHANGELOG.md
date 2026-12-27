@@ -34,8 +34,8 @@ callback written for 0.3.0 needs the change below.
   [how traffic is divided](docs/reference.md#tunnels-and-their-controller).
 - **Links that lose traffic for each other**: if demands cross full links in
   opposite orders, a run now goes through the same rounds as a placement question
-  and comes to the same rates. Before, it could settle at other rates or refuse
-  where the placement answered. The refusal now names the moment. See
+  and comes to the same rates, also while other traffic is in a loop. Before, it
+  could settle at other rates or refuse where the placement answered. The refusal now names the moment. See
   [traffic accounting](docs/reference.md#traffic-accounting).
 - **Tunnel controllers**: **BREAKING** a `controller` callback returns each
   tunnel with the numbers of its LSPs in `lsps`, not with a `weight`, and the
