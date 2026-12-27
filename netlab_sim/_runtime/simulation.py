@@ -12,6 +12,7 @@ from netlab_sim._model.state import NetworkState
 from netlab_sim._runtime.agents import AgentRuntime
 from netlab_sim._runtime.events import EventBus, Stats
 from netlab_sim._runtime.pipeline import build_kinds, dirty_everything
+from netlab_sim._runtime.steps import Cause, Steps
 from netlab_sim._runtime.timeline import Timeline
 from netlab_sim._runtime.transport import TransportRuntime
 
@@ -67,6 +68,7 @@ class Simulation:
         )
         self.stats = Stats(samples=stats_samples)
         self.bus = EventBus(env, network)
+        self.steps: Steps | None = None
         ref: dict[str, Any] = {}
         # Runtime-owned bands: agents and transport keep their
         # inboxes, timers and queues outside the tree; their kinds join the
@@ -118,6 +120,25 @@ class Simulation:
             # so its deliveries go out now instead of waiting for a round
             # that will never end (and retaining the delta's roots).
             self.bus.release(time)
+
+    def watch_steps(self) -> Steps:
+        """Record from now on why every derivation and agent run happens."""
+        self.steps = self.pipeline.watcher = Steps(lambda: self.env.now)
+        return self.steps
+
+    def follow(
+        self, action: Callable[[], None], cause: Cause | None
+    ) -> Callable[[], None]:
+        """An action whose effects follow from *cause* when it is called later."""
+        steps = self.steps
+        if steps is None:
+            return action
+
+        def followed() -> None:
+            with steps.after(cause):
+                action()
+
+        return followed
 
     # -- control -------------------------------------------------------------
 

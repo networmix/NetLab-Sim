@@ -79,6 +79,7 @@ from netlab_sim._runtime.channels import (
     source_address,
     wires,
 )
+from netlab_sim._runtime.steps import DATAGRAM, MESSAGE, SESSION, Cause
 
 if TYPE_CHECKING:
     from netlab_sim._runtime.simulation import Simulation
@@ -100,6 +101,7 @@ class _Queued:
     seq: int
     release: SimTime
     inbox_reported: bool = False
+    cause: Cause | None = None
 
 
 @dataclass(slots=True)
@@ -295,9 +297,18 @@ class TransportRuntime:
     def _live(self, device: str, agent: str, generation: int) -> bool:
         return self.sim.agents.generation(device, agent) == generation
 
-    def _later(self, target: SimTime, action: Callable[[], None]) -> core.Call:
+    def _here(self, via: str, *sender: str) -> Cause | None:
+        steps = self.sim.steps
+        here = None if steps is None else steps.here(sender or None)
+        return here and replace(here, via=via)
+
+    def _later(
+        self, target: SimTime, action: Callable[[], None], cause: Cause | None = None
+    ) -> core.Call:
         future(self.sim.env.now, target - self.sim.env.now)
-        return self.sim.env.call_at(target, action)
+        return self.sim.env.call_at(
+            target, self.sim.follow(action, cause or self._here(SESSION))
+        )
 
     def _cancel(self, pending: core.Call | None) -> None:
         if pending is not None:
@@ -405,7 +416,11 @@ class TransportRuntime:
         queue.append(entry)
         self._owners.setdefault((device, agent, generation), set()).add(key)
         self._inflight += 1
-        entry.event = self._later(target, lambda: self._datagram_arrives(key))
+        entry.event = self._later(
+            target,
+            lambda: self._datagram_arrives(key),
+            self._here(DATAGRAM, device, agent),
+        )
         return None
 
     def _datagram_arrives(self, key: tuple[str, str, int, str, int]) -> None:
@@ -1331,7 +1346,11 @@ class TransportRuntime:
             )
         if direction.queue:
             target = max(target, direction.queue[-1].release)
-        direction.queue.append(_Queued(message, direction.seq, target))
+        direction.queue.append(
+            _Queued(
+                message, direction.seq, target, cause=self._here(MESSAGE, device, agent)
+            )
+        )
         direction.seq += 1
         direction.size += message.size
         published_reachable = (
@@ -1397,7 +1416,7 @@ class TransportRuntime:
                 generation=conn.b_generation if side == 0 else conn.a_generation,
             )
             left = 1 - side in conn.left
-            if not left and not self.sim.agents.deliver(device, agent, entry):
+            if not left and not self._handed(device, agent, entry, queued.cause):
                 self._inbox_rejected += 1
                 direction.stalled = True
                 if not queued.inbox_reported:
@@ -1422,6 +1441,15 @@ class TransportRuntime:
             self._down(conn, c.CLOSED)
         else:
             self._kick(conn, side)
+
+    def _handed(
+        self, device: str, agent: str, entry: c.Delivery, cause: Cause | None
+    ) -> bool:
+        steps = self.sim.steps
+        if steps is None:
+            return self.sim.agents.deliver(device, agent, entry)
+        with steps.after(cause):
+            return self.sim.agents.deliver(device, agent, entry)
 
     def in_flight(self) -> bool:
         """Whether a session is opening or one of its messages is on its way."""
