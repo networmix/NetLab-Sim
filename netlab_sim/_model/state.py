@@ -829,18 +829,8 @@ def _escape(component: str) -> str:
     return component.replace('%', '%25').replace('/', '%2F')
 
 
-def _unescape(component: str) -> str:
-    return component.replace('%2F', '/').replace('%25', '%')
-
-
 def path_str(path: Path) -> str:
     return '/'.join(_escape(c) for c in path)
-
-
-def path_parse(text: str) -> Path:
-    if text == '':
-        return ()
-    return tuple(_unescape(c) for c in text.split('/'))
 
 
 # ---------------------------------------------------------------------------

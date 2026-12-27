@@ -13,7 +13,6 @@ from netlab_sim._model.state import (
     canon,
     check_name,
     diff_pmap,
-    path_parse,
     path_str,
     record,
     tree_equal,
@@ -112,12 +111,11 @@ class TestImmutability:
 
 
 class TestPaths:
-    def test_round_trip_with_escaping(self):
+    def test_writes_escaped_components(self):
         p = ('devices', 'dc1/rack1', 'interfaces', 'eth1', '50%')
         s = path_str(p)
         assert s == 'devices/dc1%2Frack1/interfaces/eth1/50%25'
-        assert path_parse(s) == p
-        assert path_parse('') == ()
+        assert path_str(()) == ''
 
     def test_check_name(self):
         assert check_name('R1') == 'R1'
