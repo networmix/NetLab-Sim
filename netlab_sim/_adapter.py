@@ -703,7 +703,8 @@ class ModelNetwork:
         flow = next(flow for flow in self.flows if flow.id == error.demand)
         row = int(self.request.demands.rows[self.demands.index(flow.demand)])
         _refuse(
-            f'{router}: NetLab-Sim cannot assign the loop shares of demand {flow.demand!r} unambiguously',
+            f'{router}: NetLab-Sim cannot assign the loop shares of demand {flow.demand!r}: '
+            f'{error.reason}',
             self.place('demands', row),
             router,
             flow.demand,

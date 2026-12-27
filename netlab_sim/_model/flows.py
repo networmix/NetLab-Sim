@@ -118,10 +118,16 @@ class SharingDidNotSettle(ValueError):
 class AmbiguousLoopShares(ValueError):
     """A full direction can pass different histories and change where traffic loops."""
 
-    def __init__(self, router: str, demand: str | None) -> None:
-        self.router, self.demand = router, demand
+    def __init__(self, router: str, demand: str, *, budget: int | None = None) -> None:
+        self.router, self.demand, self.budget = router, demand, budget
+        reason = (
+            'different whole-unit divisions give different results'
+            if budget is None
+            else f'more than {budget} walks are needed to check the possible divisions'
+        )
+        self.reason = reason
         super().__init__(
-            f'ambiguous loop shares at group {router!r}, demand {demand!r}'
+            f'loop shares at group {router!r}, demand {demand!r}: {reason}'
         )
 
 
@@ -1027,79 +1033,148 @@ def _split_legs(
     return amounts
 
 
-class _LoopClaim(NamedTuple):
-    entry: _Entry
-    trail: tuple[int, ...]
-    offered: int
-    passing: int
+_Pool = tuple[int, _Entry | None]
+_History = tuple[_Entry, tuple[int, ...]]
+_Passage = Callable[[_Pool, _History, int, int], int]
+_LOOP_WALKS = 1024
 
 
-def _ambiguous_group(
+class _LoopDivision(Exception):
+    """The next passing count that the search must choose."""
+
+    def __init__(self, counts: range) -> None:
+        self.counts = counts
+
+
+def _check_loop_divisions(
     plan: _Plan,
-    component: int,
-    offers: dict[tuple[int, _Entry | None], list[_LoopClaim]],
-    cuts: Container[int],
+    sources: dict[str, Fraction],
+    units: int,
+    allowances: _Limits,
+    demand_id: str,
     numbering: _Numbering | None,
-) -> int | None:
-    """Check that the share passed by each history is interchangeable.
+) -> None:
+    """Compare every work-conserving division of the settled capacity shares.
 
-    A history may receive up to its offer or the full allowance, whichever
-    is smaller. Splits are monotone in whole units, so a single active leg
-    at that upper bound also carries every smaller share. Such shares are
-    interchangeable when they follow the same legs to the same exit or
-    loss. If a split can activate more legs or one history can close a
-    loop earlier, the visited order cannot determine which units passed.
+    Counts at a finite history are monotone in the count admitted at its
+    parent with the weighted splitter. Walking without capacity losses
+    bounds how much each history can bring. A search can reserve some of an
+    allowance for later histories, but a completed walk may only leave an
+    allowance unused if it passed everything that arrived.
     """
-    for claims in offers.values():
-        limit = sum(claim.passing for claim in claims)
-        if (
-            not limit
-            or len(claims) < 2
-            or sum(claim.offered for claim in claims) == limit
+    touched: dict[_Pool, list[int]] = {}
+
+    def record(pool: _Pool, history: _History, offered: int, left: int) -> int:
+        passing = min(offered, left)
+        counts = touched.setdefault(pool, [0, 0, 0])
+        counts[0] += 1
+        counts[1] += offered - passing
+        counts[2] = history[0][0] + 1
+        return passing
+
+    def walk(passage: _Passage) -> ClassResult:
+        return walk_class(
+            plan,
+            sources,
+            units=units,
+            allowances=allowances,
+            numbering=numbering,
+            passage=passage,
+        )
+
+    first = walk(record)
+    router = next(
+        (v for paths, lost, v in touched.values() if paths > 1 and lost and v),
+        0,
+    )
+    if not router and numbering is None:
+        # A first increase on any history must have had unused offer there
+        # and a competing history that took the allowance in this walk.
+        return
+
+    upper: dict[_Pool, dict[_History, int]] = {}
+
+    def unconstrained(pool: _Pool, history: _History, offered: int, left: int) -> int:
+        upper.setdefault(pool, {})[history] = offered
+        return offered
+
+    if numbering is None:
+        walk(unconstrained)
+        possible = {
+            pool: sum(counts.values())
+            for pool, counts in upper.items()
+            if len(counts) > 1 and sum(counts.values()) > allowances[pool[0]][pool[1]]
+        }
+    else:
+        # A user-supplied numbering function need not have monotone counts.
+        possible = {
+            (edge, entry): None for edge, rows in allowances.items() for entry in rows
+        }
+    if not possible:
+        return
+    if not router:
+        router = next(
+            v + 1 for vertices, again in plan.components if again for v in vertices
+        )
+    device = plan.vertices[router - 1][0]
+
+    def outcome(result: ClassResult) -> tuple:
+        # Frame sizes matter to wire loads even when the payload counts agree.
+        frames: dict[tuple[int, int], tuple[_Amount, _Amount]] = {}
+        for edge, size, offered, carried, _ in result.transmissions:
+            sent, received = frames.get((edge, size), (0, 0))
+            frames[edge, size] = sent + offered, received + carried
+        return result.delivered, result.drops, result.policy_outcomes, frames
+
+    expected = outcome(first)
+    pending: list[tuple[int, ...]] = [()]
+    walks = 0
+
+    def divide(pool: _Pool, history: _History, offered: int, left: int) -> int:
+        most = min(offered, left)
+        if pool not in possible:
+            return most
+        asked[pool] = asked.get(pool, 0) + offered
+        later = remaining[pool]
+        if later is None:
+            least = 0
+        else:
+            later -= upper[pool][history]
+            remaining[pool] = later
+            least = min(offered, max(0, left - later))
+        count = most
+        if least < most:
+            count = next(choices, -1)
+            if count < 0:
+                raise _LoopDivision(range(least, most + 1))
+            prefix.append(count)
+        passed[pool] = passed.get(pool, 0) + count
+        return count
+
+    while pending:
+        choices = iter(pending.pop())
+        prefix = []
+        remaining = dict(possible)
+        asked: dict[_Pool, int] = {}
+        passed: dict[_Pool, int] = {}
+        walks += 1
+        try:
+            result = walk(divide)
+        except _LoopDivision as choice:
+            alternatives = choice.counts.stop - choice.counts.start
+            if walks + len(pending) + alternatives > _LOOP_WALKS:
+                raise AmbiguousLoopShares(
+                    device, demand_id, budget=_LOOP_WALKS
+                ) from None
+            pending.extend((*prefix, count) for count in choice.counts)
+            continue
+        if any(
+            passed[pool] != min(count, allowances[pool[0]][pool[1]])
+            for pool, count in asked.items()
         ):
             continue
-        passage = None
-        for entry, trail, offer, _ in claims:
-            path = []
-            seen = set(trail)
-            most = min(offer, limit)
-            while True:
-                v, leg = entry
-                hop = plan.decisions[v][2][leg]
-                target = plan.successors[v][leg]
-                path.append(entry)
-                if (
-                    hop.blocked
-                    or hop.edge_id in cuts
-                    or target < 0
-                    or target in seen
-                    or plan.component_of[target] != component
-                ):
-                    outcome = tuple(path), target in seen
-                    break
-                seen.add(target)
-                _, _, legs, drops = plan.decisions[target]
-                if not legs:
-                    outcome = tuple(path), False
-                    break
-                counts = _split_legs(most, legs, drops, numbering)
-                if plan.joined:
-                    for i, outgoing in enumerate(legs):
-                        if outgoing.joins is not None:
-                            counts[outgoing.joins] += counts[i]
-                            counts[i] = 0
-                used = [i for i, count in enumerate(counts) if count]
-                if len(used) != 1:
-                    return trail[-1]
-                (leg,) = used
-                if leg >= len(legs):
-                    outcome = tuple(path), False
-                    break
-                entry = target, leg
-            if passage is not None and outcome != passage:
-                return trail[-1]
-            passage = outcome
-    return None
+        if outcome(result) != expected:
+            raise AmbiguousLoopShares(device, demand_id)
 
 
 def _edge_loc(edge_id: int) -> str:
@@ -1345,8 +1420,8 @@ def walk_class(
     units: int | None = None,
     allowances: _Limits | None = None,
     cuts: Container[int] = (),
-    demand_id: str = '',
     numbering: _Numbering | None = None,
+    passage: _Passage | None = None,
 ) -> ClassResult:
     """Walk one class, propagating original payload fractions (packet rate).
 
@@ -1387,8 +1462,6 @@ def walk_class(
     # History cannot matter after leaving a component. The acyclic path
     # merges all arrivals before splitting and need not track a path.
     for ci, (component, again) in enumerate(plan.components):
-        trace = again and bool(allowances)
-        contenders: dict[tuple[int, _Entry | None], list[_LoopClaim]] = {}
         work: list[tuple[int, _Amount, tuple[int, ...], _Shares]] = [
             (v, q, (v,) if again else (), inflow_shares.get(v, {}))
             for v in reversed(component)
@@ -1459,12 +1532,12 @@ def walk_class(
                     row = entry if entry in left else None
                     if row in left:
                         assert isinstance(share, int)
-                        passing = min(share, left[row])
+                        passing = (
+                            min(share, left[row])
+                            if passage is None
+                            else passage((edge, row), (entry, trail), share, left[row])
+                        )
                         left[row] -= passing
-                        if trace:
-                            contenders.setdefault((edge, row), []).append(
-                                _LoopClaim(entry, trail, share, passing)
-                            )
                         if passing < share:
                             excess, where = share - passing, _edge_loc(edge)
                             _accumulate(drops, (fw.CONGESTION, where), excess)
@@ -1496,12 +1569,6 @@ def walk_class(
                         else:
                             for past, part in sent.items():
                                 _accumulate(met, past, part)
-        if (
-            contenders
-            and (group := _ambiguous_group(plan, ci, contenders, cuts, numbering))
-            is not None
-        ):
-            raise AmbiguousLoopShares(vertices[group][0], demand_id)
     return ClassResult(
         tuple(sorted(edges.items())),
         tuple(sorted(carried.items())),
@@ -2089,7 +2156,7 @@ def derive_placement(
         return plan
 
     def walk(d: Demand, sources: dict[str, Fraction]) -> ClassResult:
-        return walk_class(plan_of(d, sources), sources, demand_id=d.id)
+        return walk_class(plan_of(d, sources), sources)
 
     for key in sorted(groups):
         members = groups[key]
@@ -2217,7 +2284,6 @@ def derive_placement(
                 units=count,
                 allowances=limits,
                 cuts=ring,
-                demand_id=d.id,
                 numbering=None if lsp_units is None else _Numbering(lsp_units, first),
             )
         return _FlowUnits(
@@ -2502,7 +2568,23 @@ def derive_placement(
             raise ControlledAdmissionBinds(e, edge_links[e], priority, names)
         if full:
             # The rule for all links at once confirms the state, or finds one.
-            from_full_load(in_order(full), {}, range(n))
+            limits = from_full_load(in_order(full), {}, range(n))
+            for d in members:
+                if d.mode != FLUID or not (own := limits.get(d.id)):
+                    continue
+                plan = plan_of(d, (d.source,), trial[d.id].apart)
+                if any(again for _, again in plan.components):
+                    first = {
+                        policy: start for policy, (start, _) in numbers[d.id].items()
+                    }
+                    _check_loop_divisions(
+                        plan,
+                        {d.source: Fraction(1)},
+                        sizes[d.id],
+                        own,
+                        d.id,
+                        None if lsp_units is None else _Numbering(lsp_units, first),
+                    )
 
         for d in members:
             result = trial[d.id]
