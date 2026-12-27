@@ -129,6 +129,11 @@ tunnels need.
 
 ### Open/R in a model
 
+`netlab_sim.frontend.open_r_timers(request, domain)` returns the Open/R timer
+values for a routing domain in a time request. Pass its row in the model's
+domains table. The values include the built-in defaults and use the model's
+time unit, as do the timers in YAML.
+
 To run Open/R alone, write `forwarding: {routing: open_r, admission: none}`. To
 use it as the IGP under BGP:
 

@@ -19,7 +19,7 @@ from netlab_sim._adapter import (
     require_controller,
     require_gate,
 )
-from netlab_sim._agents.open_r import OpenRState
+from netlab_sim._agents.open_r import OpenRConfig, OpenRState, TimerError
 from netlab_sim._base.core import Environment, SimTime
 from netlab_sim._loads import (
     _LOAD_SIZE_LIMIT,
@@ -41,7 +41,43 @@ from netlab_sim._runtime.simulation import BudgetExceeded
 from netlab_sim._runtime.timeline import FibEvent
 from netlab_sim._tunnels import Controller, ControllerRequest, TunnelControl
 
-__all__ = ['ControllerRequest', 'GateRequest', 'Outputs', 'run']
+__all__ = ['ControllerRequest', 'GateRequest', 'Outputs', 'open_r_timers', 'run']
+
+
+def open_r_timers(request: nm.Request, domain: int) -> dict[str, nm.Number]:
+    """Read the Open/R timers, with router defaults in the model's time unit."""
+    time = request.time
+    if time is None:
+        raise ValueError('Open/R timers need a time question')
+    model = request.model
+    scale = 1000 if time.unit == 'ms' else 1
+    written = time.open_r_timers(model, domain)
+    spf = time.spf_delay(model, domain)
+    try:
+        config = replace(
+            OpenRConfig(0, (), spf_delay=Fraction(spf) / scale),
+            **{name: Fraction(value) / scale for name, value in written.items()},
+        )
+    except TimerError as error:
+        name = model.domains.addresses[domain]
+        raise nm.Refused(
+            (nm.Refusal('range', f'{name}: {error}', elements=(name,)),)
+        ) from error
+    return {
+        field: getattr(config, field) * scale
+        for field in (
+            'hold_time',
+            'route_delete_delay',
+            'linkflap_initial_backoff',
+            'linkflap_max_backoff',
+            'link_down_delay',
+            'link_up_delay',
+            'adjacency_delay',
+            'hello_time',
+            'fastinit_hello_time',
+            'debounce_max',
+        )
+    }
 
 
 @dataclass(frozen=True, slots=True)

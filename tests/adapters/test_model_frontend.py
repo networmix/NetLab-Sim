@@ -1338,10 +1338,16 @@ def test_capacity_left_below_one_unit_by_a_circuit_cut_is_refused():
     assert 'positive capacity 0.5 is below one unit' in issue.message
 
 
-def test_the_frontend_exports_run_outputs_and_gate_request():
+def test_the_frontend_exports_public_names():
     from netlab_sim import frontend
 
-    assert frontend.__all__ == ['ControllerRequest', 'GateRequest', 'Outputs', 'run']
+    assert frontend.__all__ == [
+        'ControllerRequest',
+        'GateRequest',
+        'Outputs',
+        'open_r_timers',
+        'run',
+    ]
 
 
 @pytest.mark.parametrize(

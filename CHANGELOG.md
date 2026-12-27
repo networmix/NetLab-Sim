@@ -73,6 +73,9 @@ callback written for 0.3.0 needs the change below.
 
 ### Added
 
+- `netlab_sim.frontend.open_r_timers` reads a domain's Open/R timers, with
+  defaults, in the time unit of the question.
+
 - **Demand that changes with time**: a run follows the demand profiles and
   redraws of the model. With uncertain demand, each run has a draw of its own.
   See [demand over time](docs/reference.md#demand-over-time).
