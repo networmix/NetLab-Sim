@@ -2497,10 +2497,10 @@ def test_effective_metric_is_not_added_to_the_original_cost(alternate, delivered
         model, request, run(request, outputs=Outputs(delivery=True))
     ).studies
     (row,) = study.runs
-    assert [(item['interval'], item['delivered']) for item in row.delivery] == [
-        ((0, 60), delivered),
-        ((60, 80), 8),
-    ]
+    expected = (
+        [((0, 80), 8)] if delivered == 8 else [((0, 60), delivered), ((60, 80), 8)]
+    )
+    assert [(item['interval'], item['delivered']) for item in row.delivery] == expected
     assert study.value('lost', 0) == (8 - delivered) * 60
     assert row.peak['directions'] == (
         {'link': 'slow' if alternate == 5 else 'fast', 'from': '0'},
@@ -3257,10 +3257,7 @@ def test_running_gate_sees_a_cause_that_leaves_forwarding_unchanged():
     (study,) = n.attach(model, request, result).studies
     assert [
         (item['interval'], item['delivered']) for item in study.runs[0].delivery
-    ] == [
-        ((0, 30), 5),
-        ((30, 40), 5),
-    ]
+    ] == [((0, 40), 5)]
 
 
 def test_cases_handed_to_a_gate_carry_the_producing_model():
@@ -3360,8 +3357,7 @@ def test_second_task_on_a_drained_node_leaves_the_network_alone(monkeypatch):
     ]
     assert applied == [('early',), ()]
     assert [(item['interval'], item['delivered']) for item in row.delivery] == [
-        ((0, 25), 5),
-        ((25, 40), 5),
+        ((0, 40), 5),
     ]
 
 
@@ -3945,9 +3941,7 @@ def test_overlapping_failures_of_both_ends_excuse_their_whole_union():
     assert lost == 0
     assert [item['duration'] for item in row.downtime] == [0]
     assert [item['interval'] for item in row.delivery if item['excused'] == 10] == [
-        (1, 3),
-        (3, 4),
-        (4, 5),
+        (1, 5),
     ]
     assert delivered(row, 'd') == [(0, 1, 10), (1, 5, 0), (5, 6, 10)]
 
@@ -4175,3 +4169,18 @@ def test_traffic_returns_when_a_last_resort_drain_ends():
     row, lost = outcome(work_on(doc, ({'links': 'A-B-main'}, 'soft', 10)))
     assert delivered(row, 'd') == [(0, 10, 4), (10, 30, 8)]
     assert lost == 4 * 10
+
+
+def test_delivery_spans_events_without_a_change_in_its_readings():
+    result = quiet_outcome(
+        outage_line('backup', 2, 8, 0), outputs=Outputs(delivery=True)
+    )
+    assert [event['instant'] for event in result.events] == [2, 8]
+    (row,) = result.delivery
+    assert row['interval'] == (0, 10)
+    assert (row['offered'], row['delivered'], row['excused'], row['loss']) == (
+        4,
+        4,
+        0,
+        {},
+    )

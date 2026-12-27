@@ -859,9 +859,9 @@ drawn, the draw holds for the whole run and its outages, unless the demand has a
 [`redraw`](#demand-over-time) that replaces it from time to time. A capture uses
 the offers in force at its instant.
 
-`Outputs(delivery=True)` adds a row for each source–destination pair and each
-interval between changes of the network or the placement, with the offered,
-delivered and excused rate and the [loss by cause](#direction-load-series).
+`Outputs(delivery=True)` records the offered, delivered and excused rates and
+the [loss by cause](#direction-load-series) of each demand leaf. A row spans
+the entire interval for which these readings stay the same.
 
 `Outputs(tables_at=(0, 60))` records the installed forwarding tables at these
 offsets in model time units, after all events of that instant. Offsets must be

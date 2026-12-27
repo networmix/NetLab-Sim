@@ -516,6 +516,9 @@ def _run_one(
     loss = [Fraction(0) for _ in leaves]
     downtime = dict.fromkeys(model.demands, Fraction(0))
     deliveries: list[dict[str, nm.RecordValue]] = []
+    held: list[
+        tuple[tuple[int, int, int, dict[str, int]], dict[str, nm.RecordValue]] | None
+    ] = [None] * len(leaves) if outputs.delivery else []
     peak: tuple[Fraction, Fraction, list[_Direction]] | None = None
     last_fib: SimTime | None = None
     stable: SimTime = 0
@@ -553,19 +556,32 @@ def _run_one(
                 for reason, _, dropped in value.drops:
                     key = loss_cause(reason)
                     reasons[key] = reasons.get(key, 0) + int(dropped)
+                excused = int(value.excused)
+                reading = (ask, got, excused, reasons)
+                interval = _period(a, b)
+                previous = held[i]
+                if previous is not None and previous[0] == reading:
+                    row = previous[1]
+                    began, ended = cast(
+                        tuple[nm.RecordValue, nm.RecordValue], row['interval']
+                    )
+                    if ended == interval[0]:
+                        row['interval'] = (began, interval[1])
+                        continue
                 deliveries.append(
                     {
-                        'interval': _period(a, b),
+                        'interval': interval,
                         'leaf': {'demand': demand, 'expansion': expansion},
                         'offered': _number(ask * q),
                         'delivered': _number(got * q),
-                        'excused': _number(int(value.excused) * q),
+                        'excused': _number(excused * q),
                         'loss': {
                             key: _number(amount * q)
                             for key, amount in sorted(reasons.items())
                         },
                     }
                 )
+                held[i] = reading, deliveries[-1]
         for demand, ask in offered.items():
             if delivered[demand] < ask:
                 downtime[demand] += dt

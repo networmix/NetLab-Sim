@@ -12,6 +12,8 @@ callback written for 0.3.0 needs the change below.
 
 ### Changed
 
+- Delivery rows span consecutive intervals with identical rates and losses by cause.
+
 - **Installation**: **BREAKING** The `model` extra requires
   `netlab-model>=0.5.0,<0.6`. With NetLab-Model 0.4.1, `run` and
   `netlab-sim run` refuse and give the command that updates it,
