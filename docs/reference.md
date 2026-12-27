@@ -334,17 +334,18 @@ argument.
 the traffic that a head sends into a mesh towards a tail at that instant,
 including what is lost on the way. A group without traffic has an offer of zero
 and still gets tunnels. Each direction of the topology has `loads`: a priority,
-the rate that its traffic takes there outside the tunnels and the rate inside
-them. Only priorities older than that of some mesh are given, since no other
-traffic can change the placement, and `tunnels` are those in use of the older
-meshes.
+the mesh whose tunnels carry its traffic there, or `None` for traffic beside the
+meshes, and the rate. Only priorities older than that of some mesh are given,
+since no other traffic can change the placement, and `tunnels` are those in use
+of the older meshes.
 
 The callback returns strict paths over the links of the topology that pass no
 router twice, for the heads and tails in `offers`. A tunnel holds in `lsps` the
-numbers of the LSPs that take its path. A path and a number occur once for a
-mesh, head and tail. Any other answer raises an error. It is called again only
-when the topology, an offer or a load outside the tunnels has changed, or when
-older tunnels carry less than their offers would put on them.
+numbers of the LSPs that take its path, whole numbers from 0 to one less than
+the `count` or `up_to` of the mesh. A path and a number occur once for a mesh,
+head and tail. Any other answer raises an error. It is called again only when
+the topology, an offer or a load beside the meshes has changed, or when the
+LSPs of an older mesh carry less on a link than their offers would put there.
 
 **How traffic is divided.** All units that enter the group of a mesh towards a
 tail form one sequence, in the order of the demands, and take the LSPs in use in

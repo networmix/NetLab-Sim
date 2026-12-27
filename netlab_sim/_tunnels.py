@@ -163,23 +163,24 @@ class TunnelControl:
             for edge, metric in edges
         )
 
-    def _loads(self) -> dict[int, dict[int, list[int]]]:
-        """Units by direction and priority, outside the meshes and inside them."""
+    def _loads(self) -> dict[int, dict[tuple[int, str], int]]:
+        """Units by direction, priority and mesh, with no name outside the meshes."""
         placement = self.sim.state.placement
         assert placement is not None
-        carried: dict[int, dict[int, list[int]]] = defaultdict(
-            lambda: defaultdict(lambda: [0, 0])
+        carried: dict[int, dict[tuple[int, str], int]] = defaultdict(
+            lambda: defaultdict(int)
         )
         for flow in self.model.flows:
             if flow.priority >= self.youngest:
                 continue
-            demand, inside = placement.demands[flow.id], flow.mesh > 0
+            demand = placement.demands[flow.id]
+            row = flow.priority, self.model.meshes[flow.mesh - 1] if flow.mesh else ''
             for edge, units in demand.edges:
-                carried[edge][flow.priority][inside] += round(units)
+                carried[edge][row] += round(units)
             for reason, where, units in demand.drops:
                 edge = edge_of_location(where)
                 if edge is not None and reason != fw.LOOP:
-                    carried[edge][flow.priority][inside] -= round(units)
+                    carried[edge][row] -= round(units)
         return carried
 
     def _read(self) -> _Reading:
@@ -197,13 +198,9 @@ class TunnelControl:
                     metric,
                     _exact(link.config.capacity * model.q),
                     tuple(
-                        (
-                            priority,
-                            _exact(outside * model.q),
-                            _exact(inside * model.q),
-                        )
-                        for priority, (outside, inside) in sorted(loads.items())
-                        if outside or inside
+                        (priority, mesh or None, _exact(units * model.q))
+                        for (priority, mesh), units in sorted(loads.items())
+                        if units
                     ),
                 )
             )
@@ -239,36 +236,21 @@ class TunnelControl:
     def _basis(self, reading: _Reading) -> object:
         """What the paths of the present answer depend on in a reading.
 
-        Older tunnels that stay count with their measured load and others with
-        their offers. So a load that is as planned is no news once they are in use.
+        Older LSPs that stay count with their measured load and others with their
+        offers. So a load that is as planned is no news once they are in use.
         """
         topology, offers, tunnels = reading
-        inside: dict[tuple[int, int, int], object] = {}
-        for priority in set(self.priorities.values()):
-            if priority == self.youngest:
-                continue
-            answer = {
-                tunnel
-                for rows in self.answer.values()
-                for tunnel in rows
-                if self.priorities[tunnel.mesh] == priority
-            }
-            if answer == {t for t in tunnels if self.priorities[t.mesh] == priority}:
-                loads = {
-                    (edge.link, edge.from_): rate
-                    for edge in topology
-                    for older, _, rate in edge.loads
-                    if older == priority
-                }
-            else:
-                loads = nm.tunnel_loads(self.model.request, offers, answer)
-            inside |= {(priority, *edge): rate for edge, rate in loads.items() if rate}
         outside = tuple(
-            replace(
-                edge,
-                loads=tuple((older, rate, 0) for older, rate, _ in edge.loads if rate),
-            )
+            replace(edge, loads=tuple(row for row in edge.loads if row[1] is None))
             for edge in topology
+        )
+        older = {m for m, value in self.priorities.items() if value < self.youngest}
+        inside = nm.expected_loads(
+            self.model.request,
+            topology,
+            [offer for offer in offers if offer.mesh in older],
+            tunnels,
+            [t for rows in self.answer.values() for t in rows if t.mesh in older],
         )
         return outside, offers, inside
 
@@ -291,6 +273,11 @@ class TunnelControl:
         offers: tuple[nm.TunnelOffer, ...],
     ) -> dict[int, tuple[nm.Tunnel, ...]]:
         """The tunnels by head, all of them strict paths over the links given."""
+        counts = {
+            policy.mesh: policy.count or 0
+            for policy in self.model.request.forwarding_models
+            if policy.mesh is not None
+        }
         known = {(edge.link, edge.from_) for edge in topology}
         asked = {(offer.mesh, offer.head, offer.tail) for offer in offers}
         groups: dict[int, list[nm.Tunnel]] = defaultdict(list)
@@ -307,6 +294,15 @@ class TunnelControl:
                 passed.add(node)
             if path[:3] not in asked or node != tunnel.tail:
                 raise ValueError(f'controller: {tunnel} answers no offer')
+            # A bool is an int in Python, but no number of an LSP.
+            if any(
+                type(number) is not int or not 0 <= number < counts[tunnel.mesh]
+                for number in tunnel.lsps
+            ):
+                raise ValueError(
+                    f'controller: {tunnel} needs LSP numbers from 0 to '
+                    f'{counts[tunnel.mesh] - 1}, as its mesh has no others'
+                )
             numbers = {(*path[:3], number) for number in tunnel.lsps}
             if (
                 path in seen

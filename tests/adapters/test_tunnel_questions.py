@@ -306,17 +306,21 @@ def test_what_the_controller_is_told():
     # Gold is older than bulk, so its tunnels and what they carry are told.
     assert {t.mesh for t in later.tunnels} == {'gold'}
     assert controller.loads(later) == {
-        ('R', 'P1'): ((0, 0, 20),),
-        ('P1', 'P2'): ((0, 0, 20),),
-        ('R', 'P2'): ((0, 0, 20),),
-        ('P2', 'E2'): ((0, 0, 40),),
+        ('R', 'P1'): ((0, 'gold', 20),),
+        ('P1', 'P2'): ((0, 'gold', 20),),
+        ('R', 'P2'): ((0, 'gold', 20),),
+        ('P2', 'E2'): ((0, 'gold', 40),),
     }
 
 
 @pytest.mark.parametrize(
     ('priority', 'loads', 'reads'),
     [
-        (0, {('R', 'P1'): ((0, 10, 0),), ('P1', 'E1'): ((0, 10, 0),)}, [0, 1, 2]),
+        (
+            0,
+            {('R', 'P1'): ((0, None, 10),), ('P1', 'E1'): ((0, None, 10),)},
+            [0, 1, 2],
+        ),
         # Traffic of the meshes' own priority cannot change their tunnels.
         (1, {}, [0]),
     ],
@@ -694,6 +698,7 @@ def test_units_take_the_lsps_by_number(nodes, swap, rate, by_b, by_c, lost):
     links = dict.fromkeys((f'{a} {b}', f'{a} {c}', f'{b} {d}', f'{c} {d}'), 40)
     names = {f'{a} {b}': 'zz' if swap else 'aa', f'{a} {c}': 'mm', f'{b} {d}': 'cut'}
     doc = network(links, {'one': (a, d, rate)}, names=names, controller_phase=20)
+    doc['domains']['wan']['meshes']['gold']['count'] = len(by_b + by_c)
     outages(doc, ('cut', 0, None))
     paths = {('gold', a, d): (f'{a} {b} {d}', f'{a} {c} {d}')}
     run, _ = ask(doc, paths, lsps={f'{a} {b} {d}': by_b, f'{a} {c} {d}': by_c})
@@ -728,6 +733,7 @@ def test_the_lsps_that_are_left_share_the_units_again():
     demands = {'d0': ('A', 'D', 1), 'd1': ('A', 'D', 1)}
     doc = network(links, demands, names=names, controller_phase=20)
     doc['questions']['loss']['horizon'] = 20
+    doc['domains']['wan']['meshes']['gold']['count'] = 3
     outages(doc, ('near', 0, None), ('far', 0, None))
     paths = {('gold', 'A', 'D'): ('A B D', 'A C D', 'A E D')}
     run, _ = ask(doc, paths, {'gold': 3})
@@ -936,8 +942,17 @@ def test_the_fact_that_decides_must_be_written(failure, fact, other):
         (lambda t: n.Tunnel('iron', t.head, t.tail, t.links, (0,)), 'no offer'),
         (lambda t: n.Tunnel(t.mesh, t.head, t.tail, t.links, ()), 'numbers of its own'),
         (
-            lambda t: n.Tunnel(t.mesh, t.head, t.tail, t.links, (3, 3)),
+            lambda t: n.Tunnel(t.mesh, t.head, t.tail, t.links, (1, 1)),
             'numbers of its own',
+        ),
+        *(
+            (
+                lambda t, number=number: n.Tunnel(
+                    t.mesh, t.head, t.tail, t.links, (number,)
+                ),
+                'LSP numbers from 0 to 1',
+            )
+            for number in (2, -1, True, 0.5)
         ),
         (lambda t: n.Tunnel(t.mesh, t.head, t.tail, t.links[:1] * 3, (0,)), 'twice'),
     ],
