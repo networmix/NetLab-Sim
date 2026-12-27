@@ -7,6 +7,7 @@ from collections.abc import Iterable, Iterator
 from copy import copy
 from dataclasses import dataclass, replace
 from fractions import Fraction
+from functools import cached_property
 from heapq import heapify, heappop, heappush
 from ipaddress import IPv4Address, IPv6Address
 from math import ceil
@@ -406,6 +407,25 @@ class ModelNetwork:
     def far_end(self, link: int, node: int) -> int:
         wire = self.wires[link]
         return wire.b if node == wire.a else wire.a
+
+    @cached_property
+    def _incident_wires(self) -> dict[int, list[int]]:
+        rows: dict[int, list[int]] = defaultdict(list)
+        for row, wire in self.wires.items():
+            rows[wire.a].append(row)
+            rows[wire.b].append(row)
+        return rows
+
+    def affected_wires(
+        self, nodes: set[int], links: set[int]
+    ) -> Iterator[tuple[int, Wire]]:
+        """Visit changed physical wires and wires incident on changed nodes."""
+        rows = links.union(
+            row for node in nodes for row in self._incident_wires.get(node, ())
+        )
+        for row in rows:
+            if (wire := self.wires.get(row)) is not None:
+                yield row, wire
 
     def _tunnel_pairs(self) -> tuple[tuple[int, int, int], ...]:
         """The mesh, head and tail of every group of tunnels.
@@ -1409,9 +1429,12 @@ class Schedule:
             edges.update((row, sender) for row, sender, _ in set(left) ^ set(right))
         wires.update(row for row, _, _ in set(old.circuits) ^ set(new.circuits))
         wires.update(row for row, _ in set(before.capacities) ^ set(after.capacities))
+        affected = self.model.affected_wires(
+            down_nodes, wires.union(row for row, _ in edges)
+        )
         ports = {
             (self.model.device_names[sender], wire.port)
-            for row, wire in self.model.wires.items()
+            for row, wire in affected
             for sender in (wire.a, wire.b)
             if down_nodes.intersection((wire.a, wire.b))
             or (
@@ -1436,8 +1459,7 @@ class Schedule:
         wires = old_wires ^ new_wires
         return {
             (self.model.device_names[node], wire.port)
-            for row, wire in self.model.wires.items()
-            if row in wires or nodes.intersection((wire.a, wire.b))
+            for row, wire in self.model.affected_wires(nodes, wires)
             for node, peer in ((wire.a, wire.b), (wire.b, wire.a))
             if node not in new_nodes
             and (
