@@ -43,6 +43,7 @@ from netlab_sim._model.network import Network, _View
 from netlab_sim._model.routing import Nexthop
 from netlab_sim._model.state import PMap
 from netlab_sim._operations import Action, Gate, Operations
+from netlab_sim._runtime.steps import Cause
 
 if TYPE_CHECKING:
     from netlab_sim._loads import _DirectedEdge
@@ -380,16 +381,25 @@ class ModelNetwork:
                 )
             native.add_agent(self.device_names[node], OpenRAgent(config))
 
-    def address(self, flow: Flow) -> int:
-        """Where the flow goes. A meshed flow has an address of its own there."""
-        if flow.mesh:
-            return _TUNNELED + flow.destination
-        return self.ips[flow.destination]
+    def address(self, destination: int, mesh: int) -> int:
+        """Where traffic to a router goes. In a mesh it has an address of its own."""
+        return _TUNNELED + destination if mesh else self.ips[destination]
 
     @staticmethod
     def endpoint(node: int) -> int:
         """The IPv6 address that ends the tunnels to a router."""
         return _TUNNEL_END + node
+
+    @staticmethod
+    def tail(endpoint: int) -> int:
+        """The router at which the tunnels to an endpoint end."""
+        return endpoint - _TUNNEL_END
+
+    def mesh_name(self, mesh: int) -> str:
+        assert self.request.controller is not None
+        domains = self.request.model.domains
+        domain = domains.addresses[self.request.controller.domain]
+        return f'{domain}/{self.meshes[mesh - 1]}'
 
     def far_end(self, link: int, node: int) -> int:
         wire = self.wires[link]
@@ -785,7 +795,7 @@ class ModelNetwork:
             native.add_demand(
                 flow.id,
                 self.device_names[flow.source],
-                str(IPv4Address(self.address(flow))),
+                str(IPv4Address(self.address(flow.destination, flow.mesh))),
                 flow.units,
                 priority=flow.priority,
                 dscp=flow.mesh,
@@ -1672,6 +1682,39 @@ class _Schedule:
                 batch.faults.append(('start', -1 - i, fault, None))
             self.changes.work('faults', wake)
 
+    def _fault_sources(self, start: int) -> dict[object, Cause]:
+        """Bind newly reported physical faults to their actual router ports."""
+        by_element: dict[tuple[tuple[str, str | tuple[str, str]], ...], list[int]] = {}
+        for index, event in enumerate(self.events[start:], start):
+            if event.kind in ('failed', 'repaired', 'outage_start', 'outage_end'):
+                element = cast(dict[str, str | tuple[str, str]], event.element)
+                by_element.setdefault(tuple(sorted(element.items())), []).append(index)
+        reference = self.model.request.model.links.reference
+        sources: dict[object, Cause] = {}
+        for node in self.model.router_rows:
+            events = by_element.get((('node', self.model.nodes[node]),), ())
+            if events:
+                sources[self.model.device_names[node]] = Cause(
+                    event=events[0] if len(events) == 1 else None
+                )
+        for row, wire in self.model.wires.items():
+            events = by_element.get(tuple(sorted(reference(row).items())), ())
+            for node, peer in ((wire.a, wire.b), (wire.b, wire.a)):
+                name = self.model.device_names[node]
+                candidates = set(events)
+                candidates.update(
+                    by_element.get(tuple(sorted(reference(row, node).items())), ())
+                )
+                for end in (node, peer):
+                    candidates.update(
+                        by_element.get((('node', self.model.nodes[end]),), ())
+                    )
+                if candidates:
+                    sources[name, wire.port] = Cause(
+                        event=next(iter(candidates)) if len(candidates) == 1 else None
+                    )
+        return sources
+
     def _advance(self, instant: Fraction) -> None:
         ops = self.operations
         before = self.case
@@ -1684,11 +1727,17 @@ class _Schedule:
         finished = before is not self.case
         if batch.notices:
             self._notices(batch.notices, instant)
+        first_fault = len(self.events)
         diff = self._faults(batch.faults, instant) if batch.faults else {}
         # Keep individual observations but commit the final inputs together.
         if finished:
             diff = self.model.case_change(before, self.case)
-        self._apply(before, diff, flows)
+        steps = self.sim.steps
+        if steps is not None and batch.faults:
+            with steps.external(self._fault_sources(first_fault)):
+                self._apply(before, diff, flows)
+        else:
+            self._apply(before, diff, flows)
         if batch.offers is not None:
             for address in batch.offers.changed_at(instant):
                 self.events.append(
@@ -1737,6 +1786,18 @@ class Disputed(RuntimeError):
 def _target_order(identity: tuple, kind: str) -> tuple:
     plan, *target = nm.task_order(identity)
     return (*target, kind, plan)
+
+
+def next_hop(
+    model: ModelNetwork, node: int, link: str, weight: object
+) -> dict[str, object]:
+    """The recorded form of a router's next hop over one wire."""
+    wire = model.wire_ids[link]
+    record: dict[str, object] = {'link': wire.name, 'weight': weight}
+    if wire.expanded:
+        peer = wire.b if wire.a == node else wire.a
+        record.update({'from': model.nodes[node], 'to': model.nodes[peer]})
+    return record
 
 
 def capture_record(
@@ -1799,21 +1860,14 @@ def capture_record(
                 hops = []
                 for hop, weight in zip(legs, weights, strict=True):
                     interface = device.interfaces[hop.interface]
-                    wire = model.wire_ids[interface.link]
-                    native = state.links[wire.id]
+                    native = state.links[interface.link]
                     if (
                         device.config.local_repair
                         and not native.oper.state
                         and interface.oper.carrier_effective
                     ):
                         return None, 'local_detection_pending'
-                    record: dict[str, object] = {'link': wire.name, 'weight': weight}
-                    if wire.expanded:
-                        peer = wire.b if wire.a == node else wire.a
-                        record.update(
-                            {'from': model.nodes[node], 'to': model.nodes[peer]}
-                        )
-                    hops.append(record)
+                    hops.append(next_hop(model, node, interface.link, weight))
                 row['next_hops'] = hops
             rows.append(row)
     offers = [

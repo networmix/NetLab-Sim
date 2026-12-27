@@ -869,6 +869,12 @@ path independently. The leg that first revisits a forwarding state is counted
 as lost. Placement refuses a full direction if the histories it passes can
 change where traffic loops.
 
+`Outputs(recovery=True)` keeps the baseline forwarding, the changes to it and
+the steps that led to those changes. A known cause is an index in the run's
+event table. A cause that the simulator cannot identify is recorded as
+`unknown`. Repair can restore traffic along an unchanged route, so the repair
+event can have no recorded forwarding change.
+
 `Outputs(tables_at=(0, 60))` records the installed forwarding tables at these
 offsets in model time units, after all events of that instant. Offsets must be
 distinct, not negative and less than the horizon, and each is an `int`, a finite

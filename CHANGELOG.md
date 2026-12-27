@@ -12,6 +12,9 @@ callback written for 0.3.0 needs the change below.
 
 ### Changed
 
+- `Outputs(recovery=True)` records forwarding changes and their detection, message,
+  routing and FIB steps. A step names its event when the simulator can identify it.
+
 - In a temporary forwarding loop, the same forwarding weights apply separately to each arriving path.
 
 - Delivery rows span consecutive intervals with identical rates and losses by cause.

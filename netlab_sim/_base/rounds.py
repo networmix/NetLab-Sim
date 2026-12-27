@@ -11,6 +11,7 @@ belongs to that later time. Every round counts against a convergence limit.
 
 from __future__ import annotations
 
+from contextlib import AbstractContextManager
 from heapq import heapify, heappop, heappush
 from typing import Any, Callable, Protocol
 
@@ -30,6 +31,19 @@ class Tree(Protocol):
     def state(self) -> Any: ...
 
     def update(self, fn: Callable[[Any], Any], origin: Any = ...) -> Any: ...
+
+
+class Watcher(Protocol):
+    """Told when an entity starts to wait for a kind, what else asks for the same
+    run, and when it runs."""
+
+    def wait(self, kind: int, entity: Any) -> None: ...
+
+    def join(self, kind: int, entity: Any) -> None: ...
+
+    def running(
+        self, kind: int, entities: list[Any]
+    ) -> AbstractContextManager[None]: ...
 
 
 class ConvergenceError(RuntimeError):
@@ -189,6 +203,7 @@ class Pipeline:
         self.round_end_scheduled: dict[core.SimTime, int] = {}
         self.last_origins: list[Any] = []
         self.suspended = False
+        self.watcher: Watcher | None = None
 
     # -- dispatch from deltas -----------------------------------------------
 
@@ -225,11 +240,15 @@ class Pipeline:
         existing = kind.pending.get(entity)
         if kind.mode == COALESCE:
             if existing is not None and (kind.keep_deadline or existing[0] <= target):
+                if self.watcher is not None:
+                    self.watcher.join(kind.offset, entity)
                 return  # joins the pending run
         else:
             if existing is not None and existing[0] == target:
                 return
         kind._enqueue(entity, target)
+        if self.watcher is not None:
+            self.watcher.wait(kind.offset, entity)
         if target > now:
             self._ensure_event(kind, target, generation=0)
             return
@@ -310,6 +329,20 @@ class Pipeline:
             return
         self.last_origins.append((kind.name, now, gen))
         self.last_origins = self.last_origins[-8:]
+        if self.watcher is None:
+            self._run_due(kind, now, gen, claimed, due)
+        else:
+            with self.watcher.running(kind.offset, due):
+                self._run_due(kind, now, gen, claimed, due)
+
+    def _run_due(
+        self,
+        kind: Kind,
+        now: core.SimTime,
+        gen: int,
+        claimed: dict[Any, tuple[core.SimTime, int]],
+        due: list[Any],
+    ) -> None:
         published = False
         try:
             try:
