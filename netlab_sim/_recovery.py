@@ -456,7 +456,8 @@ class _Told:
             joined = tuple(
                 row
                 for row in others
-                if self.rows[row]['end'] >= self.rows[last]['start']
+                if cast(int | Fraction, self.rows[row]['end'])
+                >= cast(int | Fraction, self.rows[last]['start'])
             )
             if joined:
                 self.rows[last]['joined'] = joined
