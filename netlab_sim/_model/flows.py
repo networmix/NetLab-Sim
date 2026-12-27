@@ -1069,7 +1069,8 @@ def _check_loop_divisions(
         counts = touched.setdefault(pool, [0, 0, 0])
         counts[0] += 1
         counts[1] += offered - passing
-        counts[2] = history[0][0] + 1
+        if history[1]:
+            counts[2] = history[0][0] + 1
         return passing
 
     def walk(passage: _Passage) -> ClassResult:
@@ -1103,7 +1104,9 @@ def _check_loop_divisions(
         possible = {
             pool: sum(counts.values())
             for pool, counts in upper.items()
-            if len(counts) > 1 and sum(counts.values()) > allowances[pool[0]][pool[1]]
+            if len(counts) > 1
+            and any(trail for _, trail in counts)
+            and sum(counts.values()) > allowances[pool[0]][pool[1]]
         }
     else:
         # A user-supplied numbering function need not have monotone counts.
