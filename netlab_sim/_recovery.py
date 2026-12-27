@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+from collections import Counter
 from collections.abc import Iterable, Iterator
+from dataclasses import dataclass, replace
 from fractions import Fraction
 from itertools import chain
 from typing import TYPE_CHECKING, cast
@@ -17,7 +19,7 @@ from netlab_sim._model import forwarding as fw
 from netlab_sim._model.addressing import AddressFamily
 from netlab_sim._model.interfaces import l3_usable
 from netlab_sim._model.network import _View
-from netlab_sim._model.srv6 import PolicyByClass
+from netlab_sim._model.srv6 import END_X, PolicyByClass
 from netlab_sim._runtime import Simulation
 from netlab_sim._runtime.steps import (
     CONTROLLER,
@@ -67,9 +69,19 @@ _IDLE = ('hold', 'heartbeat')
 _PROTOCOLS = ('igp', 'open_r', 'bgp')
 
 _Hops = tuple[tuple[str, int], ...]
-_Tunnels = tuple[nm.Tunnel, ...]
-_Route = tuple[str | None, _Hops, _Tunnels, bool]
-_NONE: _Route = (None, (), (), False)
+_Tunnels = tuple[tuple[nm.Tunnel, Fraction], ...]
+
+
+@dataclass(frozen=True, slots=True)
+class _Route:
+    protocol: str | None = None
+    hops: _Hops = ()
+    tunnels: _Tunnels = ()
+    decapsulates: bool = False
+    no_route: Fraction = Fraction(0)
+    tunnel_egress: tuple[int, ...] = ()
+
+
 _Target = tuple[int, int]
 """A mesh, 0 for traffic outside them, and a destination."""
 
@@ -116,6 +128,16 @@ class Recovery:
                     for target in sorted({node, *(f.destination for f in flows)})
                 )
         self._nodes = {model.nodes[node]: node for node in model.router_rows}
+        self._adjacency_sids: dict[int, tuple[tuple[int, int], ...]] = {}
+        if tunnels is not None:
+            for node in model.router_rows:
+                device = sim.state.devices[model.device_names[node]]
+                if device.srv6_sids:
+                    self._adjacency_sids[node] = tuple(
+                        (sid.sid, model.ports[sid.interface].row)
+                        for sid in device.srv6_sids.sids.values()
+                        if sid.persistent and sid.interface in model.ports
+                    )
         self._event_count = 0
         self.woken: dict[int, Cause | None] = {}
         """The routers with an event at this instant, and the step it came with."""
@@ -156,11 +178,11 @@ class Recovery:
                     None if outer is None else outer.lookup(self.model.terminals[node])
                 )
                 decapsulates = terminal is not None and terminal.action == fw.SRV6_LOCAL
-            route = (None, (), (), True) if decapsulates else _NONE
+            route = _Route(decapsulates=decapsulates)
             address = self.model.address(destination, mesh)
             entry = None if fib is None else fib.lookup(address)
             if entry is not None and entry.action == fw.RECEIVE:
-                route = 'local', (), (), decapsulates
+                route = _Route('local', decapsulates=decapsulates)
             elif (
                 fib is not None
                 and entry is not None
@@ -173,35 +195,60 @@ class Recovery:
                 source = entry.contributing[0][2].name
                 protocol = source if source in _PROTOCOLS else None
                 if any(leg.encap is not None for leg in group.adjacencies):
-                    if tunnels := self._tunnels(node, mesh, group):
-                        route = protocol, (), tunnels, decapsulates
+                    tunnels, missing = self._tunnels(node, mesh, group)
+                    route = _Route(
+                        protocol,
+                        tunnels=tunnels,
+                        decapsulates=decapsulates,
+                        no_route=missing,
+                    )
                 elif legs:
                     hops = tuple(
                         (device.interfaces[leg.interface].link, weight)
                         for leg, weight in zip(legs, weights, strict=True)
                     )
-                    route = protocol, hops, (), decapsulates
+                    route = _Route(protocol, hops, decapsulates=decapsulates)
+            if not mesh and destination == node and self._adjacency_sids:
+                outer = device.fibs.get(AddressFamily.IPV6)
+                if outer is not None:
+                    route = replace(
+                        route,
+                        tunnel_egress=tuple(
+                            sorted(
+                                link
+                                for address, link in self._adjacency_sids.get(node, ())
+                                if (sid := outer.lookup(address)) is not None
+                                and sid.action == fw.SRV6_LOCAL
+                                and sid.sid.behavior == END_X
+                            )
+                        ),
+                    )
             if self.tables.get((node, target)) != route:
                 self.tables[node, target] = route
                 changed.append((target, route))
         return changed
 
-    def _tunnels(self, node: int, mesh: int, group: fw.NexthopGroup) -> _Tunnels:
-        """The installed LSP groups usable for the selected policy tails."""
+    def _tunnels(
+        self, node: int, mesh: int, group: fw.NexthopGroup
+    ) -> tuple[_Tunnels, Fraction]:
+        """Split first by policy, then among its LSPs, as forwarding does."""
         assert self.tunnels is not None
         device = self.sim.state.devices[self.model.device_names[node]]
-        ends = set()
+        ends: Counter[int] = Counter()
         for leg in group.adjacencies:
             assert isinstance(leg.encap, PolicyByClass)
-            ends.add(self.model.tail(leg.encap.endpoint))
+            ends[self.model.tail(leg.encap.endpoint)] += leg.weight
         found = []
-        for tail in sorted(ends):
+        missing = Fraction(0)
+        for tail, share in sorted(ends.items()):
+            if not share:
+                continue
             tunnels = [
                 tunnel
                 for tunnel in self.tunnels.installed.get(node, ())
                 if tunnel.tail == tail and tunnel.mesh == self.model.meshes[mesh - 1]
             ]
-            if device.config.local_repair:
+            if device.config.local_repair and sum(len(t.lsps) for t in tunnels) > 1:
                 tunnels = [
                     tunnel
                     for tunnel in tunnels
@@ -210,8 +257,15 @@ class Recovery:
                         AddressFamily.IPV6,
                     )
                 ] or tunnels
-            found.extend(tunnels)
-        return tuple(found)
+            count = sum(len(tunnel.lsps) for tunnel in tunnels)
+            if count:
+                found.extend(
+                    (tunnel, Fraction(share * len(tunnel.lsps), count))
+                    for tunnel in tunnels
+                )
+            else:
+                missing += share
+        return tuple(found), missing
 
     def _record(self, record: Record, events: Iterable[Event]) -> None:
         nodes = {
@@ -306,18 +360,42 @@ class Recovery:
             {
                 'destination': self.model.nodes[target],
                 **({'mesh': self.model.mesh_name(mesh)} if mesh else {}),
-                **({} if protocol is None else {'protocol': protocol}),
-                **({'decapsulates': True} if decapsulates else {}),
+                **({} if route.protocol is None else {'protocol': route.protocol}),
+                **({'decapsulates': True} if route.decapsulates else {}),
                 'next_hops': tuple(
-                    next_hop(self.model, node, link, weight) for link, weight in hops
+                    next_hop(self.model, node, link, weight)
+                    for link, weight in route.hops
                 ),
                 **(
-                    {'tunnels': tuple(map(self.model.tunnel_record, tunnels))}
-                    if tunnels
+                    {
+                        'tunnels': tuple(
+                            self.model.tunnel_record(tunnel)
+                            for tunnel, _ in route.tunnels
+                        ),
+                        'tunnel_weights': tuple(
+                            _number(weight) for _, weight in route.tunnels
+                        ),
+                    }
+                    if route.tunnels
+                    else {}
+                ),
+                **(
+                    {'no_route_weight': _number(route.no_route)}
+                    if route.no_route
+                    else {}
+                ),
+                **(
+                    {
+                        'tunnel_egress': tuple(
+                            self.model.request.model.links.reference(link)
+                            for link in route.tunnel_egress
+                        )
+                    }
+                    if route.tunnel_egress
                     else {}
                 ),
             }
-            for (mesh, target), (protocol, hops, tunnels, decapsulates) in routes
+            for (mesh, target), route in routes
         )
 
 
