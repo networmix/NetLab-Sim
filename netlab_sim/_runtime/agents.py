@@ -947,8 +947,14 @@ class AgentRuntime:
             target = _future(now, timer.delay)
             # Create the call before changing the armed timer, so a failure
             # here cannot leave an unserviceable armed entry.
+            steps = self.sim.steps
+            here = None if steps is None else steps.here(key[:2])
             call = self.sim.env.call_at(
-                target, lambda k=key, n=timer.name: self._fire(k, n)
+                target,
+                self.sim.follow(
+                    lambda k=key, n=timer.name: self._fire(k, n),
+                    here and replace(here, via=timer.name),
+                ),
             )
             old = armed.get(timer.name)
             if old is not None:

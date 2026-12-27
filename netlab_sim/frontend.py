@@ -36,6 +36,7 @@ from netlab_sim._model.flows import (
     SharingDidNotSettle,
 )
 from netlab_sim._operations import CallbackError, Gate, GateRequest, GateStopped
+from netlab_sim._recovery import Recovery
 from netlab_sim._runtime import Simulation
 from netlab_sim._runtime.simulation import BudgetExceeded
 from netlab_sim._runtime.timeline import FibEvent
@@ -125,7 +126,14 @@ class Outputs:
     """Record load, capacity and loss over time in both directions of every link
     (`True`) or of the links with these addresses."""
 
+    recovery: bool = False
+    """Record changes in forwarding and the steps that caused them."""
+
     def __post_init__(self) -> None:
+        if type(self.recovery) is not bool:
+            raise ValueError(
+                f'outputs.recovery: expected True or False, got {self.recovery!r}'
+            )
         if type(self.delivery) is not bool:
             raise ValueError(
                 f'outputs.delivery: expected True or False, got {self.delivery!r}'
@@ -517,6 +525,7 @@ def _run_one(
 ) -> tuple[nm.TimeRunResult | None, tuple[tuple[_Direction, nm.RecordValue], ...]]:
     """Return one run's time tables and the last covered interval's loads."""
     scheduler = None
+    recovery = None
     stop_reason: nm.RecordValue | None = None
     taken: dict[Fraction, tuple[dict[str, object] | None, str | None]] = {}
 
@@ -572,6 +581,7 @@ def _run_one(
             peak=peak,
             convergence={} if convergence is None else convergence,
             events=_event_rows(events),
+            recovery=None if recovery is None else recovery.row(covered),
             delivery=delivery if outputs.delivery else None,
             tables_at=None if tables is None else tuple(tables),
         )
@@ -601,6 +611,8 @@ def _run_one(
                 None if check_only else result('incomplete_baseline', Fraction(0))
             ), ()
     model.require_routing_timers(sim)
+    if outputs.recovery:
+        recovery = Recovery(model, sim, tunnels)
     scheduler = model.schedule(sim, timed, state, gate, tunnels, indices)
     if timeline is not None:
         sim.network._profile_placements = ProfilePlacements(sim.state)
@@ -753,6 +765,8 @@ def _run_one(
             last_fib = covered_fib
             break
         if changed:
+            if recovery is not None:
+                recovery.settled(scheduler.events)
             current_report = sim.state.placement
             assert report is not None and current_report is not None
             model.check_repair(sim.state, current_report, tunnels)

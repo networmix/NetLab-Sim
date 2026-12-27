@@ -16,6 +16,9 @@ callback written for 0.3.0 needs the change below.
   simulator refusals, including during transient forwarding.
 
 - Read `AvailabilityLimit.max_unavailable` from Model when scheduling maintenance.
+- `Outputs(recovery=True)` records forwarding changes and their detection, message,
+  routing and FIB steps. A step names its event when the simulator can identify it.
+  The tables include routes for local delivery and the ability to end a tunnel.
 
 - In a temporary forwarding loop, the same forwarding weights apply separately to each arriving path.
 

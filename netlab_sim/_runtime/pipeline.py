@@ -13,6 +13,7 @@ from netlab_sim._model.igp import learned_changed, oracle_igp
 from netlab_sim._model.interfaces import EthernetNode, LoopbackNode, PortChannelNode
 from netlab_sim._model.routing import ResolutionPolicy, routes_use_ports
 from netlab_sim._model.state import DeviceState, NetworkState, StateDelta, diff_pmap
+from netlab_sim._runtime.steps import Cause, Steps
 
 
 def _ethernets_of(state: NetworkState, device: str) -> set[tuple[str, str]]:
@@ -432,6 +433,7 @@ def build_kinds(
     # All Ethernet ports are sampled in the first carrier batch on boot.
     # Preserve pending detection across a pause that nobody reported.
     restarting: set[str] = set()
+    carrier_origins: dict[tuple[str, str], tuple[core.SimTime, Cause | None]] = {}
 
     def carrier_inputs(delta: StateDelta, state: NetworkState) -> set[Any]:
         devices = delta.devices()
@@ -440,7 +442,12 @@ def build_kinds(
             old = delta.old.devices[name]
             if old.oper.failure_reported and state.devices[name].config.enabled:
                 restarting.add(name)
-        return carrier_affected(delta, state)
+        affected = carrier_affected(delta, state)
+        if carrier_origins and (devices.removed or delta.links().removed):
+            for entity in tuple(carrier_origins):
+                if not isinstance(_interface(state, entity), EthernetNode):
+                    carrier_origins.pop(entity)
+        return affected
 
     def carrier_complete(now: core.SimTime, entities: list[Any]) -> None:
         restarting.difference_update(device for device, _ in entities)
@@ -452,6 +459,7 @@ def build_kinds(
         kind = pipeline.by_offset[derive.CARRIER]
 
         def effective(device: str, iface: str, raw: bool) -> bool | None:
+            entity = device, iface
             dev = state.devices[device]
             node = dev.interfaces[iface]
             oper = node.oper
@@ -459,8 +467,10 @@ def build_kinds(
                 # IGP reads both ends. Only the live peer can report a loss.
                 return oper.carrier_effective
             if device in restarting and not raw:
+                carrier_origins.pop(entity, None)
                 return False
             if raw == oper.carrier_effective:
+                carrier_origins.pop(entity, None)
                 return raw
             delay = (
                 node.config.carrier_delay_up if raw else node.config.carrier_delay_down
@@ -472,8 +482,17 @@ def build_kinds(
             )
             target = max(now, raw_since + delay)
             if now >= target:
+                carrier_origins.pop(entity, None)
                 return raw
-            pipeline.schedule_entity(kind, (device, iface), target, now)
+            pipeline.schedule_entity(kind, entity, target, now)
+            if isinstance(steps := pipeline.watcher, Steps):
+                # Resampling a port does not replace the input that armed its
+                # debounce timer. Keep the start and its cause together.
+                origin = carrier_origins.get(entity)
+                if origin is None or origin[0] != raw_since:
+                    origin = raw_since, steps.here(entity) if raw_since == now else None
+                    carrier_origins[entity] = origin
+                steps.remember_wait(kind.offset, entity, origin)
             return oper.carrier_effective
 
         return derive.derive_carrier(state, now, entities, effective)
