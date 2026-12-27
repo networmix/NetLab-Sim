@@ -551,10 +551,11 @@ class TunnelControl:
         for cycle in self.due:
             at = self.model.offset(self.sim.env.now)
             events = self._ask(cycle, at)
+            returned, self._returned_heads = self._returned_heads, {}
             if self.answer != self.planned:
                 returns = [
-                    self._returned_heads.pop(head)
-                    for head in self.answer.keys() & self._returned_heads.keys()
+                    returned[head]
+                    for head in self.answer.keys() & returned.keys()
                     if head not in self.planned
                 ]
                 if returns:

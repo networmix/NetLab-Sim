@@ -819,6 +819,55 @@ def test_a_cycle_records_the_event_it_sees_after_the_outage_ends(
     assert recorded_installs(run) == expected
 
 
+def test_a_cycle_consumes_a_head_return_while_the_destination_is_down():
+    doc = network(
+        TWO_DIAMONDS,
+        {'one': ('A', 'D', 10), 'two': ('E', 'H', 10)},
+        fib=100,
+        metrics={'A C': 3, 'C D': 3, 'E G': 3, 'G H': 3},
+        controller_phase=1000,
+        horizon=8000,
+    )
+    doc['domains']['wan'].update(
+        spf_delay=0, controller_period=1000, controller_delay=100
+    )
+    for node in doc['network']['nodes'].values():
+        node.update(detection_time=50, local_repair=False)
+    for link in doc['network']['links'].values():
+        link['delay'] = 0
+    outages(doc, ('B-D', 1200, 1700), ('C-D', 1300, 5500), ('E-F', 3200, None))
+    doc['failures'].update(
+        {
+            'B-D': {'nodes': 'A', 'effect': 'down'},
+            'C-D': {'nodes': 'D', 'effect': 'down'},
+        }
+    )
+    run, _ = ask(doc, TWO_PATHS, {'gold': 1}, outputs=frontend.Outputs(recovery=True))
+
+    assert recorded_installs(run) == [
+        (
+            'E',
+            4200,
+            {
+                'cycle': 4,
+                'read': 4000,
+                'ready': 4100,
+                'events': {'first': 3200, 'last': 3200},
+            },
+        ),
+        (
+            'A',
+            6200,
+            {
+                'cycle': 6,
+                'read': 6000,
+                'ready': 6100,
+                'events': {'first': 5500, 'last': 5500},
+            },
+        ),
+    ]
+
+
 def test_a_different_replacement_path_keeps_the_cause_of_the_unwritten_path():
     doc = network(
         DIAMOND | {'A K': 40, 'K D': 40},
