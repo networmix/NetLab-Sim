@@ -185,7 +185,10 @@ class TunnelControl:
         self._installations: (
             dict[int, dict[tuple[str, int], ControllerAnswer]] | None
         ) = None
-        self._network_inputs: dict[_Signal, tuple[_Value, Fraction]] = {}
+        self._network_inputs: dict[_Signal, list[tuple[_Value, Fraction]]] = (
+            defaultdict(list)
+        )
+        self._returned_heads: dict[int, Fraction] = {}
         self._placement_before: dict[_Signal, _Value] | None = None
         if settled is not None:
             self.known, self.colors = settled.known, settled.colors
@@ -318,7 +321,7 @@ class TunnelControl:
                     new_excluded, link, node
                 )
                 if old_up != new_up:
-                    self._network_inputs['up', link, node] = int(new_up), at
+                    self._network_inputs['up', link, node].append((int(new_up), at))
                 old = old_metrics.get((link, node), base)
                 new = new_metrics.get((link, node), base)
                 if model.open_r:
@@ -327,7 +330,7 @@ class TunnelControl:
                     old = max(old, old_metrics.get((link, peer), peer_base))
                     new = max(new, new_metrics.get((link, peer), peer_base))
                 if old != new:
-                    self._network_inputs['metric', link, node] = new, at
+                    self._network_inputs['metric', link, node].append((new, at))
         if (
             before.capacities != after.capacities
             or before.failures.circuits != after.failures.circuits
@@ -364,7 +367,7 @@ class TunnelControl:
                 )
                 if old != new:
                     for node in (wire.a, wire.b):
-                        self._network_inputs['capacity', row, node] = new, at
+                        self._network_inputs['capacity', row, node].append((new, at))
         if self._placement_before is None and (
             before.drains != after.drains
             or any(
@@ -390,7 +393,7 @@ class TunnelControl:
         at = self.model.offset(self.sim.env.now)
         for key in before.keys() & after.keys():
             if before[key] != after[key]:
-                self._network_inputs[key] = after[key], at
+                self._network_inputs[key] = [(after[key], at)]
 
     @staticmethod
     def _signals(reading: _Reading) -> dict[_Signal, _Value]:
@@ -408,14 +411,19 @@ class TunnelControl:
         assert self.known is not None
         old, new = self._signals(self.known), self._signals(inputs)
         seen: set[Fraction] = set()
-        for key, (expected, at) in tuple(self._network_inputs.items()):
+        for key, pending in tuple(self._network_inputs.items()):
             default = 0 if key[0] == 'up' else None
-            if new.get(key, default) == expected:
-                del self._network_inputs[key]
-                if old.get(key, default) != expected:
-                    seen.add(at)
-            elif key[0] in ('load', 'offer'):
-                # The intervening placement changed again before it was read.
+            value = new.get(key, default)
+            # An unchanged publication may still be older than every pending transition.
+            if value != old.get(key, default):
+                for index in range(len(pending) - 1, -1, -1):
+                    expected, at = pending[index]
+                    if value == expected:
+                        seen.add(at)
+                        del pending[: index + 1]
+                        break
+            if not pending or key[0] in ('load', 'offer'):
+                # Placement is sampled directly, without delayed publication.
                 del self._network_inputs[key]
         return (min(seen), max(seen)) if seen else None
 
@@ -544,6 +552,14 @@ class TunnelControl:
             at = self.model.offset(self.sim.env.now)
             events = self._ask(cycle, at)
             if self.answer != self.planned:
+                returns = [
+                    self._returned_heads.pop(head)
+                    for head in self.answer.keys() & self._returned_heads.keys()
+                    if head not in self.planned
+                ]
+                if returns:
+                    returns.extend(events or ())
+                    events = min(returns), max(returns)
                 self.planned = dict(self.answer)
                 self.scheduled += 1
                 ready = at + Fraction(self.clock.delay)
@@ -607,7 +623,7 @@ class TunnelControl:
         self._check()
 
     def _retain(self, head: int, prior: _Cycle, work: _Cycle) -> None:
-        """Keep the cause of an unwritten change that survives in the new answer."""
+        """Keep the cause while the installed path still matches neither answer."""
         preceding = prior.preceding.get(head, {})
         if prior.answer.events is None and not preceding:
             return
@@ -625,7 +641,7 @@ class TunnelControl:
         earlier = by_lsp(prior.groups.get(head, ()))
         latest = by_lsp(work.groups.get(head, ()))
         for target in earlier.keys() | installed.keys():
-            if earlier.get(target) == latest.get(target) != installed.get(target):
+            if installed.get(target) not in (earlier.get(target), latest.get(target)):
                 events = preceding.get(target, prior.answer.events)
                 if events is not None:
                     pending = work.preceding.setdefault(head, {})
@@ -809,6 +825,12 @@ class TunnelControl:
 
     def forget(self, router: int) -> None:
         """A router that restarts has no groups until the controller's next cycle."""
+        if self._installations is not None and (
+            router in self.planned
+            or router in self.installed
+            or router in self._returned_heads
+        ):
+            self._returned_heads[router] = self.model.offset(self.sim.env.now)
         for groups in (self.planned, self.installed, self.wanted, self.given):
             groups.pop(router, None)
         if self.configured.pop(router, None) is not None:

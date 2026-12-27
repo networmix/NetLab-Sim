@@ -762,6 +762,90 @@ def recorded_installs(run):
     ]
 
 
+@pytest.mark.parametrize(
+    ('routing', 'failed', 'other', 'first', 'last', 'other_install'),
+    [
+        ('open_r', 'B-D', None, 1200, 1200, None),
+        ('open_r', 'B-D', 1900, 1200, 1900, 2200),
+        ('shortest_paths', 'A', 1900, 1700, 1900, 2200),
+        ('shortest_paths', 'A', 2150, 1700, 1700, 3200),
+    ],
+    ids=['O1', 'O2', 'N1', 'N2'],
+)
+def test_a_cycle_records_the_event_it_sees_after_the_outage_ends(
+    routing, failed, other, first, last, other_install
+):
+    doc = network(
+        TWO_DIAMONDS,
+        {'one': ('A', 'D', 10), 'two': ('E', 'H', 10)},
+        fib=100,
+        metrics={'A C': 3, 'C D': 3, 'E G': 3, 'G H': 3},
+        controller_phase=1000,
+        horizon=6000,
+    )
+    wan = doc['domains']['wan']
+    wan.update(
+        spf_delay=1 if routing == 'open_r' else 0,
+        controller_period=1000,
+        controller_delay=100,
+    )
+    wan['forwarding']['routing'] = routing
+    for node in doc['network']['nodes'].values():
+        node.update(detection_time=50, local_repair=False)
+    if routing == 'shortest_paths':
+        for link in doc['network']['links'].values():
+            link['delay'] = 0
+    cuts = [('B-D', 1200, 1700)]
+    if other is not None:
+        cuts.append(('E-F', other, None))
+    outages(doc, *cuts)
+    if failed == 'A':
+        doc['failures']['B-D'] = {'nodes': 'A', 'effect': 'down'}
+    run, _ = ask(doc, TWO_PATHS, {'gold': 1}, outputs=frontend.Outputs(recovery=True))
+
+    def answer(cycle, first, last):
+        return {
+            'cycle': cycle,
+            'read': cycle * 1000,
+            'ready': cycle * 1000 + 100,
+            'events': {'first': first, 'last': last},
+        }
+
+    expected = [('A', 2200, answer(2, first, last))]
+    if other_install == 2200:
+        expected.append(('E', 2200, answer(2, first, last)))
+    if other_install == 3200:
+        expected.append(('E', 3200, answer(3, other, other)))
+    assert recorded_installs(run) == expected
+
+
+def test_a_different_replacement_path_keeps_the_cause_of_the_unwritten_path():
+    doc = network(
+        DIAMOND | {'A K': 40, 'K D': 40},
+        {'one': ('A', 'D', 10)},
+        fib=45,
+        metrics={'A C': 3, 'C D': 3, 'A K': 6, 'K D': 6},
+        controller_phase=20,
+    )
+    doc['domains']['wan']['spf_delay'] = 0
+    for node in doc['network']['nodes'].values():
+        node.update(detection_time=1, local_repair=False)
+    for link in doc['network']['links'].values():
+        link['delay'] = 0
+    outages(doc, ('B-D', 0, None), ('C-D', 21, None))
+    paths = {('gold', 'A', 'D'): ('A B D', 'A C D', 'A K D')}
+    run, _ = ask(doc, paths, {'gold': 1}, outputs=frontend.Outputs(recovery=True))
+
+    assert installed(run) == [(2, 46, ['A-K K-D'])]
+    assert recorded_installs(run) == [
+        (
+            'A',
+            46,
+            {'cycle': 2, 'read': 40, 'ready': 42, 'events': {'first': 0, 'last': 21}},
+        ),
+    ]
+
+
 def installed(run):
     return [
         (e['cycle'], e['instant'], [path(t)[3] for t in e['added']])
