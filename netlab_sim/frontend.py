@@ -100,6 +100,7 @@ def check_request(
     *,
     gate: Gate | None = None,
     controller: Controller | None = None,
+    repeatable_controller: bool = False,
 ) -> None:
     """Raise the same refusals as `run` without publishing an answer.
 
@@ -115,6 +116,7 @@ def check_request(
         controller,
         None,
         derive.DEFAULT_CONVERGENCE_ITERATIONS,
+        repeatable_controller=repeatable_controller,
         check_only=True,
     )
 
@@ -221,10 +223,12 @@ class _Starts:
     Until time zero a run depends only on what the demands offer then. A run with
     the offers of the one before it goes on from the network that it settled. The
     network is an immutable tree, but sessions and timers of routing agents are
-    outside it, so runs with agents settle their own.
+    outside it, so runs with agents settle their own. So do runs with a controller
+    that may remember earlier calls: the calls before zero are part of its input.
     """
 
-    def __init__(self) -> None:
+    def __init__(self, shared: bool) -> None:
+        self.shared = shared
         self.last: _Start | None = None
 
     def of(self, model: ModelNetwork) -> _Start | None:
@@ -234,7 +238,7 @@ class _Starts:
     def keep(
         self, model: ModelNetwork, sim: Simulation, tunnels: TunnelControl | None
     ) -> None:
-        if sim.env.peek() == float('inf'):
+        if self.shared and sim.env.peek() == float('inf'):
             self.last = _Start(
                 model.flows,
                 sim.network.fork(),
@@ -261,6 +265,7 @@ def run(
     outputs: Outputs | None = None,
     gate: Gate | None = None,
     controller: Controller | None = None,
+    repeatable_controller: bool = False,
     event_budget: int | None = None,
     baseline_iterations: int = derive.DEFAULT_CONVERGENCE_ITERATIONS,
 ) -> nm.Result[nm.TimeStudy]:
@@ -278,6 +283,11 @@ def run(
     returns the `netlab_model.Tunnel` paths to install. An exception raised by a
     callback reaches the caller unchanged.
 
+    By default every run asks the controller for the healthy tunnels again. Set
+    `repeatable_controller` if its answer depends only on the topology and the
+    offers of the call, not on `cycle`, `time` or earlier calls. Runs with the
+    same offers at time zero then share those tunnels, which saves time.
+
     `baseline_iterations` limits the passes that bring the network to a steady
     state before a run. `event_budget`, a non-negative integer or None for no
     limit, counts the events from time zero on. A run covers less than the
@@ -292,7 +302,15 @@ def run(
         raise ValueError(f'outputs: expected Outputs, got {outputs!r}')
     if type(baseline_iterations) is not int or baseline_iterations < 1:
         raise ValueError('baseline_iterations must be a positive integer')
-    result = _run(request, outputs, gate, controller, event_budget, baseline_iterations)
+    result = _run(
+        request,
+        outputs,
+        gate,
+        controller,
+        event_budget,
+        baseline_iterations,
+        repeatable_controller=repeatable_controller,
+    )
     assert result is not None
     return result
 
@@ -305,6 +323,7 @@ def _run(
     event_budget: int | None,
     baseline_iterations: int,
     *,
+    repeatable_controller: bool,
     check_only: bool = False,
 ) -> nm.Result[nm.TimeStudy] | None:
     _require_model_version()
@@ -348,7 +367,7 @@ def _run(
             collector = None
             scopes = None
     try:
-        starts = _Starts()
+        starts = _Starts(controller is None or repeatable_controller)
         studies: list[nm.TimeStudy] = []
         terminal_loads = []
         for study_index, study in enumerate(request.studies):

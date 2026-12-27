@@ -360,7 +360,12 @@ def test_runs_with_the_same_offers_start_from_one_settled_network():
         request = n.ask(bound, 'loss')
         controller = Controller(bound, paths)
         outputs = frontend.Outputs(delivery=True, loads=True)
-        result = frontend.run(request, controller=controller, outputs=outputs)
+        result = frontend.run(
+            request,
+            controller=controller,
+            repeatable_controller=True,
+            outputs=outputs,
+        )
         answers = []
         for study in n.attach(bound, request, result).studies:
             for run in study.runs:
@@ -378,6 +383,38 @@ def test_runs_with_the_same_offers_start_from_one_settled_network():
     # The healthy tunnels are asked for once. Then each run asks for its own.
     assert calls.count(0) == 1
     assert calls[1:] == [cycle for own, _ in alone for cycle in own[1:]]
+
+
+def test_a_controller_that_remembers_its_choice_meets_every_failure_afresh():
+    links = {'A B': 60, 'B D': 60, 'A C': 15, 'C D': 15, 'B C': 10}
+
+    class Keep(Controller):
+        """Take A-B-D at cycle 0. Once A-B has failed, stay on A-C-D."""
+
+        def __call__(self, request):
+            live = {self.model.links.addresses[edge.link] for edge in request.topology}
+            if request.cycle == 0:
+                self.paths = {('gold', 'A', 'D'): ('A B D', 'A C D')}
+            if 'A-B' not in live:
+                self.paths = {('gold', 'A', 'D'): ('A C D', 'A B D')}
+            return super().__call__(request)
+
+    def lost(*failures):
+        doc = network(links, {'one': ('A', 'D', 60)}, failures=list(failures))
+        doc['failures'] = {name: {'links': name, 'effect': 'down'} for name in failures}
+        bound = n.build_model(doc)
+        request = n.ask(bound, 'loss')
+        controller = Keep(bound, count={'gold': 1})
+        frontend.check_request(request, controller=controller)
+        result = frontend.run(request, controller=controller)
+        return {
+            study.runs[-1].context['study']: volumes(study.runs[-1])['one']
+            for study in n.attach(bound, request, result).studies
+        }
+
+    alone = lost('A-B') | lost('B-C')
+    assert alone['A-B'] > alone['B-C'] == 0
+    assert lost('A-B', 'B-C') == lost('B-C', 'A-B') == alone
 
 
 def test_the_events_name_the_tunnels():
@@ -533,9 +570,9 @@ def test_what_is_given_at_one_instant_is_validated_once(monkeypatch):
     run, _ = ask(*long_ring(), {'gold': 1})
     (cycle,) = events(run, 'tunnels_installed')
     assert len(cycle['added'][0]['links']) == 8
-    # The ends and SIDs of all routers, the first tunnels, from which both runs start,
-    # the joint, and its head.
-    assert len(validated) == 4
+    # The ends and SIDs of all routers, the first tunnels of each of the two runs, the
+    # joint, and its head.
+    assert len(validated) == 5
 
 
 # -- cycles that overlap -----------------------------------------------------------

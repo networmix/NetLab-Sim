@@ -25,12 +25,13 @@ optional arguments are:
 | `outputs` | What to record besides the standard readings: [delivery and forwarding tables](#numbers-and-forwarding-captures) and [load series](#direction-load-series) |
 | `gate` | The callback that answers the [static questions of a maintenance gate](#answering-a-gate) |
 | `controller` | The callback that places the [tunnels of a mesh](#tunnels-and-their-controller) |
+| `repeatable_controller` | Whether the controller always [answers the same call alike](#tunnels-and-their-controller). `False` by default |
 | `baseline_iterations`, `event_budget` | Limits on the [preparation and the length of a run](#coverage-and-convergence) |
 
-`netlab_sim.frontend.check_request(request, *, gate=None, controller=None)`
-checks a bound time question before it is saved or run for measurements.
-It advances the same events as `run` so it can report a refusal caused by
-transient forwarding. It returns `None` on success. Use `run` to get
+`netlab_sim.frontend.check_request(request, *, gate=None, controller=None,
+repeatable_controller=False)` checks a bound time question before it is saved or
+run for measurements. It advances the same events as `run` so it can report a
+refusal caused by transient forwarding. It returns `None` on success. Use `run` to get
 measurements, including whether forwarding settled within the horizon.
 
 Every run starts from the settled network of the model. At time zero it applies
@@ -354,10 +355,17 @@ router twice, for the heads and tails in `offers`. A tunnel holds in `lsps` the
 numbers of the LSPs that take its path, whole numbers from 0 to one less than
 the `count` or `up_to` of the mesh. A path and a number occur once for a mesh,
 head and tail. Any other answer raises an error. It is called again only when
-the topology, an offer or a load beside the meshes has changed. Without BGP and
-Open/R, consecutive runs whose demands offer the same at time zero start from one
-settled network, and the callback is asked for its tunnels once. So the callback
-has to give the same answer to the same request.
+the topology, an offer or a load beside the meshes has changed.
+
+Every run asks for the healthy tunnels again before time zero, so a callback
+that remembers its choice can start each run afresh at `cycle` 0. If the answer
+depends only on `topology` and `offers`, and not on `cycle`, `time` or earlier
+calls, pass `repeatable_controller=True`. Without BGP and Open/R, consecutive
+runs whose demands offer the same at time zero then start from one settled
+network, and the callback is asked for its tunnels once. This saves most of the
+time of a question with many failures. The declaration is not checked, and with
+a callback that does remember, the loss of one failure can depend on the
+failures studied before it. The controller of `netlab run` is repeatable.
 
 **How traffic is divided.** All units that enter the group of a mesh towards a
 tail form one sequence, in the order of the demands, and take the LSPs in use in
