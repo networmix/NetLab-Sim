@@ -124,6 +124,7 @@ class TunnelControl:
         cycle that gave them and the inputs that the table must have taken in."""
         self.joints: dict[_Joint, _Binding] = {}
         self.colors = MAX_MESHES
+        self.unchecked = False
         self.due: list[int] = []
         self.scheduled = 0
         self.open: list[_Cycle] = []
@@ -307,6 +308,7 @@ class TunnelControl:
             self._add_joints(self.answer)
             for head in sorted(self.configured.keys() | self.answer.keys()):
                 self._give(head, self.answer.get(head, ()))
+            self._check()
             self.installed = dict(self.answer)
         return False
 
@@ -344,6 +346,7 @@ class TunnelControl:
                 # The next table has the new groups in place of any given before.
                 del self.wanted[head]
                 self.given[head] = work, self._give(head, tunnels)
+        self._check()
         self._settle()
         busy = {id(work) for work in self.wanted.values()}
         busy |= {id(work) for work, _ in self.given.values()}
@@ -377,6 +380,7 @@ class TunnelControl:
         self._settle()
         self._drop_joints()
         self._add_joints({head: work.groups.get(head, ()) for head in self.wanted})
+        self._check()
 
     def _settle(self) -> None:
         """Note the heads whose tables now have the groups given to them."""
@@ -453,7 +457,7 @@ class TunnelControl:
             if at == router:
                 groups[binding.color, tail].append(self._segments(router, tail, links))
         name = self.model.device_names[router]
-        self.sim.network.device(name).policy_client().sync(
+        policies = [
             sr.SrPolicy(
                 STATIC,
                 color,
@@ -463,9 +467,17 @@ class TunnelControl:
                 validate=False,
             )
             for (color, tail), lists in groups.items()
-        )
+        ]
+        self.sim.network.device(name).policy_client().sync(policies, check=False)
+        self.unchecked = True
         inputs = self.sim.state.devices[name].resolver_input_epoch
         return inputs.get(AddressFamily.IPV6, 0)
+
+    def _check(self) -> None:
+        """Validate what the routers of one instant were given, all together."""
+        if self.unchecked:
+            sr.require_valid(self.sim.state)
+            self.unchecked = False
 
     def _segments(self, node: int, tail: int, links: tuple[int, ...]) -> sr.SegmentList:
         segments: list[sr.Segment] = []
@@ -512,6 +524,7 @@ class TunnelControl:
                     structure=sr.F3216_LIB,
                     flavors=sr.NEXT_CSID,
                     policy=(self.colors, self.model.endpoint(tail)),
+                    check=False,
                 )
                 sid = sr.LiteralSid(local.sid, local.structure, local.flavors)
                 self.joints[joint] = _Binding(self.colors, sid)
@@ -539,6 +552,7 @@ class TunnelControl:
             groups.pop(router, None)
         if self.configured.pop(router, None) is not None:
             self._sync(router)
+            self._check()
 
     @property
     def pending(self) -> bool:

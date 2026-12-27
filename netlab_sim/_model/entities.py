@@ -280,6 +280,7 @@ class Device(_Handle):
         block: str | tuple[int, int] = srv6.DEFAULT_BLOCK,
         node_id: int | None = None,
         ranges: srv6.SidRanges | None = None,
+        check: bool = True,
     ) -> srv6.Locator:
         return self._sr_update(
             lambda state: srv6.add_locator(
@@ -291,6 +292,7 @@ class Device(_Handle):
                 block,
                 node_id,
                 ranges if ranges is not None else srv6.SidRanges(),
+                check=check,
             ),
             'add_locator',
         )
@@ -308,6 +310,7 @@ class Device(_Handle):
         locator: str | None = None,
         policy: tuple[int, int] | None = None,
         persistent: bool = False,
+        check: bool = True,
     ) -> srv6.LocalSid:
         self._sr_client(owner)
         if isinstance(interface, Interface):
@@ -329,6 +332,7 @@ class Device(_Handle):
                 locator=locator,
                 policy=policy,
                 persistent=persistent,
+                check=check,
             ),
             'add_local_sid',
         )
@@ -496,12 +500,14 @@ class PolicyClient(_DeviceClient):
             'delete_policy',
         )
 
-    def sync(self, policies: Iterable[srv6.SrPolicy]) -> None:
+    def sync(self, policies: Iterable[srv6.SrPolicy], *, check: bool = True) -> None:
         """Make *policies* all that this client owns here, in one change."""
         rows = tuple(policies)
         self._sr_update(
             lambda state: (
-                srv6.sync_policies(state, self.device.name, self.client, rows),
+                srv6.sync_policies(
+                    state, self.device.name, self.client, rows, check=check
+                ),
                 None,
             ),
             'sync_policies',

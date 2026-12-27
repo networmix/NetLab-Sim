@@ -436,8 +436,10 @@ class ModelNetwork:
             second = f'{IPv4Address(_TUNNEL_LOOPBACK + node)}/32'
             end = f'{IPv6Address(self.endpoint(node))}/128'
             device.add_loopback('tunnels', ipv4=(second,), ipv6=(end,))
-            device.add_locator('tunnels', structure=sr.F3216_GIB, node_id=node + 1)
-            device.add_local_sid(sr.END_DT46, structure=sr.F3216_TERMINAL)
+            device.add_locator(
+                'tunnels', structure=sr.F3216_GIB, node_id=node + 1, check=False
+            )
+            device.add_local_sid(sr.END_DT46, structure=sr.F3216_TERMINAL, check=False)
         for wire in self.wires.values():
             for node in () if wire.external else (wire.a, wire.b):
                 native.device(self.device_names[node]).add_local_sid(
@@ -446,7 +448,9 @@ class ModelNetwork:
                     structure=sr.F3216_LIB,
                     flavors=sr.NEXT_CSID,
                     persistent=True,
+                    check=False,
                 )
+        sr.require_valid(native.state)
         colors = tuple((mesh, mesh) for mesh in range(1, len(self.meshes) + 1))
         reached = {flow.destination for flow in self.flows if flow.mesh}
         for node in sorted(reached):

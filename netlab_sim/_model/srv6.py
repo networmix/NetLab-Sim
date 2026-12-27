@@ -556,7 +556,10 @@ def add_locator(
     block: str | tuple[int, int],
     node_id: int | None,
     ranges: SidRanges,
+    *,
+    check: bool = True,
 ) -> tuple[NetworkState, Locator]:
+    """Add a locator. Without ``check`` the caller validates the final state."""
     from netlab_sim._model.state import check_name
 
     check_name(name)
@@ -621,7 +624,8 @@ def add_locator(
         devices=state.devices.set(device, replace(dev, srv6_sids=db)),
         allocators=allocators,
     )
-    require_valid(candidate)
+    if check:
+        require_valid(candidate)
     return candidate, loc
 
 
@@ -708,7 +712,9 @@ def add_local_sid(
     request_id: str | None = None,
     policy: tuple[int, int] | None = None,
     persistent: bool = False,
+    check: bool = True,
 ) -> tuple[NetworkState, LocalSid]:
+    """Add a SID. Without ``check`` the caller validates the final state."""
     require_behavior(behavior, flavors)
     if (policy is None) == (behavior == END_B6_ENCAPS_RED):
         raise ValueError('End.B6.Encaps.Red, and no other behavior, names a policy')
@@ -794,7 +800,8 @@ def add_local_sid(
     candidate = replace(
         state, devices=state.devices.set(device, replace(dev, srv6_sids=db))
     )
-    require_valid(candidate)
+    if check:
+        require_valid(candidate)
     return candidate, row
 
 
@@ -980,9 +987,17 @@ def put_policy(
 
 
 def sync_policies(
-    state: NetworkState, device: str, client: ClientId, policies: Iterable[SrPolicy]
+    state: NetworkState,
+    device: str,
+    client: ClientId,
+    policies: Iterable[SrPolicy],
+    *,
+    check: bool = True,
 ) -> NetworkState:
-    """Make *policies* all that *client* owns on the device, as one change."""
+    """Make *policies* all that *client* owns on the device, as one change.
+
+    Without ``check`` the caller validates the final state.
+    """
     wanted = {policy.key: policy for policy in policies}
     table = state.devices[device].srv6_policies or Srv6Policies()
     for key, policy in table.policies.sorted_items():
@@ -993,7 +1008,7 @@ def sync_policies(
         state = put_policy(
             state, device, client, policy, replace_existing=True, check=False
         )
-    if state is not before:
+    if check and state is not before:
         require_valid(state)
     return state
 

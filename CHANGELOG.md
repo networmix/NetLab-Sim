@@ -43,6 +43,8 @@ callback written for 0.3.0 needs the change below.
   not a whole number, is an error. `loads` of the topology say what older traffic
   beside the meshes takes on each link. Pass them on: a controller that ignores
   them places LSPs on links that this traffic already fills.
+- **Speed**: routers that get SIDs or tunnels at one instant are now checked together,
+  so runs with meshes take less time to set up and to follow the controller.
 - **Refusals**: a question that Sim does not answer is refused under the rule
   `not-implemented`, not `release-1`.
 - **Random failures**: **BREAKING** A question with `random_failures` can give

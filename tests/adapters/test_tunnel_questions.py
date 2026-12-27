@@ -18,6 +18,7 @@ else:
     n = pytest.importorskip('netlab_model')
 
 from netlab_sim import _tunnels, frontend  # noqa: E402
+from netlab_sim._model import srv6  # noqa: E402
 from tests.adapters.test_time_loss_series import balance_errors, located  # noqa: E402
 
 
@@ -481,6 +482,23 @@ def test_the_second_list_goes_when_nothing_needs_it():
     run, _ = ask(doc, paths, {'gold': 1})
     assert [e['instant'] for e in events(run, 'tunnels_installed')] == [31100, 61050]
     assert volumes(run)['gold'] == 40 * 31100
+
+
+def test_what_is_given_at_one_instant_is_validated_once(monkeypatch):
+    """The cost of a check grows with the network, and so did their number."""
+    validated, original = [], srv6.require_valid
+
+    def require_valid(state):
+        validated.append(state.version)
+        original(state)
+
+    monkeypatch.setattr(srv6, 'require_valid', require_valid)
+    run, _ = ask(*long_ring(), {'gold': 1})
+    (cycle,) = events(run, 'tunnels_installed')
+    assert len(cycle['added'][0]['links']) == 8
+    # The ends and SIDs of all routers, the first tunnels of each of the two runs, the
+    # joint, and its head.
+    assert len(validated) == 5
 
 
 # -- cycles that overlap -----------------------------------------------------------
