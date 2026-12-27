@@ -25,7 +25,7 @@ optional arguments are:
 | `outputs` | What to record besides the standard readings: [delivery and forwarding tables](#numbers-and-forwarding-captures) and [load series](#direction-load-series) |
 | `gate` | The callback that answers the [static questions of a maintenance gate](#answering-a-gate) |
 | `controller` | The callback that places the [tunnels of a mesh](#tunnels-and-their-controller) |
-| `repeatable_controller` | Whether the controller always [answers the same call alike](#tunnels-and-their-controller). `False` by default |
+| `repeatable_controller` | Whether the controller's answer [depends only on topology and offers](#tunnels-and-their-controller). `False` by default |
 | `baseline_iterations`, `event_budget` | Limits on the [preparation and the length of a run](#coverage-and-convergence) |
 
 `netlab_sim.frontend.check_request(request, *, gate=None, controller=None,
