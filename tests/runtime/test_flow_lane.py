@@ -271,7 +271,7 @@ def test_controlled_admission_refuses_binding_and_removed_names_are_unknown():
 
 
 @pytest.mark.parametrize('escape_weight', [1, 3])
-def test_loop_merge_refuses_only_if_history_assignment_can_change_the_revisit(
+def test_two_histories_can_both_round_toward_the_escape(
     escape_weight,
 ):
     net, routers, links, peer = topology(('SU', 'SX', 'UM', 'XM', 'MD'), oracle=False)
@@ -295,18 +295,10 @@ def test_loop_merge_refuses_only_if_history_assignment_can_change_the_revisit(
             ],
         )
         net.add_demand('d', 'S', ip('D'), 2 * G)
-    if escape_weight == 1:
-        # M's share toward U can either revisit U or take U→M and revisit M.
-        with pytest.raises(
-            ValueError, match="ambiguous loop shares at group 'M', demand 'd'"
-        ):
-            net.converge()
-    else:
-        # Two units at weights 1:3 both use the escape, so no assignment can loop.
-        net.converge()
-        assert net.placement.demands['d'].delivered == 2 * G
-        assert net.placement.carried[links['MD'].edge('M')] == 2 * G
-        assert not net.placement.demands['d'].drops
+    net.converge()
+    assert net.placement.demands['d'].delivered == 2 * G
+    assert net.placement.carried[links['MD'].edge('M')] == 2 * G
+    assert not net.placement.demands['d'].drops
 
 
 def test_a_combined_claim_is_shared_before_its_sources():
@@ -728,3 +720,50 @@ def test_receive_host_route_can_own_a_demand_destination(
     devices['D'].configure(enabled=False)
     net.converge()
     assert net.placement.demands['d'].excused == (G if excused else 0)
+
+
+@pytest.mark.parametrize('middle', ['M', 'V'])
+@pytest.mark.parametrize('reverse', [False, True])
+@pytest.mark.parametrize('offer, capacity', [(2, 100), (160, 50)])
+def test_arrivals_split_independently_inside_a_loop(middle, reverse, offer, capacity):
+    def renamed(text):
+        return text.replace('M', middle)
+
+    edges = ('SU', 'SM', 'UM', 'UE', 'MD', 'ET', 'DT')
+    net, routers, links, peer = topology(
+        tuple(map(renamed, reversed(edges) if reverse else edges)),
+        oracle=False,
+        capacity=1000,
+    )
+    links[renamed('UM')].configure(capacity=capacity * G)
+    with net.batch():
+        for node, hops in [
+            ('S', 'UM'),
+            ('U', 'EM'),
+            ('M', 'UD'),
+            ('E', 'T'),
+            ('D', 'T'),
+        ]:
+            router = renamed(node)
+            routers[router].add_route(
+                f'{ip("T")}/32',
+                [
+                    Nexthop(
+                        f'eth{hop}',
+                        to_int(peer[router, hop])[0],
+                        AddressFamily.IPV4,
+                        weight=2 if node == 'M' and hop == 'U' else 1,
+                    )
+                    for hop in renamed(hops)
+                ],
+            )
+        net.add_demand('d', 'S', ip('T'), offer * G)
+    if capacity == 50:
+        with pytest.raises(ValueError, match='ambiguous loop shares'):
+            net.converge()
+    else:
+        net.converge()
+        # Two one-unit histories meet at U. Each rounds toward E.
+        assert net.placement.demands['d'].delivered == 2 * G
+        assert net.placement.demands['d'].drops == ()
+        assert net.placement.carried[links['UE'].edge('U')] == 2 * G

@@ -1455,20 +1455,32 @@ def test_partial_circuit_capacity_rounds_down(
 
 
 def test_ambiguous_loop_share_refusal_uses_model_router_and_demand():
-    links = ('S-U', 'S-X', 'U-M', 'X-M', 'M-D-fast', 'M-D-slow', 'U-D')
     doc = with_fault(
         model_document(
-            links,
-            capacity=100,
-            horizon=8,
+            ('S-U', 'S-M', 'U-M', 'U-E', 'M-D', 'E-T', 'D-T', 'M-T'),
+            capacity=1000,
+            horizon=10,
             fib=5,
-            demands={'video': {'source': 'S', 'destination': 'D', 'rate': 2}},
+            demands={'video': {'source': 'S', 'destination': 'T', 'rate': 160}},
         ),
-        'M-D-fast',
+        'M-T',
     )
-    doc['network']['links']['M-D-slow']['metric'] = 4
-    doc['network']['links']['U-D']['metric'] = 3
+    links = doc['network']['links']
+    links['S-M']['metric'] = links['M-D']['metric'] = 2
+    links['U-M']['capacity'] = 50
     doc['network']['nodes']['M']['fib_update_time'] = 0
+    doc['domains']['net']['forwarding'].update(
+        allocation='weighted',
+        edge_weights='weights',
+        weights={
+            'weights': {
+                'entries': [
+                    {'router': 'M', 'link': link, 'value': weight}
+                    for link, weight in [('M-T', 1), ('M-D', 1), ('U-M', 2), ('S-M', 1)]
+                ]
+            }
+        },
+    )
     with pytest.raises(n.Refused) as exc:
         run(n.ask(n.build_model(doc), 'time'))
     (issue,) = exc.value.refusals
@@ -1478,14 +1490,6 @@ def test_ambiguous_loop_share_refusal_uses_model_router_and_demand():
         ('demands', 'video'),
     )
     assert 'loop shares' in issue.message
-    for node in doc['network']['nodes'].values():
-        node['fib_update_time'] = 0
-    model = n.build_model(doc)
-    request = n.ask(model, 'time')
-    (study,) = n.attach(
-        model, request, run(request, outputs=Outputs(delivery=True))
-    ).studies
-    assert study.runs[1].delivery[0]['delivered'] == 2
 
 
 @requires_netgraph

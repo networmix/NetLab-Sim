@@ -116,7 +116,7 @@ class SharingDidNotSettle(ValueError):
 
 
 class AmbiguousLoopShares(ValueError):
-    """The aggregate split does not determine which arriving units revisit a router."""
+    """A full direction can pass different histories and change where traffic loops."""
 
     def __init__(self, router: str, demand: str | None) -> None:
         self.router, self.demand = router, demand
@@ -1027,38 +1027,32 @@ def _split_legs(
     return amounts
 
 
-def _ambiguous_group(paths: set[tuple[int, ...]]) -> int | None:
-    """Can two positive shares exchange suffixes and change a closing leg?
-
-    Such an exchange preserves the group's counts on every outgoing leg.
-    Comparing a suffix with its actual prefix and an alternate prefix avoids
-    refusing merely because routes merged, or because a zero-share exit exists.
-    """
-    visits: dict[int, set[tuple[frozenset[int], tuple[int, ...]]]] = defaultdict(set)
-    for path in sorted(paths):
-        prefix: set[int] = set()
-        for i, vertex in enumerate(path):
-            if vertex in prefix:
-                break
-            prefix.add(vertex)
-            visits[vertex].add((frozenset(prefix), path[i + 1 :]))
-
-    def closing(prefix: frozenset[int], suffix: tuple[int, ...]) -> int:
-        # A recorded suffix never revisits itself until its last hop. A new
-        # prefix can move the repeat earlier or let the old closing hop pass.
-        seen = set(prefix)
-        for i, vertex in enumerate(suffix):
-            if vertex in seen:
-                return i
-            seen.add(vertex)
-        return len(suffix)
-
-    for vertex, alternatives in visits.items():
-        prefixes = {prefix for prefix, _ in alternatives}
-        if len(prefixes) > 1:
-            for prior, suffix in alternatives:
-                actual = closing(prior, suffix)
-                if any(closing(other, suffix) != actual for other in prefixes):
+def _ambiguous_group(
+    paths: set[tuple[int, ...]],
+    limited: dict[tuple[int, int], set[tuple[int, ...]]],
+) -> int | None:
+    """Can a full direction pass another history and change where it loops?"""
+    for (vertex, successor), contenders in limited.items():
+        if len(contenders) < 2:
+            continue
+        prefixes = {frozenset(trail) for trail in contenders}
+        for path in paths:
+            for i, current in enumerate(path[:-1]):
+                if (
+                    current != vertex
+                    or path[i + 1] != successor
+                    or path[: i + 1] not in contenders
+                ):
+                    continue
+                suffix = path[i + 1 :]
+                actual = next(
+                    (j for j, v in enumerate(suffix) if v in path[: i + 1]), len(suffix)
+                )
+                if any(
+                    next((j for j, v in enumerate(suffix) if v in prefix), len(suffix))
+                    != actual
+                    for prefix in prefixes
+                ):
                     return vertex
     return None
 
@@ -1315,7 +1309,8 @@ def walk_class(
     them. ``allowances`` gives the passing units of a claim's entries on binding
     directions. Two tunnels over one edge are two entries. On an edge in ``cuts``
     the allowance goes on whatever arrives, and what arrives is only counted.
-    Components run in topological order, with stable vertex and leg order.
+    Components run in topological order. In a cycle, split each history by
+    the forwarding weights and count the hop that revisits a vertex as lost.
     """
     vertices, whole = plan.vertices, units is not None
     zero: _Amount = 0 if whole else Fraction(0)
@@ -1347,9 +1342,10 @@ def walk_class(
     # History cannot matter after leaving a component. The acyclic path
     # merges all arrivals before splitting and need not track a path.
     for ci, (component, again) in enumerate(plan.components):
-        arrivals: dict[int, int] = {}
-        allocations: dict[int, list[int]] = {}
+        trace = again and bool(allowances)
         paths: set[tuple[int, ...]] = set()
+        contenders: dict[tuple[int, int], set[tuple[int, ...]]] = {}
+        limited: set[tuple[int, int]] = set()
         work: list[tuple[int, _Amount, tuple[int, ...], _Shares]] = [
             (v, q, (v,) if again else (), inflow_shares.get(v, {}))
             for v in reversed(component)
@@ -1362,7 +1358,7 @@ def walk_class(
             if action == fw.DELIVER:
                 delivered += q
                 observe(shares, fw.DELIVER, device)
-                if trail and whole:
+                if trace and trail:
                     paths.add(trail)
                 continue
             leg_shares: list[_Amount]
@@ -1372,18 +1368,6 @@ def walk_class(
             elif not isinstance(q, int):
                 leg_shares = [q * e.fraction for e in egress]
                 local_shares = [q * d.fraction for d in node_drops]
-            elif trail:
-                # The highest-averages allocation is house-monotone.
-                # Each arrival can take the new slots of the signed
-                # aggregate without taking back any previous allocation.
-                total = arrivals.get(v, 0) + q
-                arrivals[v] = total
-                slots = _split_legs(total, egress, node_drops, numbering)
-                prior = allocations.get(v, [0] * len(slots))
-                counts = [new - old for new, old in zip(slots, prior, strict=True)]
-                allocations[v] = slots
-                leg_shares = [*counts[: len(egress)]]
-                local_shares = [*counts[len(egress) :]]
             else:
                 counts = _split_legs(q, egress, node_drops, numbering)
                 leg_shares = [*counts[: len(egress)]]
@@ -1391,7 +1375,7 @@ def walk_class(
             for terminal, share in zip(node_drops, local_shares, strict=True):
                 if not share:
                     continue
-                if trail and whole:
+                if trace and trail:
                     paths.add(trail)
                 observe(
                     _policy_shares(shares, share, q, terminal.policies),
@@ -1418,7 +1402,7 @@ def walk_class(
                 if e.policies or shares and share != q:
                     sent = _policy_shares(shares, share, q, e.policies)
                 if e.blocked is not None:
-                    if trail and whole:
+                    if trace and trail:
                         paths.add(trail)
                     where = _edge_loc(edge)
                     _accumulate(drops, (e.blocked, where), share)
@@ -1432,6 +1416,7 @@ def walk_class(
                     )
                     continue
                 passing = share
+                successor = plan.successors[v][leg]
                 left = remaining.get(edge)
                 if left is not None:
                     row = entry if entry in left else None
@@ -1439,6 +1424,15 @@ def walk_class(
                         assert isinstance(share, int)
                         passing = min(share, left[row])
                         left[row] -= passing
+                        if (
+                            trail
+                            and successor >= 0
+                            and plan.component_of[successor] == ci
+                        ):
+                            direction = v, successor
+                            contenders.setdefault(direction, set()).add(trail)
+                            if passing < share:
+                                limited.add(direction)
                         if passing < share:
                             excess, where = share - passing, _edge_loc(edge)
                             _accumulate(drops, (fw.CONGESTION, where), excess)
@@ -1451,18 +1445,17 @@ def walk_class(
                 transmissions.append(
                     _Transmission(edge, e.frame_size, share, passing, entry)
                 )
-                if trail and whole and passing < share:
+                if trace and trail and passing < share:
                     paths.add(trail)
                 if not passing:
                     continue
                 if passing < share:
                     sent = _policy_shares(sent, passing, share)
-                successor = plan.successors[v][leg]
                 if successor in trail:
                     where = _edge_loc(edge)
                     _accumulate(drops, (fw.LOOP, where), passing)
                     observe(sent, fw.LOOP, where)
-                    if whole:
+                    if trace:
                         paths.add((*trail, successor))
                 elif again and successor >= 0 and plan.component_of[successor] == ci:
                     work.append((successor, passing, (*trail, successor), sent))
@@ -1475,9 +1468,17 @@ def walk_class(
                         else:
                             for past, part in sent.items():
                                 _accumulate(met, past, part)
-                    if trail and whole:
+                    if trace and trail:
                         paths.add((*trail, successor))
-        if paths and (group := _ambiguous_group(paths)) is not None:
+        if (
+            limited
+            and (
+                group := _ambiguous_group(
+                    paths, {key: contenders[key] for key in limited}
+                )
+            )
+            is not None
+        ):
             raise AmbiguousLoopShares(vertices[group][0], demand_id)
     return ClassResult(
         tuple(sorted(edges.items())),

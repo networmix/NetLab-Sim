@@ -12,6 +12,8 @@ callback written for 0.3.0 needs the change below.
 
 ### Changed
 
+- In a temporary forwarding loop, the same forwarding weights apply separately to each arriving path.
+
 - Delivery rows span consecutive intervals with identical rates and losses by cause.
 
 - **Installation**: **BREAKING** The `model` extra requires

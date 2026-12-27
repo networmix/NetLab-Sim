@@ -862,6 +862,10 @@ the offers in force at its instant.
 `Outputs(delivery=True)` records the offered, delivered and excused rates and
 the [loss by cause](#direction-load-series) of each demand leaf. A row spans
 the entire interval for which these readings stay the same.
+In a temporary forwarding loop, the forwarding weights split every arriving
+path independently. The leg that first revisits a forwarding state is counted
+as lost. Placement refuses a full direction if the histories it passes can
+change where traffic loops.
 
 `Outputs(tables_at=(0, 60))` records the installed forwarding tables at these
 offsets in model time units, after all events of that instant. Offsets must be
