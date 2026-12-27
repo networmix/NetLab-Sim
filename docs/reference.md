@@ -438,6 +438,12 @@ the tunnels that the cycle `removed` and `added`. The event of a later cycle can
 come first if it changes only faster routers, and a cycle without changes has
 none. A run does not converge while the controller has yet to read a change.
 
+With recovery output, each changed tunnel route is recorded at its own head's
+installation. Its `controller` gives the cycle number, the read and the moment
+the answer was ready. A head can take the answer into a table already being
+written, so the interval from ready to installed can be shorter than
+`fib_update_time`.
+
 **Limits.** Meshes and the forwarding beside them need `admission: none`. A
 question can use up to 63 meshes, and their heads must have `switchover: false`.
 Maintenance beside a mesh needs Open/R as the IGP. The work can leave its target

@@ -9,6 +9,8 @@ with are written below by hand.
 import copy
 import os
 from dataclasses import replace
+from fractions import Fraction
+from random import Random
 
 import pytest
 
@@ -646,6 +648,102 @@ def outages(doc, *rows):
 
 
 DIAMOND = {'A B': 40, 'A C': 40, 'B D': 40, 'C D': 40}
+TWO_DIAMONDS = DIAMOND | {'D E': 40, 'E F': 40, 'E G': 40, 'F H': 40, 'G H': 40}
+TWO_PATHS = {
+    ('gold', 'A', 'D'): ('A B D', 'A C D'),
+    ('gold', 'E', 'H'): ('E F H', 'E G H'),
+}
+
+
+def test_each_head_records_its_own_installation_in_one_cycle():
+    doc = network(
+        TWO_DIAMONDS,
+        {'one': ('A', 'D', 20), 'two': ('E', 'H', 20)},
+        fib={None: 3, 'E': 10},
+    )
+    outages(doc, ('B-D', 0, None), ('F-H', 0, None))
+    run, _ = ask(doc, TWO_PATHS, {'gold': 1}, outputs=frontend.Outputs(recovery=True))
+
+    assert volumes(run) == {'one': 20 * 25, 'two': 20 * 32}
+    assert installed(run) == [(1, 32, ['A-C C-D', 'E-G G-H'])]
+    assert recorded_installs(run) == [
+        ('A', 25, {'cycle': 1, 'read': 20, 'ready': 22}),
+        ('E', 32, {'cycle': 1, 'read': 20, 'ready': 22}),
+    ]
+
+
+def test_installation_in_a_pending_table_can_coincide_with_a_later_answer():
+    doc = network(
+        TWO_DIAMONDS,
+        {'one': ('A', 'D', 20), 'two': ('E', 'H', 20)},
+        fib={None: 0, 'E': 35},
+    )
+    outages(doc, ('B-D', 27, None), ('F-H', 0, None))
+    run, _ = ask(doc, TWO_PATHS, {'gold': 1}, outputs=frontend.Outputs(recovery=True))
+
+    # E began writing its IGP table at 7. It takes the tunnels ready at 22
+    # and finishes at 42, as A installs the second answer without delay.
+    assert volumes(run) == {'one': 20 * (42 - 27), 'two': 20 * 42}
+    assert installed(run) == [(1, 42, ['E-G G-H']), (2, 42, ['A-C C-D'])]
+    assert recorded_installs(run) == [
+        ('A', 42, {'cycle': 2, 'read': 40, 'ready': 42}),
+        ('E', 42, {'cycle': 1, 'read': 20, 'ready': 22}),
+    ]
+
+
+def test_last_tunnel_path_change_matches_the_end_of_loss():
+    rng = Random(6212)
+    for seed in range(100):
+        rates = rng.randint(1, 20), rng.randint(1, 20)
+        cuts = rng.randrange(45), rng.randrange(45)
+        links = {ends: rng.randint(30, 80) for ends in TWO_DIAMONDS}
+        doc = network(
+            links,
+            {'one': ('A', 'D', rates[0]), 'two': ('E', 'H', rates[1])},
+            fib={
+                None: rng.randrange(40),
+                'A': rng.randrange(40),
+                'E': rng.randrange(40),
+            },
+            metrics={ends: rng.randint(1, 10) for ends in links},
+            controller_phase=rng.randint(1, 20),
+        )
+        doc['domains']['wan']['controller_delay'] = rng.randrange(30)
+        outages(doc, ('B-D', cuts[0], None), ('F-H', cuts[1], None))
+        run, _ = ask(
+            doc,
+            TWO_PATHS,
+            {'gold': 1},
+            outputs=frontend.Outputs(recovery=True, delivery=True),
+        )
+
+        updates = {}
+        for change in run.recovery['changes']:
+            for route in change['routes']:
+                if route.get('mesh') == 'wan/gold' and route['tunnels']:
+                    updates[change['node']] = change['instant']
+        for name, head, cut, rate in zip(
+            ('one', 'two'), ('A', 'E'), cuts, rates, strict=True
+        ):
+            last_loss = max(
+                row['interval'][1]
+                for row in run.delivery
+                if row['leaf']['demand'] == name and row['offered'] > row['delivered']
+            )
+            assert (
+                updates[head] == last_loss == cut + Fraction(volumes(run)[name], rate)
+            ), (
+                seed,
+                name,
+            )
+
+
+def recorded_installs(run):
+    return [
+        (change['node'], change['instant'], change['controller'])
+        for change in run.recovery['changes']
+        if 'controller' in change
+    ]
 
 
 def installed(run):

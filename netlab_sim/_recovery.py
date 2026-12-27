@@ -11,7 +11,6 @@ from typing import TYPE_CHECKING, cast
 
 import netlab_model as nm  # pyright: ignore[reportMissingImports]
 
-from netlab_sim._adapter import Event as ModelEvent
 from netlab_sim._adapter import ModelNetwork, next_hop
 from netlab_sim._base.core import SimTime
 from netlab_sim._model import derive
@@ -38,6 +37,7 @@ from netlab_sim._runtime.timeline import (
     LagEvent,
     Record,
 )
+from netlab_sim._tunnels import ControllerAnswer
 
 if TYPE_CHECKING:
     from netlab_sim._tunnels import TunnelControl
@@ -128,9 +128,9 @@ class Recovery:
                     (mesh, target)
                     for target in sorted({node, *(f.destination for f in flows)})
                 )
-        self._nodes = {model.nodes[node]: node for node in model.router_rows}
         self._adjacency_sids: dict[int, tuple[tuple[int, int], ...]] = {}
         if tunnels is not None:
+            tunnels.watch_installations()
             for node in model.router_rows:
                 device = sim.state.devices[model.device_names[node]]
                 if device.srv6_sids:
@@ -139,12 +139,16 @@ class Recovery:
                         for sid in device.srv6_sids.sids.values()
                         if sid.persistent and sid.interface in model.ports
                     )
-        self._event_count = 0
         self.woken: dict[int, Cause | None] = {}
         """The routers with an event at this instant, and the step it came with."""
         self.tables: dict[tuple[int, _Target], _Route] = {}
         self.changes: list[
-            tuple[SimTime, int, Cause | None, list[tuple[_Target, _Route]]]
+            tuple[
+                SimTime,
+                int,
+                Cause | ControllerAnswer | None,
+                list[tuple[_Target, _Route]],
+            ]
         ] = []
         self.initial = [
             (
@@ -281,26 +285,22 @@ class Recovery:
             if changed := self._read(node, self._plain_targets(node)):
                 self.changes.append((record.time, node, step, changed))
 
-    def settled(self, events: list[ModelEvent]) -> None:
+    def settled(self) -> None:
         """Look at mesh tables after any installations at this instant."""
         if self.tunnels is None:
             return
-        replaced = {}
-        for index in range(self._event_count, len(events)):
-            installed = events[index].installed
-            if installed:
-                for key in ('removed', 'added'):
-                    for tunnel in cast(tuple[dict[str, str], ...], installed[key]):
-                        node = self._nodes[tunnel['head']]
-                        replaced[node] = Cause(event=index)
-        self._event_count = len(events)
+        installed = self.tunnels.take_installations()
         woken, self.woken = self.woken, {}
-        for node in sorted((replaced.keys() | woken.keys()) & self.meshed.keys()):
-            by_cause: dict[Cause | None, list[tuple[_Target, _Route]]] = {}
+        for node in sorted((installed.keys() | woken.keys()) & self.meshed.keys()):
+            answers = installed.get(node, {})
+            by_cause: dict[
+                Cause | ControllerAnswer | None, list[tuple[_Target, _Route]]
+            ] = {}
             for target, route in self._read(node, self.meshed[node]):
-                cause = woken.get(node)
-                if target[1] != node:
-                    cause = replaced.get(node, cause)
+                mesh, tail = target
+                cause = answers.get((self.model.meshes[mesh - 1], tail)) or woken.get(
+                    node
+                )
                 by_cause.setdefault(cause, []).append((target, route))
             for cause, changed in by_cause.items():
                 self.changes.append((self.sim.env.now, node, cause, changed))
@@ -317,7 +317,8 @@ class Recovery:
             for target, route in routes:
                 final[time, node, target] = cause, route
         groups: dict[
-            tuple[SimTime, int, Cause | None], list[tuple[_Target, _Route]]
+            tuple[SimTime, int, Cause | ControllerAnswer | None],
+            list[tuple[_Target, _Route]],
         ] = {}
         for (time, node, target), (cause, route) in final.items():
             groups.setdefault((time, node, cause), []).append((target, route))
@@ -330,15 +331,22 @@ class Recovery:
                 'instant': _number(instant),
                 'node': self.model.nodes[node],
                 'routes': self._routes(node, routes),
-                **_event(told.origin(cause, self.model.device_names[node])),
             }
-            if (
-                cause is not None
-                and cause.step is not None
-                and (step := told.last(cause.step)) is not None
-                and told.rows[step]['end'] == instant
-            ):
-                change['step'] = step
+            if isinstance(cause, ControllerAnswer):
+                change['controller'] = {
+                    'cycle': cause.cycle,
+                    'read': _number(cause.read),
+                    'ready': _number(cause.ready),
+                }
+            else:
+                change.update(_event(told.origin(cause, self.model.device_names[node])))
+                if (
+                    cause is not None
+                    and cause.step is not None
+                    and (step := told.last(cause.step)) is not None
+                    and told.rows[step]['end'] == instant
+                ):
+                    change['step'] = step
             changes.append(change)
         return cast(
             dict[str, nm.RecordValue],

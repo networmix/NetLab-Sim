@@ -898,7 +898,7 @@ def _run_one(
             break
         if changed:
             if recovery is not None:
-                recovery.settled(scheduler.events)
+                recovery.settled()
             current_report = sim.state.placement
             assert report is not None and current_report is not None
             model.check_repair(sim.state, current_report, tunnels)

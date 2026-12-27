@@ -21,6 +21,8 @@ callback written for 0.3.0 needs the change below.
 - `Outputs(recovery=True)` records forwarding changes and their detection, message,
   routing and FIB steps. A step names its event when the simulator can identify it.
   The tables include routes for local delivery and the ability to end a tunnel.
+  Tunnel routes are recorded when their head installs them, with the cycle,
+  read instant and answer-ready instant.
 
 - In a temporary forwarding loop, the same forwarding weights apply separately to each arriving path.
 

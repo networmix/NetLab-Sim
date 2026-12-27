@@ -64,10 +64,18 @@ class Installed:
     added: tuple[nm.Tunnel, ...]
 
 
+@dataclass(frozen=True, slots=True)
+class ControllerAnswer:
+    """The cycle whose answer supplied a router's new tunnel groups."""
+
+    cycle: int
+    read: Fraction
+    ready: Fraction
+
+
 @dataclass(slots=True, eq=False)
 class _Cycle:
-    number: int
-    read: Fraction
+    answer: ControllerAnswer
     groups: dict[int, tuple[nm.Tunnel, ...]]
     removed: list[nm.Tunnel] = field(default_factory=list)
     added: list[nm.Tunnel] = field(default_factory=list)
@@ -143,6 +151,9 @@ class TunnelControl:
         self.scheduled = 0
         self.open: list[_Cycle] = []
         """The cycles that some router has still to install."""
+        self._installations: (
+            dict[int, dict[tuple[str, int], ControllerAnswer]] | None
+        ) = None
         if settled is not None:
             self.known, self.colors = settled.known, settled.colors
             self.answer = dict(settled.groups)
@@ -344,6 +355,15 @@ class TunnelControl:
     def start(self) -> None:
         self._schedule_read(1)
 
+    def watch_installations(self) -> None:
+        self._installations = {}
+
+    def take_installations(self) -> dict[int, dict[tuple[str, int], ControllerAnswer]]:
+        """The answer installed for each changed head, mesh and tail this instant."""
+        assert self._installations is not None
+        installed, self._installations = self._installations, {}
+        return installed
+
     def _schedule_read(self, cycle: int) -> None:
         clock = self.clock
         at = Fraction(clock.phase) + (cycle - 1) * Fraction(clock.period)
@@ -361,9 +381,10 @@ class TunnelControl:
             if self.answer != self.planned:
                 self.planned = dict(self.answer)
                 self.scheduled += 1
-                work = _Cycle(cycle, at, self.answer)
+                ready = at + Fraction(self.clock.delay)
+                work = _Cycle(ControllerAnswer(cycle, at, ready), self.answer)
                 self.sim.at(
-                    self.model.seconds(at + Fraction(self.clock.delay)),
+                    self.model.seconds(ready),
                     lambda work=work: self._arrive(work),
                 )
             self._schedule_read(cycle + 1)
@@ -382,7 +403,12 @@ class TunnelControl:
         done = [work for work in self.open if id(work) not in busy]
         self.open = [work for work in self.open if id(work) in busy]
         return tuple(
-            Installed(work.number, work.read, tuple(work.removed), tuple(work.added))
+            Installed(
+                work.answer.cycle,
+                work.answer.read,
+                tuple(work.removed),
+                tuple(work.added),
+            )
             for work in done
             if work.removed or work.added
         )
@@ -418,8 +444,20 @@ class TunnelControl:
                 del self.given[head]
                 old = self.installed.get(head, ())
                 new = self.configured.get(head, ())
-                work.removed += (tunnel for tunnel in old if tunnel not in new)
-                work.added += (tunnel for tunnel in new if tunnel not in old)
+                removed = tuple(tunnel for tunnel in old if tunnel not in new)
+                added = tuple(tunnel for tunnel in new if tunnel not in old)
+                work.removed.extend(removed)
+                work.added.extend(added)
+                if (
+                    self._installations is not None
+                    and (removed or added)
+                    and self.sim.state.devices[
+                        self.model.device_names[head]
+                    ].config.enabled
+                ):
+                    by_target = self._installations.setdefault(head, {})
+                    for tunnel in (*removed, *added):
+                        by_target[tunnel.mesh, tunnel.tail] = work.answer
                 self._set(self.installed, head, new)
 
     def _has(self, router: int, epoch: int) -> bool:

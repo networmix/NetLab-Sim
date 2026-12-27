@@ -152,13 +152,11 @@ Not scheduled. One entry per item: what it is, and why it is not scheduled or wh
   installed in advance at the point of failure (primary and backup). Start when
   a study compares them with the wait for the controller. The first has its
   field in NetLab-Model, the second needs one.
-- **Per-router tunnel recovery timings**. Start when a time study needs to
-  explain which observation reached the controller or how long a router
-  was actually programming its FIB. The [cycle record](../netlab_sim/_adapter.py)
-  keeps the read and the end of installation. Record the identities and times
-  of the observations the cycle consumed, when its answer reached each router,
-  and when each router began and finished programming. Carry the cycle's
-  identity through waits for intermediate routers and superseded updates.
+- **Controller observations and router programming**. Start when a time study
+  needs to identify the observations a cycle consumed or break down the time
+  from the answer being ready to installation. Record when a router began
+  programming and how much of the interval it spent waiting for intermediate
+  routers or a superseding answer.
 - **Maintenance beside tunnels** beyond Open/R soft drains: start when a
   study needs to guarantee that tunnels leave a link before work starts.
 - **Several routing domains in model time studies**: a user wants regions or planes with their own
