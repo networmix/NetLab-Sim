@@ -75,6 +75,8 @@ class Steps:
             return rows[entity]
         name = _device(entity)
         local = [cause for key, cause in rows.items() if _device(key) == name]
+        if len(local) == 1:
+            return local[0]
         component = self.components.get(name)
         candidates = local or [
             cause
