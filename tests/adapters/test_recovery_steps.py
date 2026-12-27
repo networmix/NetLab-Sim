@@ -10,6 +10,90 @@ from netlab_sim.frontend import Outputs, run
 from tests.adapters.test_model_frontend import model_document
 
 
+@pytest.mark.parametrize(('failed', 'repaired'), [(15, None), (0, 3)])
+def test_detection_keeps_the_first_loss_of_carrier(failed, repaired):
+    doc = model_document(
+        ('A-B', 'B-C', 'A-C'),
+        detection=20,
+        fib=3,
+        horizon=60,
+        demands={'a': {'source': 'A', 'destination': 'C', 'rate': 4}},
+    )
+    doc['domains']['net']['spf_delay'] = 1
+    doc['failures'] = {'wire': {'links': 'A-C'}, 'router': {'nodes': 'C'}}
+    outage = {'failures': 'router', 'start': failed}
+    if repaired is not None:
+        outage['end'] = repaired
+    doc['questions']['time']['outages'] = [{'failures': 'wire', 'start': 0}, outage]
+    model = n.build_model(doc)
+    request = n.ask(model, 'time')
+    result = run(request, outputs=Outputs(recovery=True))
+    timed = result.studies[0].runs[0]
+    (step,) = [
+        step
+        for step in timed.recovery['steps']
+        if (step['kind'], step['node'], step.get('link')) == ('detection', 'A', 'A-C')
+    ]
+    assert (step['start'], step['end']) == (0, 20)
+    event = timed.events[step['event']]
+    assert event['kind'] == 'outage_start'
+    assert event['element']['link'] == 'A-C'
+    n.attach(model, request, result)
+
+
+def test_recovery_records_the_destination_receiving_route_after_restart():
+    doc = model_document(
+        ('A-B',),
+        detection=2,
+        fib=0,
+        horizon=60,
+        demands={'a': {'source': 'A', 'destination': 'B', 'rate': 4}},
+    )
+    doc['domains']['net']['spf_delay'] = 30
+    doc['failures'] = {'router': {'nodes': 'B'}}
+    doc['questions']['time']['outages'] = [{'failures': 'router', 'start': 0, 'end': 5}]
+    model = n.build_model(doc)
+    request = n.ask(model, 'time')
+    result = run(request, outputs=Outputs(recovery=True, delivery=True))
+    timed = result.studies[0].runs[0]
+    recovery = timed.recovery
+    assert recovery is not None
+    initial = next(row for row in recovery['initial'] if row['node'] == 'B')
+    assert {'destination': 'B', 'protocol': 'local', 'next_hops': ()} in initial[
+        'routes'
+    ]
+    routes = [
+        (
+            change['instant'],
+            route.get('protocol'),
+            timed.events[change['event']]['kind'],
+        )
+        for change in recovery['changes']
+        if change['node'] == 'B'
+        for route in change['routes']
+        if route['destination'] == 'B'
+    ]
+    assert routes == [(2, None, 'outage_start'), (35, 'local', 'outage_end')]
+    n.attach(model, request, result)
+
+
+def test_recovery_preserves_a_weight_of_zero():
+    from tests.adapters.test_weight_table_gaps import weighted
+
+    model = n.build_model(weighted({('A', 'A-B'): 1, ('A', 'A-C'): 0}))
+    request = n.ask(model, 'time')
+    result = run(request, outputs=Outputs(recovery=True))
+    recovery = result.studies[0].runs[0].recovery
+    assert recovery is not None
+    initial = next(row for row in recovery['initial'] if row['node'] == 'A')
+    route = next(route for route in initial['routes'] if route['destination'] == 'D')
+    assert {hop['link']: hop['weight'] for hop in route['next_hops']} == {
+        'A-B': 1,
+        'A-C': 0,
+    }
+    n.attach(model, request, result)
+
+
 def test_independent_simultaneous_failures_keep_their_own_event():
     doc = model_document(
         ('A-B', 'B-C', 'X-Y', 'Y-Z'),

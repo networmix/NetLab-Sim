@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable, Iterator
 from fractions import Fraction
+from itertools import chain
 from typing import TYPE_CHECKING, cast
 
 import netlab_model as nm  # pyright: ignore[reportMissingImports]
@@ -67,8 +68,8 @@ _PROTOCOLS = ('igp', 'open_r', 'bgp')
 
 _Hops = tuple[tuple[str, int], ...]
 _Tunnels = tuple[nm.Tunnel, ...]
-_Route = tuple[str | None, _Hops, _Tunnels]
-_NONE: _Route = (None, (), ())
+_Route = tuple[str | None, _Hops, _Tunnels, bool]
+_NONE: _Route = (None, (), (), False)
 _Target = tuple[int, int]
 """A mesh, 0 for traffic outside them, and a destination."""
 
@@ -96,8 +97,8 @@ class Recovery:
                 if device not in self.steps.components:
                     self.steps.components[device] = node
                     pending.extend(neighbors[current])
-        plain = {(0, flow.destination) for flow in model.flows if not flow.mesh}
-        self.targets = sorted(plain)
+        self.destinations = {flow.destination for flow in model.flows if not flow.mesh}
+        self.targets = tuple((0, node) for node in sorted(self.destinations))
         # Only the ends of a mesh look up its traffic. Between them it is in a tunnel.
         self.meshed: dict[int, list[_Target]] = {}
         for mesh in sorted({flow.mesh for flow in model.flows if flow.mesh}):
@@ -111,7 +112,8 @@ class Recovery:
             }
             for node in ends:
                 self.meshed.setdefault(node, []).extend(
-                    (mesh, target) for target in sorted({f.destination for f in flows})
+                    (mesh, target)
+                    for target in sorted({node, *(f.destination for f in flows)})
                 )
         self._nodes = {model.nodes[node]: node for node in model.router_rows}
         self._event_count = 0
@@ -122,12 +124,24 @@ class Recovery:
             tuple[SimTime, int, Cause | None, list[tuple[_Target, _Route]]]
         ] = []
         self.initial = [
-            (node, self._read(node, [*self.targets, *self.meshed.get(node, ())]))
+            (
+                node,
+                self._read(
+                    node, chain(self._plain_targets(node), self.meshed.get(node, ()))
+                ),
+            )
             for node in model.router_rows
         ]
         sim.timeline.on_record.append(self._record)
 
-    def _read(self, node: int, targets: list[_Target]) -> list[tuple[_Target, _Route]]:
+    def _plain_targets(self, node: int) -> Iterator[_Target]:
+        yield from self.targets
+        if node not in self.destinations:
+            yield 0, node
+
+    def _read(
+        self, node: int, targets: Iterable[_Target]
+    ) -> list[tuple[_Target, _Route]]:
         """Update a router's routes and return those that changed."""
         state, name = self.sim.state, self.model.device_names[node]
         device = state.devices[name]
@@ -135,12 +149,19 @@ class Recovery:
         changed = []
         for target in targets:
             mesh, destination = target
-            if destination == node:
-                continue
-            route = _NONE
+            decapsulates = False
+            if mesh and destination == node:
+                outer = device.fibs.get(AddressFamily.IPV6)
+                terminal = (
+                    None if outer is None else outer.lookup(self.model.terminals[node])
+                )
+                decapsulates = terminal is not None and terminal.action == fw.SRV6_LOCAL
+            route = (None, (), (), True) if decapsulates else _NONE
             address = self.model.address(destination, mesh)
             entry = None if fib is None else fib.lookup(address)
-            if (
+            if entry is not None and entry.action == fw.RECEIVE:
+                route = 'local', (), (), decapsulates
+            elif (
                 fib is not None
                 and entry is not None
                 and entry.action == fw.FORWARD
@@ -153,13 +174,13 @@ class Recovery:
                 protocol = source if source in _PROTOCOLS else None
                 if any(leg.encap is not None for leg in group.adjacencies):
                     if tunnels := self._tunnels(node, mesh, group):
-                        route = protocol, (), tunnels
+                        route = protocol, (), tunnels, decapsulates
                 elif legs:
                     hops = tuple(
                         (device.interfaces[leg.interface].link, weight)
                         for leg, weight in zip(legs, weights, strict=True)
                     )
-                    route = protocol, hops, ()
+                    route = protocol, hops, (), decapsulates
             if self.tables.get((node, target)) != route:
                 self.tables[node, target] = route
                 changed.append((target, route))
@@ -202,7 +223,7 @@ class Recovery:
             step = self.steps.here(self.model.device_names[node])
             if node in self.meshed:
                 self.woken[node] = step
-            if changed := self._read(node, self.targets):
+            if changed := self._read(node, self._plain_targets(node)):
                 self.changes.append((record.time, node, step, changed))
 
     def settled(self, events: list[ModelEvent]) -> None:
@@ -220,15 +241,14 @@ class Recovery:
         self._event_count = len(events)
         woken, self.woken = self.woken, {}
         for node in sorted((replaced.keys() | woken.keys()) & self.meshed.keys()):
-            if changed := self._read(node, self.meshed[node]):
-                self.changes.append(
-                    (
-                        self.sim.env.now,
-                        node,
-                        replaced.get(node, woken.get(node)),
-                        changed,
-                    )
-                )
+            by_cause: dict[Cause | None, list[tuple[_Target, _Route]]] = {}
+            for target, route in self._read(node, self.meshed[node]):
+                cause = woken.get(node)
+                if target[1] != node:
+                    cause = replaced.get(node, cause)
+                by_cause.setdefault(cause, []).append((target, route))
+            for cause, changed in by_cause.items():
+                self.changes.append((self.sim.env.now, node, cause, changed))
 
     # -- the recorded row -------------------------------------------------------
 
@@ -287,6 +307,7 @@ class Recovery:
                 'destination': self.model.nodes[target],
                 **({'mesh': self.model.mesh_name(mesh)} if mesh else {}),
                 **({} if protocol is None else {'protocol': protocol}),
+                **({'decapsulates': True} if decapsulates else {}),
                 'next_hops': tuple(
                     next_hop(self.model, node, link, weight) for link, weight in hops
                 ),
@@ -296,7 +317,7 @@ class Recovery:
                     else {}
                 ),
             }
-            for (mesh, target), (protocol, hops, tunnels) in routes
+            for (mesh, target), (protocol, hops, tunnels, decapsulates) in routes
         )
 
 

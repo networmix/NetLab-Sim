@@ -95,7 +95,13 @@ class Steps:
             self._external = before
 
     def wait(self, kind: int, entity: Any) -> None:
-        self._waits[kind, entity] = self._clock(), self.here(entity)
+        self.remember_wait(kind, entity, (self._clock(), self.here(entity)))
+
+    def remember_wait(
+        self, kind: int, entity: Any, origin: tuple[SimTime, Cause | None]
+    ) -> None:
+        """Record when the input changed, even if it has since been sampled again."""
+        self._waits[kind, entity] = origin
         self._joined.pop((kind, entity), None)
 
     def join(self, kind: int, entity: Any) -> None:
