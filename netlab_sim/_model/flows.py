@@ -1027,33 +1027,78 @@ def _split_legs(
     return amounts
 
 
+class _LoopClaim(NamedTuple):
+    entry: _Entry
+    trail: tuple[int, ...]
+    offered: int
+    passing: int
+
+
 def _ambiguous_group(
-    paths: set[tuple[int, ...]],
-    limited: dict[tuple[int, int], set[tuple[int, ...]]],
+    plan: _Plan,
+    component: int,
+    offers: dict[tuple[int, _Entry | None], list[_LoopClaim]],
+    cuts: Container[int],
+    numbering: _Numbering | None,
 ) -> int | None:
-    """Can a full direction pass another history and change where it loops?"""
-    for (vertex, successor), contenders in limited.items():
-        if len(contenders) < 2:
+    """Check that the share passed by each history is interchangeable.
+
+    A history may receive up to its offer or the full allowance, whichever
+    is smaller. Splits are monotone in whole units, so a single active leg
+    at that upper bound also carries every smaller share. Such shares are
+    interchangeable when they follow the same legs to the same exit or
+    loss. If a split can activate more legs or one history can close a
+    loop earlier, the visited order cannot determine which units passed.
+    """
+    for claims in offers.values():
+        limit = sum(claim.passing for claim in claims)
+        if (
+            not limit
+            or len(claims) < 2
+            or sum(claim.offered for claim in claims) == limit
+        ):
             continue
-        prefixes = {frozenset(trail) for trail in contenders}
-        for path in paths:
-            for i, current in enumerate(path[:-1]):
+        passage = None
+        for entry, trail, offer, _ in claims:
+            path = []
+            seen = set(trail)
+            most = min(offer, limit)
+            while True:
+                v, leg = entry
+                hop = plan.decisions[v][2][leg]
+                target = plan.successors[v][leg]
+                path.append(entry)
                 if (
-                    current != vertex
-                    or path[i + 1] != successor
-                    or path[: i + 1] not in contenders
+                    hop.blocked
+                    or hop.edge_id in cuts
+                    or target < 0
+                    or target in seen
+                    or plan.component_of[target] != component
                 ):
-                    continue
-                suffix = path[i + 1 :]
-                actual = next(
-                    (j for j, v in enumerate(suffix) if v in path[: i + 1]), len(suffix)
-                )
-                if any(
-                    next((j for j, v in enumerate(suffix) if v in prefix), len(suffix))
-                    != actual
-                    for prefix in prefixes
-                ):
-                    return vertex
+                    outcome = tuple(path), target in seen
+                    break
+                seen.add(target)
+                _, _, legs, drops = plan.decisions[target]
+                if not legs:
+                    outcome = tuple(path), False
+                    break
+                counts = _split_legs(most, legs, drops, numbering)
+                if plan.joined:
+                    for i, outgoing in enumerate(legs):
+                        if outgoing.joins is not None:
+                            counts[outgoing.joins] += counts[i]
+                            counts[i] = 0
+                used = [i for i, count in enumerate(counts) if count]
+                if len(used) != 1:
+                    return trail[-1]
+                (leg,) = used
+                if leg >= len(legs):
+                    outcome = tuple(path), False
+                    break
+                entry = target, leg
+            if passage is not None and outcome != passage:
+                return trail[-1]
+            passage = outcome
     return None
 
 
@@ -1343,9 +1388,7 @@ def walk_class(
     # merges all arrivals before splitting and need not track a path.
     for ci, (component, again) in enumerate(plan.components):
         trace = again and bool(allowances)
-        paths: set[tuple[int, ...]] = set()
-        contenders: dict[tuple[int, int], set[tuple[int, ...]]] = {}
-        limited: set[tuple[int, int]] = set()
+        contenders: dict[tuple[int, _Entry | None], list[_LoopClaim]] = {}
         work: list[tuple[int, _Amount, tuple[int, ...], _Shares]] = [
             (v, q, (v,) if again else (), inflow_shares.get(v, {}))
             for v in reversed(component)
@@ -1358,8 +1401,6 @@ def walk_class(
             if action == fw.DELIVER:
                 delivered += q
                 observe(shares, fw.DELIVER, device)
-                if trace and trail:
-                    paths.add(trail)
                 continue
             leg_shares: list[_Amount]
             local_shares: list[_Amount]
@@ -1375,8 +1416,6 @@ def walk_class(
             for terminal, share in zip(node_drops, local_shares, strict=True):
                 if not share:
                     continue
-                if trace and trail:
-                    paths.add(trail)
                 observe(
                     _policy_shares(shares, share, q, terminal.policies),
                     terminal.reason,
@@ -1402,8 +1441,6 @@ def walk_class(
                 if e.policies or shares and share != q:
                     sent = _policy_shares(shares, share, q, e.policies)
                 if e.blocked is not None:
-                    if trace and trail:
-                        paths.add(trail)
                     where = _edge_loc(edge)
                     _accumulate(drops, (e.blocked, where), share)
                     observe(sent, e.blocked, where)
@@ -1424,15 +1461,10 @@ def walk_class(
                         assert isinstance(share, int)
                         passing = min(share, left[row])
                         left[row] -= passing
-                        if (
-                            trail
-                            and successor >= 0
-                            and plan.component_of[successor] == ci
-                        ):
-                            direction = v, successor
-                            contenders.setdefault(direction, set()).add(trail)
-                            if passing < share:
-                                limited.add(direction)
+                        if trace:
+                            contenders.setdefault((edge, row), []).append(
+                                _LoopClaim(entry, trail, share, passing)
+                            )
                         if passing < share:
                             excess, where = share - passing, _edge_loc(edge)
                             _accumulate(drops, (fw.CONGESTION, where), excess)
@@ -1445,8 +1477,6 @@ def walk_class(
                 transmissions.append(
                     _Transmission(edge, e.frame_size, share, passing, entry)
                 )
-                if trace and trail and passing < share:
-                    paths.add(trail)
                 if not passing:
                     continue
                 if passing < share:
@@ -1455,8 +1485,6 @@ def walk_class(
                     where = _edge_loc(edge)
                     _accumulate(drops, (fw.LOOP, where), passing)
                     observe(sent, fw.LOOP, where)
-                    if trace:
-                        paths.add((*trail, successor))
                 elif again and successor >= 0 and plan.component_of[successor] == ci:
                     work.append((successor, passing, (*trail, successor), sent))
                 else:
@@ -1468,15 +1496,9 @@ def walk_class(
                         else:
                             for past, part in sent.items():
                                 _accumulate(met, past, part)
-                    if trace and trail:
-                        paths.add((*trail, successor))
         if (
-            limited
-            and (
-                group := _ambiguous_group(
-                    paths, {key: contenders[key] for key in limited}
-                )
-            )
+            contenders
+            and (group := _ambiguous_group(plan, ci, contenders, cuts, numbering))
             is not None
         ):
             raise AmbiguousLoopShares(vertices[group][0], demand_id)

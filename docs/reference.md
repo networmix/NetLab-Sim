@@ -449,9 +449,11 @@ of the demand continue. A router recognizes traffic by what it looks up. Traffic
 that arrived in a tunnel ending at the router and comes back outside a tunnel is
 therefore in a loop, and so is traffic that returns to the head of its tunnel. A
 router in the middle of a tunnel has not looked at the packet inside and does
-not recognize it. In rare cases, when shares with different histories merge, it
-is ambiguous which of them loops. Sim then refuses the question and names the
-router and the demand.
+not recognize it. Traffic that meets before entering a cyclic group, including LSPs
+that end at the same router, splits as one flow there, with exact ties decided by
+next-hop order. Inside the group, the weights split each arriving history in whole
+units. A full direction can leave the forwarding of those units ambiguous. Sim
+then refuses the question and names the router and the demand.
 
 Links can lose traffic for each other in a ring. Sim settles them in the order of
 a placement question: links without such a ring one after another along the
