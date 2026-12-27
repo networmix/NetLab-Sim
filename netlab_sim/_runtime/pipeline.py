@@ -8,6 +8,7 @@ from netlab_sim._base import core
 from netlab_sim._base.rounds import COALESCE, DEBOUNCE, Kind, Pipeline
 from netlab_sim._model import derive
 from netlab_sim._model.domains import endpoint_eligibility
+from netlab_sim._model.flows import SharingDidNotSettle
 from netlab_sim._model.igp import learned_changed, oracle_igp
 from netlab_sim._model.interfaces import EthernetNode, LoopbackNode, PortChannelNode
 from netlab_sim._model.routing import ResolutionPolicy, routes_use_ports
@@ -571,7 +572,11 @@ def build_kinds(
     def placement_run(
         state: NetworkState, now: core.SimTime, entities: list[Any]
     ) -> NetworkState:
-        return network._placement(state)
+        try:
+            return network._placement(state)
+        except SharingDidNotSettle as error:
+            error.at = now
+            raise
 
     def fib_update_time(state: NetworkState, entity: Any) -> core.SimTime:
         dev = state.devices.get(entity)

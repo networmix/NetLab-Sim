@@ -1165,3 +1165,32 @@ def test_controller_reads_the_new_rate_on_both_directions_after_installation():
         (call.cycle, [edge.capacity for edge in call.topology if edge.link == row])
         for call in controller.asked
     ] == [(0, [200, 200]), (1, [300, 300])]
+
+
+def test_a_ring_of_full_links_settles_from_nothing_carried():
+    # One LSP each over YZX, ZYX and XZY, where X, Y and Z take 3, 2 and 1 units.
+    # Nothing arrives. If d0 delivered a unit, that state would keep itself too, and
+    # rounds that start from the full load end there.
+    rooms, paths, demands, links = {'X': 3, 'Y': 2, 'Z': 1}, {}, {}, {}
+    for name, way, rate in (('d0', 'YZX', 3), ('d1', 'ZYX', 1), ('d2', 'XZY', 3)):
+        hops = [f'{name}-in', *(x + end for x in way for end in '12'), f'{name}-out']
+        demands[name] = {'source': hops[0], 'destination': hops[-1], 'rate': rate}
+        paths[name, hops[0], hops[-1]] = (' '.join(hops),)
+        for a, b in zip(hops, hops[1:], strict=False):
+            room = rooms[a[0]] if a[0] == b[0] and a[0] in rooms else 1000
+            links[f'{a}-{b}'] = {'ends': [a, b], 'metric': 1, 'capacity': room}
+            links[f'{a}-{b}']['delay'] = 1
+    doc = document(horizon=10)
+    nodes = {node: FACTS for wire in links.values() for node in wire['ends']}
+    doc['network'] = {'nodes': nodes, 'links': links}
+    doc['demands'] = demands
+    doc['domains']['wan'] = {
+        'nodes': '**',
+        'spf_delay': 10,
+        'controller_delay': 1000,
+        'forwarding': {'routing': 'shortest_paths', 'admission': 'none'},
+        'meshes': {name: {'demands': name, 'count': 1, **MESH} for name in demands},
+    }
+    outputs = frontend.Outputs(delivery=True)
+    run, _ = ask(doc, paths, dict.fromkeys(demands, 1), outputs=outputs)
+    assert [row['delivered'] for row in run.delivery] == [0, 0, 0]

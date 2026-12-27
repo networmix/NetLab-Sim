@@ -665,14 +665,30 @@ class ModelNetwork:
     def sharing_refusal(self, error: SharingDidNotSettle) -> NoReturn:
         model = self.request.model
         demands = self._demand_names(error.claims)
-        wires = sorted(self.wire_ids[link].row for link in error.links)
+        senders = [
+            (model.links.identity(wire.row), wire.row, self.nodes[end])
+            for edge, link in error.links
+            for wire in (self.wire_ids[link],)
+            for end in (wire.b if edge % 2 else wire.a,)
+        ]
+        wires = sorted({row for _, row, _ in senders})
         names = tuple(model.links.identity(row) for row in wires)
         places = tuple(self.place('links', row, 'capacity') for row in wires) + tuple(
             self.place('demands', row) for row in map(int, model.demands.rows(demands))
         )
+        when = 'before time zero'
+        if error.at is not None and error.at >= 0:
+            when = f'at {self.offset(error.at)} {self.time.unit}'
+        rounds = (
+            'the rounds of the loss rule alternate between states'
+            if error.rounds is None
+            else f'{error.rounds} rounds of the loss rule were not enough'
+        )
         _refuse(
-            f'Capacity sharing did not settle at priority {error.priority} for demands '
-            f'{", ".join(demands)} on links {", ".join(names)}',
+            f'Capacity sharing did not settle {when} at priority {error.priority} for '
+            f'demands {", ".join(demands)} on links '
+            f'{", ".join(f"{name} from {node}" for name, _, node in senders)}. What each '
+            f'of them loses depends on the others, and {rounds}. Try another `resolution`',
             places,
             *demands,
             *names,

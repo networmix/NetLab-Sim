@@ -2,12 +2,13 @@
 
 ## 0.4.0 - YYYY-MM-DD
 
-Loss of tunnel traffic in a temporary loop could be wrong in 0.3.0: ask such
-questions again. Time questions can now follow changing demand, maintenance in
+Loss of tunnel traffic in a temporary loop could be wrong in 0.3.0, and a run with
+meshes now settles at the rates of a placement question: ask questions with meshes
+again. Time questions can now follow changing demand, maintenance in
 phases, health policies, announced outages and staged campaigns. NetLab-Sim
 0.4.0 needs NetLab-Model 0.5.0, which changed the form of maintenance plans and
-can draw other random failures for the same `seed`. A `gate` callback written
-for 0.3.0 needs the change below.
+can draw other random failures for the same `seed`. A `gate` or `controller`
+callback written for 0.3.0 needs the change below.
 
 ### Changed
 
@@ -31,6 +32,11 @@ for 0.3.0 needs the change below.
   a weight, so losses could differ from those of a placement question. Run
   questions with meshes again. See
   [how traffic is divided](docs/reference.md#tunnels-and-their-controller).
+- **Links that lose traffic for each other**: if demands cross full links in
+  opposite orders, a run now goes through the same rounds as a placement question
+  and comes to the same rates. Before, it could settle at other rates or refuse
+  where the placement answered. The refusal now names the moment. See
+  [traffic accounting](docs/reference.md#traffic-accounting).
 - **Tunnel controllers**: **BREAKING** a `controller` callback returns each
   tunnel with the numbers of its LSPs in `lsps`, not with a `weight`, and the
   events of a run have them too. A number that the mesh does not have, or that is

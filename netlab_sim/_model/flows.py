@@ -26,6 +26,8 @@ from itertools import groupby
 from typing import (
     Any,
     Callable,
+    Collection,
+    Container,
     Iterable,
     Iterator,
     Literal,
@@ -35,6 +37,7 @@ from typing import (
     TypeVar,
 )
 
+from netlab_sim._base.core import SimTime
 from netlab_sim._model import derive
 from netlab_sim._model import forwarding as fw
 from netlab_sim._model.addressing import AddressFamily, to_int
@@ -92,12 +95,23 @@ class ControlledAdmissionBinds(ValueError):
 
 
 class SharingDidNotSettle(ValueError):
-    """The placement could not establish a stable whole-unit allocation."""
+    """The placement could not establish a stable whole-unit allocation.
+
+    ``rounds`` counts the rounds after which it gave up, or is None if they
+    repeated an earlier state. ``at`` is the simulated time, if a run was going on.
+    """
+
+    at: SimTime | None = None
 
     def __init__(
-        self, priority: int, claims: tuple[str, ...], links: tuple[str, ...]
+        self,
+        priority: int,
+        claims: Iterable[str],
+        links: Iterable[tuple[int, str]],
+        rounds: int | None,
     ) -> None:
-        self.priority, self.claims, self.links = priority, claims, links
+        self.priority, self.rounds = priority, rounds
+        self.claims, self.links = tuple(sorted(claims)), tuple(sorted(links))
         super().__init__(f'loss iteration did not settle at priority {priority}')
 
 
@@ -457,6 +471,14 @@ _Entry = tuple[int, int]
 _Limits = dict[int, dict[_Entry | None, int]]
 """The units that may pass on binding edges, by entry. None stands for the
 entries without a limit of their own, which take what is left in walk order."""
+
+
+class _Share(NamedTuple):
+    """What a demand brings to a full edge, and what of it goes on."""
+
+    name: str
+    asked: int
+    passing: int
 
 
 class _Transmission(NamedTuple):
@@ -1052,15 +1074,15 @@ def edge_of_location(where: str) -> int | None:
 
 
 def _tarjan(
-    nodes: list[_Vertex], succ: dict[_Vertex, list[_Vertex]]
-) -> list[list[_Vertex]]:
+    nodes: Iterable[_Node], succ: Mapping[_Node, Iterable[_Node]]
+) -> list[list[_Node]]:
     """Strongly connected components in reverse topological order (Tarjan),
     with an explicit stack so a forwarding chain of any length works."""
-    index: dict[_Vertex, int] = {}
-    low: dict[_Vertex, int] = {}
-    on_stack: set[_Vertex] = set()
-    stack: list[_Vertex] = []
-    comps: list[list[_Vertex]] = []
+    index: dict[_Node, int] = {}
+    low: dict[_Node, int] = {}
+    on_stack: set[_Node] = set()
+    stack: list[_Node] = []
+    comps: list[list[_Node]] = []
     counter = 0
     for root in nodes:
         if root in index:
@@ -1069,9 +1091,7 @@ def _tarjan(
         counter += 1
         stack.append(root)
         on_stack.add(root)
-        work: list[tuple[_Vertex, Iterator[_Vertex]]] = [
-            (root, iter(succ.get(root, ())))
-        ]
+        work: list[tuple[_Node, Iterator[_Node]]] = [(root, iter(succ.get(root, ())))]
         while work:
             v, it = work[-1]
             descended = False
@@ -1105,6 +1125,7 @@ def _tarjan(
 
 
 _Key = TypeVar('_Key')
+_Node = TypeVar('_Node', int, _Vertex)
 
 
 def _accumulate(totals: dict[_Key, _Amount], key: _Key, share: _Amount) -> None:
@@ -1284,6 +1305,7 @@ def walk_class(
     *,
     units: int | None = None,
     allowances: _Limits | None = None,
+    cuts: Container[int] = (),
     demand_id: str = '',
     numbering: _Numbering | None = None,
 ) -> ClassResult:
@@ -1291,7 +1313,8 @@ def walk_class(
 
     With ``units`` from a single source, all numbers of the result are counts of
     them. ``allowances`` gives the passing units of a claim's entries on binding
-    directions. Two tunnels over one edge are two entries.
+    directions. Two tunnels over one edge are two entries. On an edge in ``cuts``
+    the allowance goes on whatever arrives, and what arrives is only counted.
     Components run in topological order, with stable vertex and leg order.
     """
     vertices, whole = plan.vertices, units is not None
@@ -1316,6 +1339,11 @@ def walk_class(
     delivered = zero
     drops: dict[tuple[str, str], _Amount] = {}
     remaining = {edge: dict(entries) for edge, entries in (allowances or {}).items()}
+    for edge, entries in remaining.items():
+        for entry, passing in entries.items() if edge in cuts else ():
+            assert entry is not None
+            successor = plan.successors[entry[0]][entry[1]]
+            inflow[successor] = inflow.get(successor, 0) + passing
     # History cannot matter after leaving a component. The acyclic path
     # merges all arrivals before splitting and need not track a path.
     for ci, (component, again) in enumerate(plan.components):
@@ -1396,6 +1424,12 @@ def walk_class(
                     _accumulate(drops, (e.blocked, where), share)
                     observe(sent, e.blocked, where)
                     transmissions.append(_Transmission(edge, e.frame_size, share, zero))
+                    continue
+                if edge in cuts:
+                    observe(sent, fw.CONGESTION, _edge_loc(edge))
+                    transmissions.append(
+                        _Transmission(edge, e.frame_size, share, zero, entry)
+                    )
                     continue
                 passing = share
                 left = remaining.get(edge)
@@ -1751,6 +1785,67 @@ def _excused_addresses(state: NetworkState) -> set[tuple[int, int]]:
     return down - live
 
 
+def _loss_groups(
+    full: Collection[int],
+    capacity: Sequence[int],
+    walks: Iterable[tuple[_Plan, tuple[_Transmission, ...]]],
+) -> list[tuple[tuple[int, ...], bool]]:
+    """The full edges in the order in which traffic comes to them.
+
+    ``walks`` are those of the demands without any loss. Edges that lose traffic
+    for each other, in a ring, are one group, marked True. If the same traffic
+    crosses two edges of one capacity in a row, only the first one can lose it.
+    """
+    after: dict[int, set[int | None]] = defaultdict(set)
+    before: dict[int, set[int | None]] = defaultdict(set)
+    seen: list[list[tuple[int, int, int]]] = []
+    for plan, transmissions in walks:
+        rows = [
+            (*t.entry, t.edge_id, int(t.offered))
+            for t in transmissions
+            if t.entry is not None
+        ]
+        into: dict[int, list[tuple[int, int]]] = defaultdict(list)
+        out: dict[int, list[tuple[int, int]]] = defaultdict(list)
+        for v, leg, edge, units in rows:
+            into[plan.successors[v][leg]].append((edge, units))
+            out[v].append((edge, units))
+        started = set(plan.starts.values())
+        for v in into.keys() | out.keys():
+            alone = (
+                v not in started
+                and len(into[v]) == len(out[v]) == 1
+                and into[v][0][1] == out[v][0][1]
+            )
+            for edge, _ in into[v]:
+                after[edge].add(out[v][0][0] if alone else None)
+            for edge, _ in out[v]:
+                before[edge].add(into[v][0][0] if alone else None)
+        seen.append([(v, plan.successors[v][leg], edge) for v, leg, edge, _ in rows])
+    follows = {
+        edge
+        for edge in full
+        if len(before[edge]) == 1
+        and (first := next(iter(before[edge]))) is not None
+        and after[first] == {edge}
+        and capacity[first] == capacity[edge]
+    }
+    binding = sorted(set(full) - follows)
+    next_: dict[int, set[int]] = {edge: set() for edge in binding}
+    for legs in seen:
+        last: dict[int, set[int]] = defaultdict(set)
+        # Transmissions are in the order of the traffic.
+        for v, successor, edge in legs:
+            if edge in next_:
+                for past in last[v]:
+                    next_[past].add(edge)
+                last[successor].add(edge)
+            else:
+                last[successor] |= last[v]
+    groups = _tarjan(binding, {e: sorted(later) for e, later in next_.items()})
+    return [(tuple(g), len(g) > 1 or g[0] in next_[g[0]]) for g in reversed(groups)]
+
+
 def _shared_order(
     plan: _Plan, entries: tuple[_Entry, ...]
 ) -> tuple[_Entry, ...] | None:
@@ -2006,6 +2101,7 @@ def derive_placement(
         first: Mapping[tuple[str, int, int], int],
         *,
         apart: bool = False,
+        whole: bool = False,
     ) -> _FlowUnits:
         count = sizes[d.id]
         if d.mode == HASH:
@@ -2049,6 +2145,7 @@ def derive_placement(
         if (
             limits
             or apart
+            or whole
             or any(reason == fw.LOOP for reason, _, _ in result.drops)
             or not _integral(result, count)
         ):
@@ -2066,6 +2163,7 @@ def derive_placement(
                 {d.source: Fraction(1)},
                 units=count,
                 allowances=limits,
+                cuts=ring,
                 demand_id=d.id,
                 numbering=None if lsp_units is None else _Numbering(lsp_units, first),
             )
@@ -2111,70 +2209,202 @@ def derive_placement(
             for policy, (start, count) in numbers[d.id].items():
                 first[policy] = start + count
 
+    def asked_of(name: str) -> dict[int, int]:
+        """The units that a demand brings to each edge that can carry them."""
+        result = trial[name]
+        asked = dict(result.offered)
+        for (reason, where), amount in result.drops.items():
+            # A physically unusable leg is path loss, not a capacity claim.
+            if reason not in (fw.CONGESTION, fw.LOOP):
+                edge = edge_of_location(where)
+                if edge is not None:
+                    asked[edge] -= amount
+        return asked
+
+    def arrivals() -> dict[int, int]:
+        totals: dict[int, int] = {}
+        asks.clear()
+        for d in members:
+            asks[d.id] = asked_of(d.id)
+            for e, count in asks[d.id].items():
+                if count:
+                    totals[e] = totals.get(e, 0) + count
+        return totals
+
+    def divide(e: int) -> list[_Share]:
+        """Share the capacity of an edge among demands, their sources and ways."""
+        rows: dict[str, list[tuple[str, int]]] = {}
+        for d in members:
+            if count := asks[d.id].get(e):
+                rows.setdefault(row_of[d.id], []).append((d.id, count))
+        claims = sorted(rows.items())
+        totals = [sum(count for _, count in entries) for _, entries in claims]
+        passing = min(residual[e], sum(totals))
+        out: list[_Share] = []
+        for (_, entries), keep in zip(
+            claims, _highest_averages(passing, totals), strict=True
+        ):
+            by_source: dict[str, list[tuple[str, int]]] = defaultdict(list)
+            for name, count in entries:
+                by_source[by_id[name].source].append((name, count))
+            sources = [sorted(by_source[name]) for name in sorted(by_source)]
+            for source_rows, source_keep in zip(
+                sources,
+                _highest_averages(
+                    keep, [sum(count for _, count in rows) for rows in sources]
+                ),
+                strict=True,
+            ):
+                for (name, count), part in zip(
+                    source_rows,
+                    _highest_averages(source_keep, [count for _, count in source_rows]),
+                    strict=True,
+                ):
+                    out.append(_Share(name, count, part))
+        return out
+
+    def reduced(
+        limits: dict[str, _Limits], shares: Mapping[int, Iterable[_Share]]
+    ) -> dict[str, _Limits]:
+        """The limits with those of further edges, for the demands that lose there."""
+        out = {name: dict(rows) for name, rows in limits.items()}
+        for e, rows in shares.items():
+            for share in rows:
+                if share.passing < share.asked:
+                    out.setdefault(share.name, {})[e] = split_entries(
+                        by_id[share.name], e, share.passing
+                    )
+        return out
+
+    def in_order(full: list[int]) -> dict[str, _Limits]:
+        """Settle the full edges in the order of the traffic, a ring in rounds."""
+        first: dict[tuple[str, int, int], int] = {}
+        walks = []
+        for d in members:
+            if any(asks[d.id].get(e) for e in full):
+                trial[d.id] = rates(d, {}, first, apart=bool(numbers[d.id]), whole=True)
+                walk = trial[d.id].walk
+                assert walk is not None
+                plan = plan_of(d, (d.source,), trial[d.id].apart)
+                walks.append((plan, walk.transmissions))
+                for e in full:
+                    entries = tuple(sorted(trial[d.id].sent(e)))
+                    if len(entries) > 1 and _shared_order(plan, entries) is None:
+                        return {}  # It comes back to an edge and waits for itself.
+            for policy, (start, count) in numbers[d.id].items():
+                first[policy] = start + count
+        limits: dict[str, _Limits] = {}
+        for edges, again in _loss_groups(full, residual, walks):
+            if again:
+                limits = in_rounds(edges, limits)
+                continue
+            arrivals()
+            wanted = reduced(limits, {e: divide(e) for e in edges})
+            renew(members, trial, numbers, limits, wanted)
+            limits = wanted
+        return limits
+
+    def in_rounds(
+        edges: tuple[int, ...], limits: dict[str, _Limits]
+    ) -> dict[str, _Limits]:
+        """Settle edges that lose traffic for each other.
+
+        The first round starts from nothing carried. Each one sends all that comes
+        to the ring again and shares every edge by what the last round carried. The
+        static loss rule goes through the same states, so both find the same one.
+        """
+        nonlocal ring
+        crossing = {
+            d.id: [e for e in edges if e in plan_edges(d)]
+            for d in members
+            if not plan_edges(d).isdisjoint(edges)
+        }
+        ring = frozenset(edges)
+        carried: dict[tuple[str, int], dict[_Entry | None, int]] = {}
+        past: dict[tuple[str, int], dict[_Entry | None, int]] | None = None
+        current, shares = limits, {}
+        settled = False
+        rounds = 64 * len(edges)
+        for _ in range(rounds):
+            wanted = dict(limits)
+            for name, own in crossing.items():
+                wanted[name] = {
+                    **limits.get(name, {}),
+                    **{e: carried.get((name, e), {}) for e in own},
+                }
+            renew(members, trial, numbers, current, wanted)
+            current = wanted
+            arrivals()
+            shares = {e: divide(e) for e in edges}
+            now: dict[tuple[str, int], dict[_Entry | None, int]] = {}
+            for e, rows in shares.items():
+                for name, _, passing in rows:
+                    parts = split_entries(by_id[name], e, passing)
+                    if None in parts:
+                        (entry,) = trial[name].sent(e)
+                        parts = {entry: passing}
+                    if parts := {entry: x for entry, x in parts.items() if x}:
+                        now[name, e] = parts
+            if now == carried:
+                settled = True
+                break
+            if now == past:
+                rounds = None
+                break
+            past, carried = carried, now
+        out = reduced(limits, shares) if settled else {}
+        ring = frozenset()
+        for name in crossing:
+            del trial[name]
+        if not settled:
+            raise SharingDidNotSettle(
+                by_id[next(iter(crossing))].priority,
+                {row_of[name] for name in crossing},
+                ((e, edge_links[e]) for e in edges),
+                rounds,
+            )
+        renew(members, trial, numbers, limits, out)
+        return out
+
+    def plan_edges(d: Demand) -> frozenset[int]:
+        plan = plan_of(d, (d.source,), bool(numbers[d.id]))
+        return frozenset(leg.edge_id for row in plan.decisions for leg in row[2])
+
+    ring: frozenset[int] = frozenset()
+    """The edges that rounds cut at present."""
+    asks: dict[str, dict[int, int]] = {}
+    """What each demand of a priority brought to each edge at the last count."""
+
     for priority, group in groupby(active, key=lambda d: d.priority):
         members = list(group)
         row_of = {d.id: d.claim if d.claim is not None else d.id for d in members}
-        source_of = {d.id: d.source for d in members}
         by_id = {d.id: d for d in members}
         reductions: dict[str, _Limits] = {}
         trial: dict[str, _FlowUnits] = {}
         numbers: dict[str, _Numbers] = {}
         renew(members, trial, numbers, reductions, {})
+        full = [e for e, asked in arrivals().items() if asked > residual[e]]
+        if full and admission == 'controlled':
+            e = min(full)
+            names = sorted({row_of[name] for name in trial if asked_of(name).get(e)})
+            raise ControlledAdmissionBinds(e, edge_links[e], priority, names)
+        # Traffic that can meet a router again waits for itself, and the walk of
+        # microflows does not show what it meets first.
+        if full and all(
+            d.mode == FLUID
+            and not any(again for _, again in plan_of(d, (d.source,)).components)
+            for d in members
+        ):
+            reductions = in_order(full)
+        # The ordinary step for all links confirms that state, or finds one.
         seen: set[tuple] = set()
         contenders: set[str] = set()
-        congested: set[str] = set()
+        congested: set[int] = set()
         settled = False
-        for _ in range(max(64, n + 1)):
-            arrivals: dict[int, dict[str, list[tuple[str, int]]]] = {}
-            for d in members:
-                result = trial[d.id]
-                # A physically unusable leg is path loss, not a capacity claim.
-                usable = dict(result.offered)
-                for (reason, where), amount in result.drops.items():
-                    if reason not in (fw.CONGESTION, fw.LOOP):
-                        edge = edge_of_location(where)
-                        if edge is not None:
-                            usable[edge] -= amount
-                for e, count in usable.items():
-                    if count:
-                        arrivals.setdefault(e, {}).setdefault(row_of[d.id], []).append(
-                            (d.id, count)
-                        )
-            next_limits: dict[str, _Limits] = {}
-            for e, rows in arrivals.items():
-                claims = sorted(rows.items())
-                asks = [sum(count for _, count in sources) for _, sources in claims]
-                if sum(asks) <= residual[e]:
-                    continue
-                names = [name for name, _ in claims]
-                if admission == 'controlled':
-                    raise ControlledAdmissionBinds(e, edge_links[e], priority, names)
-                contenders.update(names)
-                congested.add(edge_links[e])
-                for (_, entries), ask, keep in zip(
-                    claims, asks, _highest_averages(residual[e], asks), strict=True
-                ):
-                    if keep < ask:
-                        by_source: dict[str, list[tuple[str, int]]] = defaultdict(list)
-                        for name, count in entries:
-                            by_source[source_of[name]].append((name, count))
-                        sources = [
-                            sorted(by_source[name]) for name in sorted(by_source)
-                        ]
-                        totals = [sum(count for _, count in rows) for rows in sources]
-                        for source_rows, source_keep in zip(
-                            sources, _highest_averages(keep, totals), strict=True
-                        ):
-                            amounts = [count for _, count in source_rows]
-                            for (name, count), passing in zip(
-                                source_rows,
-                                _highest_averages(source_keep, amounts),
-                                strict=True,
-                            ):
-                                if passing < count:
-                                    next_limits.setdefault(name, {})[e] = split_entries(
-                                        by_id[name], e, passing
-                                    )
+        rounds = max(64, n + 1)
+        for _ in range(rounds):
+            over = [e for e, asked in arrivals().items() if asked > residual[e]]
+            next_limits = reduced({}, {e: divide(e) for e in over})
             if reductions == next_limits:
                 settled = True
                 break
@@ -2183,13 +2413,17 @@ def derive_placement(
                 for name, limits in sorted(next_limits.items())
             )
             if signature in seen:
+                rounds = None
                 break
             seen.add(signature)
+            for name, limits in next_limits.items():
+                contenders.add(row_of[name])
+                congested.update(limits)
             renew(members, trial, numbers, reductions, next_limits)
             reductions = next_limits
         if not settled:
             raise SharingDidNotSettle(
-                priority, tuple(sorted(contenders)), tuple(sorted(congested))
+                priority, contenders, ((e, edge_links[e]) for e in congested), rounds
             )
 
         for d in members:

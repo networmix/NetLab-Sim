@@ -1767,8 +1767,10 @@ def test_nonsettling_capacity_sharing_refuses_with_model_claims_and_links():
     (issue,) = exc.value.refusals
     assert issue.rule == 'not-implemented'
     assert issue.message == (
-        'Capacity sharing did not settle at priority 0 for demands a, b '
-        'on links A-B (A, B), C-D (C, D)'
+        'Capacity sharing did not settle before time zero at priority 0 for demands a, b '
+        'on links A-B (A, B) from A, C-D (C, D) from C. What each of them loses depends '
+        'on the others, and the rounds of the loss rule alternate between states. Try '
+        'another `resolution`'
     )
     assert issue.elements == ('a', 'b', 'A-B (A, B)', 'C-D (C, D)')
     assert tuple(place.key_path for place in issue.places) == (

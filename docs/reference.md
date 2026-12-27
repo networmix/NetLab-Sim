@@ -453,8 +453,15 @@ therefore in a loop, and so is traffic that returns to the head of its tunnel. A
 router in the middle of a tunnel has not looked at the packet inside and does
 not recognize it. In rare cases, when shares with different histories merge, it
 is ambiguous which of them loops. Sim then refuses the question and names the
-router and the demand. It also refuses, naming the priority, demands and links,
-when the division of capacity in whole units does not settle.
+router and the demand.
+
+Links can lose traffic for each other in a ring. Sim settles them in the order of
+a placement question: links without such a ring one after another along the
+traffic, and the links of a ring together, in rounds that start from nothing
+carried. If the rounds do not settle, before time zero or later, Sim refuses the
+question and names the moment, the priority, the demands and the links. See
+[sharing within a
+priority](https://github.com/networmix/NetLab-Model/blob/v0.5.0/docs/language.md#sharing-within-a-priority).
 
 ### Demand over time
 
