@@ -613,6 +613,8 @@ def _event_rows(events: tuple[Event, ...]) -> tuple[dict[str, nm.RecordValue], .
             row['batch'] = event.batch
         elif event.change is not None:
             row['change'] = cast(nm.RecordValue, event.change)
+        if event.work_effect is not None:
+            row['work_effect'] = event.work_effect
         if event.reason is not None:
             row['reason'] = event.reason
         rows.append(row)

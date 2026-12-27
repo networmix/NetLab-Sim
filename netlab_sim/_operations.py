@@ -250,7 +250,7 @@ class Operations:
         assignments=(),
     ) -> None:
         if not self.forecast:
-            details = None
+            details: dict[str, nm.RecordValue] | None = None
             if assignments:
                 fields = self.time.fields
                 details = {
@@ -258,6 +258,12 @@ class Operations:
                         fields[f].name: fields[f].forms[v] for (_, f), v in assignments
                     }
                 }
+                if kind == 'task_start':
+                    assert self.campaigns is not None
+                    details['campaigns'] = tuple(
+                        self.campaigns.specs[i].name
+                        for i in sorted(self.campaigns.requesters[self.pairs[key]])
+                    )
             event = Action(
                 self.now, kind, self.identity(key), phase, reason, breaches, details
             )

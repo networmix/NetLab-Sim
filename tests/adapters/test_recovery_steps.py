@@ -447,3 +447,129 @@ def test_detection_of_an_expanded_wire_names_its_own_peer():
                 request,
                 replace(result, studies=(replace(study, runs=(changed,)),)),
             )
+
+
+def test_detection_names_the_start_after_a_simultaneous_end():
+    doc = model_document(
+        ('A-X', 'X-T', 'A-Y', 'Y-T', 'X-Y'),
+        detection=2,
+        fib=1,
+        horizon=60,
+        demands={
+            'a': {'source': 'A', 'destination': 'T', 'rate': 4},
+            'y': {'source': 'X', 'destination': 'Y', 'rate': 3},
+        },
+    )
+    doc['domains']['net'].update(spf_delay=1, drain={'soft': {'metric': 100}})
+    doc['maintenance'] = {
+        'upgrade': {
+            'select': {'nodes': ['X', 'Y']},
+            'duration': 15,
+            'phases': [{'effect': 'down'}, {'after': 10, 'drain': 'soft'}],
+            'max_parallel': 1,
+            'order': ['name'],
+            'windows': [{'start': 10, 'end': 50}],
+        }
+    }
+    doc['questions']['time']['maintenance'] = ['upgrade']
+    model = n.build_model(doc)
+    request = n.ask(model, 'time')
+    result = run(request, outputs=Outputs(recovery=True, delivery=True))
+    answer = n.attach(model, request, result)
+    (timed,) = answer.studies[0].runs
+    (start,) = [
+        i
+        for i, row in enumerate(timed.events)
+        if row['kind'] == 'task_start' and row['instant'] == 25
+    ]
+    assert any(
+        step.get('event') == start and step['kind'] == 'detection'
+        for step in timed.recovery['steps']
+    )
+    assert any(
+        step['kind'] == 'spf' and step['start'] == 25 and step.get('cause') == 'unknown'
+        for step in timed.recovery['steps']
+    )
+
+
+def test_a_simultaneous_drop_does_not_arm_detection():
+    doc = model_document(
+        ('A-B', 'B-C', 'C-A'),
+        detection=2,
+        fib=1,
+        horizon=40,
+        demands={'a': {'source': 'A', 'destination': 'B', 'rate': 4}},
+    )
+    doc['domains']['net']['spf_delay'] = 1
+    doc['maintenance'] = {
+        'upgrade': {
+            'select': {'links': 'A-B'},
+            'duration': 15,
+            'phases': [{'effect': 'down'}],
+            'windows': [{'start': 5, 'end': 20}],
+        }
+    }
+    doc['failures'] = {'discard': {'nodes': 'A', 'effect': 'drop'}}
+    doc['questions']['time'].update(
+        maintenance=['upgrade'],
+        outages=[{'failures': 'discard', 'start': 5, 'end': 10}],
+    )
+    model = n.build_model(doc)
+    request = n.ask(model, 'time')
+    result = run(request, outputs=Outputs(recovery=True, delivery=True))
+    (timed,) = n.attach(model, request, result).studies[0].runs
+    (start,) = [i for i, row in enumerate(timed.events) if row['kind'] == 'task_start']
+    assert any(
+        step.get('event') == start
+        and step['kind'] == 'detection'
+        and step['link'] == 'A-B'
+        for step in timed.recovery['steps']
+    )
+
+
+def test_recovery_rejects_empty_work_as_cause_even_when_its_batch_changed():
+    doc = model_document(
+        ('A-B', 'B-C', 'C-A'),
+        detection=2,
+        fib=1,
+        horizon=40,
+        demands={'a': {'source': 'A', 'destination': 'B', 'rate': 4}},
+    )
+    doc['domains']['net']['spf_delay'] = 1
+    doc['maintenance'] = {
+        name: {
+            'select': {'nodes': node},
+            'duration': 15,
+            'phases': phases,
+            'windows': [{'start': 5, 'end': 20}],
+        }
+        for name, node, phases in [
+            ('check', 'A', []),
+            ('upgrade', 'B', [{'effect': 'down'}]),
+        ]
+    }
+    doc['questions']['time']['maintenance'] = ['check', 'upgrade']
+    model = n.build_model(doc)
+    request = n.ask(model, 'time')
+    result = run(request, outputs=Outputs(recovery=True, delivery=True))
+    (study,) = result.studies
+    (timed,) = study.runs
+    recovery = timed.recovery
+    assert recovery is not None
+    n.attach(model, request, result)
+    quiet, down = [
+        i for i, row in enumerate(timed.events) if row['kind'] == 'task_start'
+    ]
+    assert timed.events[down]['batch'] == timed.events[quiet]['position']
+    assert timed.events[quiet]['work_effect'] == 'none'
+    steps = tuple(
+        {**step, 'event': quiet}
+        if step.get('event') == down and step['kind'] == 'spf'
+        else step
+        for step in recovery['steps']
+    )
+    assert steps != recovery['steps']
+    corrupted = replace(timed, recovery={**recovery, 'steps': steps})
+    bad = replace(result, studies=(replace(study, runs=(corrupted,)),))
+    with pytest.raises(n.Refused, match='named recovery event must change the network'):
+        n.attach(model, request, bad)

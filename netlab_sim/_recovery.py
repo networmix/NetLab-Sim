@@ -29,6 +29,7 @@ from netlab_sim._runtime.steps import (
     SESSION,
     Cause,
     Step,
+    Steps,
 )
 from netlab_sim._runtime.timeline import (
     Event,
@@ -308,7 +309,7 @@ class Recovery:
 
     def row(self, covered: Fraction) -> dict[str, nm.RecordValue]:
         """The changes within coverage and the steps behind them, causes first."""
-        told = _Told(self.model, self.sim, self.steps.rows)
+        told = _Told(self.model, self.steps)
         # Multiple rounds at an instant can edit the same route. Only the
         # final value at that instant was observable to delivery.
         final = {}
@@ -329,7 +330,7 @@ class Recovery:
                 'instant': _number(instant),
                 'node': self.model.nodes[node],
                 'routes': self._routes(node, routes),
-                **_event(None if cause is None else cause.event),
+                **_event(told.origin(cause, self.model.device_names[node])),
             }
             if (
                 cause is not None
@@ -406,10 +407,15 @@ def _event(event: int | None) -> dict[str, object]:
 class _Told:
     """Recorded steps: each wait and each message that took time, with its cause."""
 
-    def __init__(self, model: ModelNetwork, sim: Simulation, steps: list[Step]) -> None:
-        self.model, self.sim, self.steps = model, sim, steps
+    def __init__(self, model: ModelNetwork, steps: Steps) -> None:
+        self.model, self.tracker, self.steps = model, steps, steps.rows
         self.rows: list[dict[str, object]] = []
         self._last: dict[int, int | None] = {}
+
+    def origin(self, cause: Cause | None, node: str | None) -> int | None:
+        if cause is None or self.tracker.ambiguous(cause.event, node):
+            return None
+        return cause.event
 
     def last(self, step: int) -> int | None:
         """The row that ends with this step, None if nothing before it took time."""
@@ -443,7 +449,9 @@ class _Told:
                 self._carry(step, time, cause) for time, cause in step.joined
             )
             others = tuple(row for row in joined if row not in (None, last))
-            event = None if step.cause is None else step.cause.event
+            event = step.cause.event if step.cause is not None else None
+            if kind in ('spf', 'fib_update', 'bgp_decision', 'controller'):
+                event = self.origin(step.cause, node)
             last = self._add(kind, node, node, step.since, step.time, last, event)
             if step.kind == derive.CARRIER:
                 device, port = step.entity

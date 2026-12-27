@@ -489,8 +489,11 @@ def build_kinds(
                 # Resampling a port does not replace the input that armed its
                 # debounce timer. Keep the start and its cause together.
                 origin = carrier_origins.get(entity)
-                if origin is None or origin[0] != raw_since:
-                    origin = raw_since, steps.here(entity) if raw_since == now else None
+                if origin is None or origin[0] != raw_since or raw != oper.carrier_raw:
+                    origin = (
+                        raw_since,
+                        steps.carrier_origin(entity) if raw_since == now else None,
+                    )
                     carrier_origins[entity] = origin
                 steps.remember_wait(kind.offset, entity, origin)
             return oper.carrier_effective

@@ -7,6 +7,7 @@ carry the step across timers and messages.
 
 from __future__ import annotations
 
+from collections import defaultdict
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -60,6 +61,13 @@ class Steps:
         self._batch: dict[Any, Cause] = {}
         self._external: dict[Any, Cause] = {}
         self._carried: Cause | None = None
+        self._carrier_time: SimTime | None = None
+        self._carriers: dict[Any, Cause] = {}
+        self._source_events: dict[int, SimTime] = {}
+        self._source_groups: dict[tuple[SimTime, int], set[int | None]] = defaultdict(
+            set
+        )
+        self._operation_times: set[SimTime] = set()
         self.components: dict[str, int] = {}
 
     def here(self, entity: Any = None) -> Cause | None:
@@ -88,9 +96,43 @@ class Steps:
                 return None
         return candidates[-1] if candidates else None
 
+    def carrier_origin(self, entity: Any) -> Cause | None:
+        """Only a change of this port can arm its carrier timer."""
+        if self._carrier_time != self._clock():
+            return self.here(entity)
+        return self._carriers.get(entity)
+
+    def ambiguous(self, event: int | None, entity: Any) -> bool:
+        at = self._source_events.get(event) if event is not None else None
+        component = self.components.get(_device(entity))
+        if at is None or component is None or at not in self._operation_times:
+            return False
+        return len(self._source_groups.get((at, component), ())) > 1
+
     @contextmanager
-    def external(self, events: dict[Any, Cause]) -> Iterator[None]:
+    def external(
+        self,
+        events: dict[Any, Cause],
+        carriers: dict[Any, Cause] | None = None,
+        *,
+        operation: bool = False,
+    ) -> Iterator[None]:
         before, self._external = self._external, events
+        if carriers is not None:
+            now = self._clock()
+            if self._carrier_time != now:
+                self._carrier_time = now
+                self._carriers.clear()
+            self._carriers.update(carriers)
+            if operation:
+                self._operation_times.add(now)
+            for sources in (events, carriers):
+                for entity, cause in sources.items():
+                    component = self.components.get(_device(entity))
+                    if component is not None:
+                        self._source_groups[now, component].add(cause.event)
+                        if cause.event is not None:
+                            self._source_events[cause.event] = now
         try:
             yield
         finally:

@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections import defaultdict
 from collections.abc import Iterable, Iterator
 from copy import copy
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from fractions import Fraction
 from heapq import heapify, heappop, heappush
 from ipaddress import IPv4Address, IPv6Address
@@ -119,6 +119,7 @@ class Event:
     phase: int | None = None
     breaches: tuple[dict[str, nm.RecordValue], ...] = ()
     details: dict | None = None
+    work_effect: str | None = None
 
 
 def _place(model: nm.Model, kind: str, row: int, field: str) -> nm.Place:
@@ -1384,6 +1385,8 @@ class Schedule:
         wires = set(old.links) ^ set(new.links) | (
             set(old.drop_links) ^ set(new.drop_links)
         )
+        disabled = set(old.nodes) & set(new.nodes)
+        unavailable = set(old.links) & set(new.links)
         edges = set(old.edges) ^ set(new.edges) | (
             set(old.drop_edges) ^ set(new.drop_edges)
         )
@@ -1410,13 +1413,68 @@ class Schedule:
             (self.model.device_names[sender], wire.port)
             for row, wire in self.model.wires.items()
             for sender in (wire.a, wire.b)
-            if row in wires
-            or (row, sender) in edges
-            or down_nodes.intersection((wire.a, wire.b))
+            if down_nodes.intersection((wire.a, wire.b))
+            or (
+                row not in unavailable
+                and disabled.isdisjoint((wire.a, wire.b))
+                and (row in wires or (row, sender) in edges)
+            )
         }
-        entities: set[object] = {self.model.device_names[node] for node in nodes}
+        entities: set[object] = {
+            self.model.device_names[node] for node in nodes - disabled
+        }
         entities.update(ports)
         return entities
+
+    def _operation_carriers(
+        self, before: nm.EffectiveTimeCase, after: nm.EffectiveTimeCase
+    ) -> set[object]:
+        old, new = before.failures, after.failures
+        old_nodes, new_nodes = set(old.nodes), set(new.nodes)
+        old_wires, new_wires = set(old.links), set(new.links)
+        nodes = old_nodes ^ new_nodes
+        wires = old_wires ^ new_wires
+        return {
+            (self.model.device_names[node], wire.port)
+            for row, wire in self.model.wires.items()
+            if row in wires or nodes.intersection((wire.a, wire.b))
+            for node, peer in ((wire.a, wire.b), (wire.b, wire.a))
+            if node not in new_nodes
+            and (
+                (row in old_wires or peer in old_nodes)
+                != (row in new_wires or peer in new_nodes)
+                or (node in old_nodes and (row in new_wires or peer in new_nodes))
+            )
+        }
+
+    def _without_operation(
+        self, event: Event, before: nm.EffectiveTimeCase, after: nm.EffectiveTimeCase
+    ) -> nm.EffectiveTimeCase:
+        identity = cast(dict, event.element)['task']
+        previous = tuple(
+            (task, phase) for task, phase in before.tasks if task.identity == identity
+        )
+        other = tuple(
+            (task, phase) for task, phase in after.tasks if task.identity != identity
+        )
+        capacities = dict(after.capacities)
+        if event.kind == 'task_end' and 'capacity' in (event.details or {}).get(
+            'set', {}
+        ):
+            for task, _ in previous:
+                assert task.target is not None
+                row = self.model.time.targets[task.target].row
+                earlier = dict(before.capacities)
+                if row in earlier:
+                    capacities[row] = earlier[row]
+                else:
+                    capacities.pop(row, None)
+        return self.resolver.resolve(
+            after.causes,
+            tasks=(*other, *previous),
+            drains=after.reactions,
+            capacities=capacities.items(),
+        )
 
     def _operation_sources(
         self,
@@ -1424,66 +1482,64 @@ class Schedule:
         stop: int,
         before: nm.EffectiveTimeCase,
         after: nm.EffectiveTimeCase,
-    ) -> dict[object, Cause]:
-        if first == stop or before == after:
-            return {}
+        diff: dict[str, object] | None = None,
+    ) -> tuple[dict[object, Cause], dict[object, Cause]]:
+        if first == stop:
+            return {}, {}
+        if diff is None:
+            diff = self.model.case_change(before, after)
+        if before.capacities == after.capacities and not diff:
+            for index in range(first, stop):
+                self.events[index] = replace(self.events[index], work_effect='none')
+            return {}, {}
         entities = self._operation_entities(before, after)
-        if stop == first + 1:
-            return {key: Cause(event=first) for key in entities}
-
-        # A batch applies once. Undo each member against that same final case
-        # so independent tasks get their own cause and shared inputs stay ambiguous.
-        candidates: dict[object, list[int]] = defaultdict(list)
+        carriers = self._operation_carriers(before, after)
+        sources: dict[object, list[int]] = defaultdict(list)
+        observations: dict[object, list[int]] = defaultdict(list)
         for index in range(first, stop):
             event = self.events[index]
-            identity = cast(dict, event.element)['task']
-            previous = tuple(
-                (task, phase)
-                for task, phase in before.tasks
-                if task.identity == identity
+            if stop == first + 1:
+                changed, observed = entities, carriers
+            elif entities or carriers:
+                # A batch applies once. Undo each member against that same
+                # final case to find what the individual action changed.
+                without = self._without_operation(event, before, after)
+                changed = entities & self._operation_entities(without, after)
+                observed = carriers & self._operation_carriers(without, after)
+            else:
+                changed, observed = set(), set()
+            self.events[index] = replace(
+                event,
+                work_effect='carrier' if observed else 'network' if changed else 'none',
             )
-            other = tuple(
-                (task, phase)
-                for task, phase in after.tasks
-                if task.identity != identity
-            )
-            capacities = dict(after.capacities)
-            if event.kind == 'task_end' and 'capacity' in (event.details or {}).get(
-                'set', {}
-            ):
-                for task, _ in previous:
-                    assert task.target is not None
-                    row = self.model.time.targets[task.target].row
-                    earlier = dict(before.capacities)
-                    if row in earlier:
-                        capacities[row] = earlier[row]
-                    else:
-                        capacities.pop(row, None)
-            without = self.resolver.resolve(
-                after.causes,
-                tasks=(*other, *previous),
-                drains=after.reactions,
-                capacities=capacities.items(),
-            )
-            for key in entities & self._operation_entities(without, after):
-                candidates[key].append(index)
-        return {
-            key: Cause(
-                event=options[0] if len(options := candidates[key]) == 1 else None
-            )
-            for key in entities
-        }
+            for key in changed:
+                sources[key].append(index)
+            for key in observed:
+                observations[key].append(index)
+
+        def origins(
+            keys: set[object], candidates: dict[object, list[int]]
+        ) -> dict[object, Cause]:
+            return {
+                key: Cause(
+                    event=options[0] if len(options := candidates[key]) == 1 else None
+                )
+                for key in keys
+            }
+
+        return origins(entities, sources), origins(carriers, observations)
 
     def _apply_operation(
         self, before: nm.EffectiveTimeCase, diff: dict[str, object], first: int
     ) -> None:
+        sources, carriers = self._operation_sources(
+            first, len(self.events), before, self.case, diff
+        )
         steps = self.sim.steps
         if steps is None:
             self._apply(before, diff)
         else:
-            with steps.external(
-                self._operation_sources(first, len(self.events), before, self.case)
-            ):
+            with steps.external(sources, carriers, operation=bool(sources or carriers)):
                 self._apply(before, diff)
 
     def _change_rows(self, instant, subjects, diff) -> None:
@@ -1810,7 +1866,7 @@ class Schedule:
             self.changes.work('faults', wake)
 
     def _fault_sources(
-        self, start: int, before: nm.EffectiveTimeCase
+        self, start: int, before: nm.EffectiveTimeCase, *, carrier_only: bool = False
     ) -> dict[object, Cause]:
         """Bind newly reported physical faults to their actual router ports."""
         by_element: dict[tuple[tuple[str, str | tuple[str, str]], ...], list[int]] = {}
@@ -1821,12 +1877,15 @@ class Schedule:
         for index, event in enumerate(self.events[start:], start):
             if event.kind in ('failed', 'repaired', 'outage_start', 'outage_end'):
                 element = cast(dict[str, str | tuple[str, str]], event.element)
-                by_element.setdefault(tuple(sorted(element.items())), []).append(index)
                 cause = (
                     cast(dict, cast(dict, event.cause)['cause'])
                     if event.kind.startswith('outage_')
                     else {'element': element, 'effect': 'down', 'failure': event.cause}
                 )
+                if not carrier_only or cause['effect'] == 'down':
+                    by_element.setdefault(tuple(sorted(element.items())), []).append(
+                        index
+                    )
                 if cause['effect'] != 'down':
                     continue
                 if event.kind in ('failed', 'outage_start'):
@@ -1905,11 +1964,13 @@ class Schedule:
         first_end = len(self.events)
         batch = self.changes.take(instant, self._finish if ops is not None else None)
         steps = self.sim.steps
-        end_sources = (
-            self._operation_sources(first_end, len(self.events), before, self.case)
-            if steps is not None
-            else {}
+        stops = first_end
+        while stops < len(self.events) and self.events[stops].kind == 'task_end':
+            stops += 1
+        end_sources, end_carriers = self._operation_sources(
+            first_end, stops, before, self.case
         )
+        after_ends = self.case
         flows = None
         if batch.offers is not None:
             current = self.model.split_amounts(batch.offers.amounts(instant))
@@ -1923,11 +1984,24 @@ class Schedule:
         # Keep individual observations but commit the final inputs together.
         if finished:
             diff = self.model.case_change(before, self.case)
-        if steps is not None and (batch.faults or end_sources):
+        if steps is not None and (batch.faults or end_sources or end_carriers):
             sources = self._fault_sources(first_fault, before) if batch.faults else {}
             for key, cause in end_sources.items():
                 sources[key] = Cause() if key in sources else cause
-            with steps.external(sources):
+            carriers = None
+            if ops is not None:
+                carriers = end_carriers
+                if batch.faults:
+                    changed = self._operation_carriers(after_ends, self.case)
+                    fault_carriers = self._fault_sources(
+                        first_fault, after_ends, carrier_only=True
+                    )
+                    carriers.update(
+                        {key: fault_carriers.get(key, Cause()) for key in changed}
+                    )
+            with steps.external(
+                sources, carriers, operation=bool(end_sources or end_carriers)
+            ):
                 self._apply(before, diff, flows)
         else:
             self._apply(before, diff, flows)

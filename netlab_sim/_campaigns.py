@@ -43,6 +43,7 @@ class Campaigns:
         self.owner = {}
         self.entry = {}
         self.patches = {}
+        self.requesters: dict[tuple[int, int], set[int]] = {}
         self.paused = {}
         self.priority = {}
 
@@ -180,6 +181,7 @@ class Campaigns:
         self.paused.clear()
         self.priority.clear()
         self.proposed.clear()
+        self.requesters.clear()
         wanted = {}
         for pair in self.initial:
             route = self._route(pair, values[pair])
@@ -205,6 +207,7 @@ class Campaigns:
                 continue
             self.proposed[pair] = history
             wanted.setdefault(key, []).append((pair, value))
+            self.requesters.setdefault(key, set()).add(k)
             start = self.specs[k].start
             earlier = self.priority.get(key)
             if earlier is None or start < earlier[0]:
