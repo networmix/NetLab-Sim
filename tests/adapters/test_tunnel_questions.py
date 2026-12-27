@@ -667,8 +667,16 @@ def test_each_head_records_its_own_installation_in_one_cycle():
     assert volumes(run) == {'one': 20 * 25, 'two': 20 * 32}
     assert installed(run) == [(1, 32, ['A-C C-D', 'E-G G-H'])]
     assert recorded_installs(run) == [
-        ('A', 25, {'cycle': 1, 'read': 20, 'ready': 22}),
-        ('E', 32, {'cycle': 1, 'read': 20, 'ready': 22}),
+        (
+            'A',
+            25,
+            {'cycle': 1, 'read': 20, 'ready': 22, 'events': {'first': 0, 'last': 0}},
+        ),
+        (
+            'E',
+            32,
+            {'cycle': 1, 'read': 20, 'ready': 22, 'events': {'first': 0, 'last': 0}},
+        ),
     ]
 
 
@@ -686,8 +694,16 @@ def test_installation_in_a_pending_table_can_coincide_with_a_later_answer():
     assert volumes(run) == {'one': 20 * (42 - 27), 'two': 20 * 42}
     assert installed(run) == [(1, 42, ['E-G G-H']), (2, 42, ['A-C C-D'])]
     assert recorded_installs(run) == [
-        ('A', 42, {'cycle': 2, 'read': 40, 'ready': 42}),
-        ('E', 42, {'cycle': 1, 'read': 20, 'ready': 22}),
+        (
+            'A',
+            42,
+            {'cycle': 2, 'read': 40, 'ready': 42, 'events': {'first': 27, 'last': 27}},
+        ),
+        (
+            'E',
+            42,
+            {'cycle': 1, 'read': 20, 'ready': 22, 'events': {'first': 0, 'last': 0}},
+        ),
     ]
 
 

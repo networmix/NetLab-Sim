@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections import defaultdict
 from collections.abc import Callable, Iterable, Iterator, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from fractions import Fraction
 from typing import TYPE_CHECKING
 
@@ -71,6 +71,7 @@ class ControllerAnswer:
     cycle: int
     read: Fraction
     ready: Fraction
+    events: tuple[Fraction, Fraction] | None = None
 
 
 @dataclass(slots=True, eq=False)
@@ -79,10 +80,40 @@ class _Cycle:
     groups: dict[int, tuple[nm.Tunnel, ...]]
     removed: list[nm.Tunnel] = field(default_factory=list)
     added: list[nm.Tunnel] = field(default_factory=list)
+    preceding: dict[int, dict[tuple[str, int, int], tuple[Fraction, Fraction]]] = field(
+        default_factory=dict
+    )
+
+    def at_head(self, head: int) -> ControllerAnswer:
+        prior = self.preceding.get(head)
+        current = self.answer.events
+        if not prior:
+            return self.answer
+        first = min(times[0] for times in prior.values())
+        last = max(times[1] for times in prior.values())
+        events = (
+            (first, last) if current is None else (min(first, current[0]), current[1])
+        )
+        return replace(self.answer, events=events)
 
 
 _Reading = tuple[tuple[nm.TopologyEdge, ...], tuple[nm.TunnelOffer, ...]]
 """The topology and the offers of a `ControllerRequest`."""
+
+_Signal = tuple[str, int, int] | tuple[str, str, int, int]
+_Value = int | Fraction | tuple[tuple[int, int | Fraction], ...]
+
+
+def _placement_reading(reading: _Reading) -> dict[_Signal, _Value]:
+    topology, offers = reading
+    values: dict[_Signal, _Value] = {
+        ('load', edge.link, edge.from_): edge.loads for edge in topology
+    }
+    values.update(
+        (('offer', offer.mesh, offer.head, offer.tail), offer.rate) for offer in offers
+    )
+    return values
+
 
 _Joint = tuple[int, int, tuple[int, ...]]
 """A router in the middle of a long path, the tail and the links that remain."""
@@ -154,6 +185,8 @@ class TunnelControl:
         self._installations: (
             dict[int, dict[tuple[str, int], ControllerAnswer]] | None
         ) = None
+        self._network_inputs: dict[_Signal, tuple[_Value, Fraction]] = {}
+        self._placement_before: dict[_Signal, _Value] | None = None
         if settled is not None:
             self.known, self.colors = settled.known, settled.colors
             self.answer = dict(settled.groups)
@@ -257,17 +290,148 @@ class TunnelControl:
         )
         return tuple(topology), offers
 
-    def _ask(self, cycle: int, time: Fraction) -> None:
+    def network_changed(
+        self, before: nm.EffectiveTimeCase, after: nm.EffectiveTimeCase
+    ) -> None:
+        """Keep the physical event time until its carrier is visible to a read."""
+        if self._installations is None:
+            return
+        at = self.model.offset(self.sim.env.now)
+        model = self.model
+        old_down, new_down = model.links_down(before), model.links_down(after)
+        old_excluded, new_excluded = before.drains.exclude, after.drains.exclude
+        old_metrics, new_metrics = (
+            {(row, node): metric for row, node, metric in case.drains.metric}
+            for case in (before, after)
+        )
+        for row, wire in model.wires.items():
+            directions = ((row, wire.a), (row, wire.b))
+            for direction, ((link, node), base) in enumerate(
+                zip(directions, wire.metrics, strict=True)
+            ):
+                if not wire.present & (1 << direction):
+                    continue
+                old_up = row not in old_down and not self._excluded(
+                    old_excluded, link, node
+                )
+                new_up = row not in new_down and not self._excluded(
+                    new_excluded, link, node
+                )
+                if old_up != new_up:
+                    self._network_inputs['up', link, node] = int(new_up), at
+                old = old_metrics.get((link, node), base)
+                new = new_metrics.get((link, node), base)
+                if model.open_r:
+                    peer = wire.b if node == wire.a else wire.a
+                    peer_base = wire.metrics[1 - direction]
+                    old = max(old, old_metrics.get((link, peer), peer_base))
+                    new = max(new, new_metrics.get((link, peer), peer_base))
+                if old != new:
+                    self._network_inputs['metric', link, node] = new, at
+        if (
+            before.capacities != after.capacities
+            or before.failures.circuits != after.failures.circuits
+        ):
+            old_caps, new_caps = (
+                nm.case_capacities(
+                    model.request.model,
+                    model.request.network,
+                    case.failures.circuits,
+                    case.capacities,
+                )
+                for case in (before, after)
+            )
+            for row in old_caps.keys() | new_caps.keys():
+                if row not in model.wires:
+                    continue
+                wire = model.wires[row]
+                base = _exact(wire.capacity * model.q)
+                old = (
+                    _exact(
+                        model._capacity(row, tuple(map(Fraction, old_caps[row])))
+                        * model.q
+                    )
+                    if row in old_caps
+                    else base
+                )
+                new = (
+                    _exact(
+                        model._capacity(row, tuple(map(Fraction, new_caps[row])))
+                        * model.q
+                    )
+                    if row in new_caps
+                    else base
+                )
+                if old != new:
+                    for node in (wire.a, wire.b):
+                        self._network_inputs['capacity', row, node] = new, at
+        if self._placement_before is None and (
+            before.drains != after.drains
+            or any(
+                getattr(before.failures, field) != getattr(after.failures, field)
+                for field in ('drop_nodes', 'drop_links', 'drop_edges')
+            )
+        ):
+            self._placement_before = _placement_reading(self._read())
+
+    @staticmethod
+    def _excluded(targets: nm.ActionTargets, link: int, node: int) -> bool:
+        return (
+            node in targets.nodes
+            or link in targets.links
+            or (link, node) in targets.edges
+        )
+
+    def _placement_changed(self) -> None:
+        before, self._placement_before = self._placement_before, None
+        if before is None:
+            return
+        after = _placement_reading(self._read())
+        at = self.model.offset(self.sim.env.now)
+        for key in before.keys() & after.keys():
+            if before[key] != after[key]:
+                self._network_inputs[key] = after[key], at
+
+    @staticmethod
+    def _signals(reading: _Reading) -> dict[_Signal, _Value]:
+        values = _placement_reading(reading)
+        for edge in reading[0]:
+            values['up', edge.link, edge.from_] = 1
+            values['metric', edge.link, edge.from_] = edge.metric
+            values['capacity', edge.link, edge.from_] = edge.capacity
+        return values
+
+    def _observed(self, inputs: _Reading) -> tuple[Fraction, Fraction] | None:
+        """Events that became visible in the inputs of this read."""
+        if not self._network_inputs:
+            return None
+        assert self.known is not None
+        old, new = self._signals(self.known), self._signals(inputs)
+        seen: set[Fraction] = set()
+        for key, (expected, at) in tuple(self._network_inputs.items()):
+            default = 0 if key[0] == 'up' else None
+            if new.get(key, default) == expected:
+                del self._network_inputs[key]
+                if old.get(key, default) != expected:
+                    seen.add(at)
+            elif key[0] in ('load', 'offer'):
+                # The intervening placement changed again before it was read.
+                del self._network_inputs[key]
+        return (min(seen), max(seen)) if seen else None
+
+    def _ask(self, cycle: int, time: Fraction) -> tuple[Fraction, Fraction] | None:
         """Take a reading. Without news the previous answer stands."""
         inputs = self._read()
+        observed = self._observed(inputs)
         if inputs == self.known:
-            return
+            return None
         try:
             answer = self.controller(ControllerRequest(cycle, time, *inputs))
         except Exception as error:
             raise CallbackError(error) from error
         self.answer = self._checked(answer, *inputs)
         self.known = inputs
+        return observed
 
     def _checked(
         self,
@@ -375,14 +539,15 @@ class TunnelControl:
 
         Return the cycles that no router has still to install.
         """
+        self._placement_changed()
         for cycle in self.due:
             at = self.model.offset(self.sim.env.now)
-            self._ask(cycle, at)
+            events = self._ask(cycle, at)
             if self.answer != self.planned:
                 self.planned = dict(self.answer)
                 self.scheduled += 1
                 ready = at + Fraction(self.clock.delay)
-                work = _Cycle(ControllerAnswer(cycle, at, ready), self.answer)
+                work = _Cycle(ControllerAnswer(cycle, at, ready, events), self.answer)
                 self.sim.at(
                     self.model.seconds(ready),
                     lambda work=work: self._arrive(work),
@@ -395,6 +560,8 @@ class TunnelControl:
             if all(map(self._continues, self._used_joints({head: tunnels}))):
                 # The next table has the new groups in place of any given before.
                 del self.wanted[head]
+                if head in self.given:
+                    self._retain(head, self.given[head][0], work)
                 self.given[head] = work, self._give(head, tunnels)
         self._check()
         self._settle()
@@ -429,6 +596,8 @@ class TunnelControl:
                 head not in self.wanted
                 or self.wanted[head].groups.get(head, ()) != tunnels
             ):
+                if head in self.wanted:
+                    self._retain(head, self.wanted[head], work)
                 self.wanted[head] = work
         # A table that is ready at this very instant may have just been
         # installed. It has the groups given before, so look before they change.
@@ -436,6 +605,31 @@ class TunnelControl:
         self._drop_joints()
         self._add_joints({head: work.groups.get(head, ()) for head in self.wanted})
         self._check()
+
+    def _retain(self, head: int, prior: _Cycle, work: _Cycle) -> None:
+        """Keep the cause of an unwritten change that survives in the new answer."""
+        preceding = prior.preceding.get(head, {})
+        if prior.answer.events is None and not preceding:
+            return
+
+        def by_lsp(
+            tunnels: tuple[nm.Tunnel, ...],
+        ) -> dict[tuple[str, int, int], tuple[int, ...]]:
+            return {
+                (tunnel.mesh, tunnel.tail, lsp): tunnel.links
+                for tunnel in tunnels
+                for lsp in tunnel.lsps
+            }
+
+        installed = by_lsp(self.installed.get(head, ()))
+        earlier = by_lsp(prior.groups.get(head, ()))
+        latest = by_lsp(work.groups.get(head, ()))
+        for target in earlier.keys() | installed.keys():
+            if earlier.get(target) == latest.get(target) != installed.get(target):
+                events = preceding.get(target, prior.answer.events)
+                if events is not None:
+                    pending = work.preceding.setdefault(head, {})
+                    pending[target] = min(pending.get(target, events), events)
 
     def _settle(self) -> None:
         """Note the heads whose tables now have the groups given to them."""
@@ -457,7 +651,7 @@ class TunnelControl:
                 ):
                     by_target = self._installations.setdefault(head, {})
                     for tunnel in (*removed, *added):
-                        by_target[tunnel.mesh, tunnel.tail] = work.answer
+                        by_target[tunnel.mesh, tunnel.tail] = work.at_head(head)
                 self._set(self.installed, head, new)
 
     def _has(self, router: int, epoch: int) -> bool:

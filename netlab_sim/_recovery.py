@@ -337,6 +337,12 @@ class Recovery:
                     'cycle': cause.cycle,
                     'read': _number(cause.read),
                     'ready': _number(cause.ready),
+                    'events': {}
+                    if cause.events is None
+                    else {
+                        'first': _number(cause.events[0]),
+                        'last': _number(cause.events[1]),
+                    },
                 }
             else:
                 change.update(_event(told.origin(cause, self.model.device_names[node])))

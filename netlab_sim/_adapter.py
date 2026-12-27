@@ -1379,6 +1379,8 @@ class Schedule:
         # A nominal change is recorded by task_end.set. It can change
         # placement even when the fault and drain sets are identical.
         if diff or before.capacities != self.case.capacities:
+            if self.tunnels is not None:
+                self.tunnels.network_changed(before, self.case)
             self.model.forget(
                 set(before.failures.nodes).difference(self.case.failures.nodes),
                 self.sim,
