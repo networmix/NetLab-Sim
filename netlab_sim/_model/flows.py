@@ -271,6 +271,22 @@ class DemandResult:
         return math.fsum(rate for _, _, rate in self.drops)
 
 
+class _Inputs(NamedTuple):
+    """What a placement reads apart from the routers that its traffic visits."""
+
+    sizes: dict[str, int]
+    """Whole units of the demands that send, by id."""
+    demands: PMap[str, Demand]
+    routing_domains: Any
+    srv6_consumers: Any
+    lsp_units: LspUnits | None
+
+    def same(self, other: _Inputs) -> bool:
+        return self.sizes == other.sizes and all(
+            a is b for a, b in zip(self[1:], other[1:], strict=True)
+        )
+
+
 @record
 class PlacementReport:
     version: int
@@ -296,6 +312,7 @@ class PlacementReport:
     """Per-device dependency tokens the cached classes were computed against."""
     delivered_total: float = 0.0
     dropped_by_reason: PMap[str, float] = field(default_factory=empty_pmap)
+    inputs: _Inputs | None = field(default=None, repr=False)
 
     # -- views ----------------------------------------------------------------
 
@@ -1870,6 +1887,25 @@ def derive_placement(
         if d.mode == FLUID:
             groups[class_key(d)].append(d)
 
+    inputs = _Inputs(
+        sizes, state.demands, state.routing_domains, state.srv6_consumers, lsp_units
+    )
+    if (
+        previous is not None
+        and previous.inputs is not None
+        and previous.inputs.same(inputs)
+        and (previous.admission, previous.q) == (admission, quantum)
+        and previous.capacity == FloatArray.from_iterable(caps)
+        and previous.edge_links == PMap(sorted(edge_links.items()))
+        # Tokens cover the walks of classes, not those of microflows.
+        and all(d.mode == FLUID for d in active)
+        and all(
+            device in state.devices and token.same(dep_token(state, device))
+            for device, token in previous.deps.items()
+        )
+    ):
+        return state
+
     expanded: dict[tuple, dict[_Vertex, _Decision]] = {}
     """By class, and whether LSPs with the same segments are apart."""
     plans: dict[tuple, _Plan] = {}
@@ -2215,6 +2251,7 @@ def derive_placement(
         PMap(sorted(tokens.items())),
         float(delivered_total * quantum),
         PMap((reason, float(r * quantum)) for reason, r in sorted(by_reason.items())),
+        inputs,
     )
     return _publish(state, report)
 
@@ -2229,7 +2266,10 @@ def _publish(state: NetworkState, report: PlacementReport) -> NetworkState:
         return dataclasses.replace(
             state,
             placement=dataclasses.replace(
-                previous, classes=report.classes, deps=report.deps
+                previous,
+                classes=report.classes,
+                deps=report.deps,
+                inputs=report.inputs,
             ),
         )
     return dataclasses.replace(state, placement=report)
@@ -2281,6 +2321,8 @@ class ProfilePlacements:
 
 
 def _same_cache(a: PlacementReport, b: PlacementReport) -> bool:
+    if a.inputs is None or b.inputs is None or not a.inputs.same(b.inputs):
+        return False
     if len(a.classes) != len(b.classes) or len(a.deps) != len(b.deps):
         return False
     if diff_pmap(a.classes, b.classes, by_identity=True):

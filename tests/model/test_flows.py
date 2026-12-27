@@ -360,6 +360,41 @@ class TestLossAttributionAndReuse:
         assert third is second
 
 
+def test_a_placement_stands_while_nothing_it_reads_changes(monkeypatch):
+    net, R = build_diamond()
+    net.add_demand('d1', 'R1', '10.0.0.4', 100e6)
+    net.converge()
+    first, walks = net.placement, []
+    walk = flows.walk_class
+    monkeypatch.setattr(
+        flows, 'walk_class', lambda *a, **k: walks.append(1) or walk(*a, **k)
+    )
+    plan = flows._plan
+    monkeypatch.setattr(
+        flows, '_plan', lambda *a, **k: walks.append(1) or plan(*a, **k)
+    )
+    net.place()
+    assert net.placement is first and not walks
+
+    # Each of these reaches the placement by another way: a demand, a link on
+    # the path, a source that is off.
+    net.remove_demand('d1')
+    net.add_demand('d1', 'R1', '10.0.0.4', 50e6)
+    net.converge()
+    assert net.placement.demands['d1'].delivered == pytest.approx(50e6)
+    R['R1'].interface('eth3').configure(admin=AdminState.DOWN)
+    net.converge()
+    assert walks
+    before = net.placement
+    R['R1'].configure(enabled=False)
+    net.converge()
+    assert net.placement is not before
+    assert net.placement.demands['d1'].excused == pytest.approx(50e6)
+    R['R1'].configure(enabled=True)
+    net.converge()
+    assert net.placement.demands['d1'].excused == 0
+
+
 class TestScc:
     @staticmethod
     def _reference(nodes, succ):
