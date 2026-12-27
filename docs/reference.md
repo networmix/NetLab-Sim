@@ -27,6 +27,12 @@ optional arguments are:
 | `controller` | The callback that places the [tunnels of a mesh](#tunnels-and-their-controller) |
 | `baseline_iterations`, `event_budget` | Limits on the [preparation and the length of a run](#coverage-and-convergence) |
 
+`netlab_sim.frontend.check_request(request, *, gate=None, controller=None)`
+checks a bound time question before it is saved or run for measurements.
+It advances the same events as `run` so it can report a refusal caused by
+transient forwarding. It returns `None` on success. Use `run` to get
+measurements, including whether forwarding settled within the horizon.
+
 Every run starts from the settled network of the model. At time zero it applies
 its failure case, and from then on outages, random failures, maintenance and
 changes in demand take effect on one clock. NetLab-Model draws all random values

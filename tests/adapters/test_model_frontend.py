@@ -804,7 +804,7 @@ def test_only_a_group_of_refusals_becomes_a_refusal(monkeypatch):
     refused = ExceptionGroup('inner', [n.Refused([first]), n.Refused([second])])
     raised = ExceptionGroup('outer', [n.Refused([first]), refused])
 
-    def fail(*args):
+    def fail(*args, **kwargs):
         raise raised
 
     monkeypatch.setattr('netlab_sim.frontend._run_one', fail)
@@ -1345,6 +1345,7 @@ def test_the_frontend_exports_public_names():
         'ControllerRequest',
         'GateRequest',
         'Outputs',
+        'check_request',
         'open_r_timers',
         'run',
     ]

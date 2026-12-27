@@ -41,7 +41,14 @@ from netlab_sim._runtime.simulation import BudgetExceeded
 from netlab_sim._runtime.timeline import FibEvent
 from netlab_sim._tunnels import Controller, ControllerRequest, TunnelControl
 
-__all__ = ['ControllerRequest', 'GateRequest', 'Outputs', 'open_r_timers', 'run']
+__all__ = [
+    'ControllerRequest',
+    'GateRequest',
+    'Outputs',
+    'check_request',
+    'open_r_timers',
+    'run',
+]
 
 
 def open_r_timers(request: nm.Request, domain: int) -> dict[str, nm.Number]:
@@ -78,6 +85,30 @@ def open_r_timers(request: nm.Request, domain: int) -> dict[str, nm.Number]:
             'debounce_max',
         )
     }
+
+
+def check_request(
+    request: nm.Request,
+    *,
+    gate: Gate | None = None,
+    controller: Controller | None = None,
+) -> None:
+    """Raise the same refusals as `run` without publishing an answer.
+
+    The check binds the request and advances its clock through the requested
+    observation window. Some refusals, such as a missing local-repair choice
+    or an overload with controlled admission, depend on the transient paths.
+    A run may complete this check and still report an unsettled window.
+    """
+    _run(
+        request,
+        Outputs(),
+        gate,
+        controller,
+        None,
+        derive.DEFAULT_CONVERGENCE_ITERATIONS,
+        check_only=True,
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -204,22 +235,41 @@ def run(
     check `covered` of the run before reading its measurements as those of the
     whole horizon.
     """
-    _require_model_version()
-    if request.solver != 'netlab-sim' or request.time is None:
-        raise ValueError('run expects a NetLab-Sim time request')
     if outputs is None:
         outputs = Outputs()
     elif not isinstance(outputs, Outputs):
         raise ValueError(f'outputs: expected Outputs, got {outputs!r}')
     if type(baseline_iterations) is not int or baseline_iterations < 1:
         raise ValueError('baseline_iterations must be a positive integer')
+    result = _run(request, outputs, gate, controller, event_budget, baseline_iterations)
+    assert result is not None
+    return result
+
+
+def _run(
+    request: nm.Request,
+    outputs: Outputs,
+    gate: Gate | None,
+    controller: Controller | None,
+    event_budget: int | None,
+    baseline_iterations: int,
+    *,
+    check_only: bool = False,
+) -> nm.Result[nm.TimeStudy] | None:
+    _require_model_version()
+    if request.solver != 'netlab-sim' or request.time is None:
+        raise ValueError('run expects a NetLab-Sim time request')
     require_gate(request, gate)
     controller = require_controller(request, controller)
     adapter = ModelNetwork(request)
     scopes = request.network.bind_loads(outputs.loads)
     time = request.time
-    digest = nm.view_digest(request.model)
-    document = 'sha256:' + sha256(nm.write_model(request.model).encode()).hexdigest()
+    digest = '' if check_only else nm.view_digest(request.model)
+    document = (
+        ''
+        if check_only
+        else 'sha256:' + sha256(nm.write_model(request.model).encode()).hexdigest()
+    )
     horizon = adapter.seconds(time.horizon)
     captures: dict[Fraction, Fraction] = {}
     for i, instant in enumerate(outputs.tables_at):
@@ -299,15 +349,18 @@ def run(
                     collector,
                     timeline,
                     (study_index, run_index),
+                    check_only=check_only,
                 )
                 if collector is not None and collector.exceeded:
                     limit_context = context
                     collector = None
                     scopes = None
-                runs.append(row)
-                carried_rows.append(carried)
-            studies.append(nm.TimeStudy(tuple(runs), records=records))
-            terminal_loads.append(tuple(carried_rows))
+                if row is not None:
+                    runs.append(row)
+                    carried_rows.append(carried)
+            if not check_only:
+                studies.append(nm.TimeStudy(tuple(runs), records=records))
+                terminal_loads.append(tuple(carried_rows))
     except CallbackError as error:
         callback_error = error.original
     except ControlledAdmissionBinds as error:
@@ -325,6 +378,8 @@ def run(
         refusals = dict.fromkeys(row for error in refused for row in error.refusals)
         raise nm.Refused(tuple(refusals)) from None
     else:
+        if check_only:
+            return None
         limit = None
         if limit_context is not None:
             limit = nm.LoadSizeLimit(
@@ -457,7 +512,9 @@ def _run_one(
     collector: LoadCollector | None,
     timeline: nm.DemandTimeline | None,
     indices: tuple[int, int],
-) -> tuple[nm.TimeRunResult, tuple[tuple[_Direction, nm.RecordValue], ...]]:
+    *,
+    check_only: bool = False,
+) -> tuple[nm.TimeRunResult | None, tuple[tuple[_Direction, nm.RecordValue], ...]]:
     """Return one run's time tables and the last covered interval's loads."""
     scheduler = None
     stop_reason: nm.RecordValue | None = None
@@ -535,12 +592,14 @@ def _run_one(
         )
     except derive.ConvergenceLimit as error:
         stop_reason = str(error)
-        return result('incomplete_baseline', Fraction(0)), ()
+        return (None if check_only else result('incomplete_baseline', Fraction(0))), ()
     tunnels = None if controller is None else TunnelControl(model, sim, controller)
     if agents or tunnels is not None:
         stop_reason = _warm_up(sim, tunnels, 'Open/R' if model.open_r else 'BGP')
         if stop_reason is not None:
-            return result('incomplete_baseline', Fraction(0)), ()
+            return (
+                None if check_only else result('incomplete_baseline', Fraction(0))
+            ), ()
     model.require_routing_timers(sim)
     scheduler = model.schedule(sim, timed, state, gate, tunnels, indices)
     if timeline is not None:
@@ -572,7 +631,7 @@ def _run_one(
 
     def measure_ordinary(start: SimTime, end: SimTime) -> None:
         nonlocal peak
-        if end <= start:
+        if check_only or end <= start:
             return
         assert report is not None
         a = model.offset(start)
@@ -698,6 +757,9 @@ def _run_one(
             assert report is not None and current_report is not None
             model.check_repair(sim.state, current_report, tunnels)
             model.check_weights(sim.state, instant, cases, timed.case)
+            if check_only:
+                interval_state, report = sim.state, current_report
+                continue
             placement_changed = previous.placement is not current_report
             if placement_changed or scheduler.changed_at == instant:
                 measure(start, instant)
@@ -723,6 +785,8 @@ def _run_one(
         if next_capture is not None and next_capture == instant:
             capture(next_capture)
             next_capture = next(remaining, None)
+    if check_only:
+        return None, ()
     measure(start, end)
     covered = model.offset(end)
     pending = _unsettled(sim) or (tunnels is not None and tunnels.pending)

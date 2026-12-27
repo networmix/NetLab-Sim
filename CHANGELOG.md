@@ -12,6 +12,9 @@ callback written for 0.3.0 needs the change below.
 
 ### Changed
 
+- `netlab_sim.frontend.check_request` checks a bound time question for
+  simulator refusals, including during transient forwarding.
+
 - Read `AvailabilityLimit.max_unavailable` from Model when scheduling maintenance.
 
 - In a temporary forwarding loop, the same forwarding weights apply separately to each arriving path.
