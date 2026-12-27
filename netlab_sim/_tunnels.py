@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections import defaultdict
 from collections.abc import Callable, Iterable, Iterator, Sequence
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field
 from fractions import Fraction
 from typing import TYPE_CHECKING
 
@@ -44,12 +44,11 @@ class ControllerRequest:
     """The offset of the read in the model's time unit, negative before zero."""
     topology: tuple[nm.TopologyEdge, ...]
     """The directions of the links that the IGP knows, each with its advertised
-    metric, its current capacity and the loads of priorities older than some mesh."""
+    metric, its current capacity and the traffic beside the meshes that is older
+    than some mesh."""
     offers: tuple[nm.TunnelOffer, ...]
     """The traffic that each head sends into a mesh toward each tail, including
     what is lost on the way. A zero offer still asks for tunnels."""
-    tunnels: tuple[nm.Tunnel, ...]
-    """The tunnels in use of those meshes that are older than some other mesh."""
 
 
 Controller = Callable[[ControllerRequest], Sequence[nm.Tunnel]]
@@ -74,10 +73,8 @@ class _Cycle:
     added: list[nm.Tunnel] = field(default_factory=list)
 
 
-_Reading = tuple[
-    tuple[nm.TopologyEdge, ...], tuple[nm.TunnelOffer, ...], tuple[nm.Tunnel, ...]
-]
-"""The topology, the offers and the older tunnels of a `ControllerRequest`."""
+_Reading = tuple[tuple[nm.TopologyEdge, ...], tuple[nm.TunnelOffer, ...]]
+"""The topology and the offers of a `ControllerRequest`."""
 
 _Joint = tuple[int, int, tuple[int, ...]]
 """A router in the middle of a long path, the tail and the links that remain."""
@@ -109,15 +106,10 @@ class TunnelControl:
             if model.open_r
             else {}
         )
-        self.priorities = {
-            model.meshes[flow.mesh - 1]: flow.priority
-            for flow in model.flows
-            if flow.mesh
-        }
-        self.youngest = max(self.priorities.values())
+        self.youngest = max(flow.priority for flow in model.flows if flow.mesh)
         """What is not older than this priority cannot change the tunnels."""
-        self.known: object = None
-        """What the answer was computed from (:meth:`_basis`)."""
+        self.known: _Reading | None = None
+        """What the answer was computed from."""
         self.answer: dict[int, tuple[nm.Tunnel, ...]] = {}
         self.planned: dict[int, tuple[nm.Tunnel, ...]] = {}
         """The groups of every head once all scheduled installations are done."""
@@ -163,24 +155,21 @@ class TunnelControl:
             for edge, metric in edges
         )
 
-    def _loads(self) -> dict[int, dict[tuple[int, str], int]]:
-        """Units by direction, priority and mesh, with no name outside the meshes."""
+    def _loads(self) -> dict[int, dict[int, int]]:
+        """Units beside the meshes by direction and priority."""
         placement = self.sim.state.placement
         assert placement is not None
-        carried: dict[int, dict[tuple[int, str], int]] = defaultdict(
-            lambda: defaultdict(int)
-        )
+        carried: dict[int, dict[int, int]] = defaultdict(lambda: defaultdict(int))
         for flow in self.model.flows:
-            if flow.priority >= self.youngest:
+            if flow.mesh or flow.priority >= self.youngest:
                 continue
             demand = placement.demands[flow.id]
-            row = flow.priority, self.model.meshes[flow.mesh - 1] if flow.mesh else ''
             for edge, units in demand.edges:
-                carried[edge][row] += round(units)
+                carried[edge][flow.priority] += round(units)
             for reason, where, units in demand.drops:
                 edge = edge_of_location(where)
                 if edge is not None and reason != fw.LOOP:
-                    carried[edge][row] -= round(units)
+                    carried[edge][flow.priority] -= round(units)
         return carried
 
     def _read(self) -> _Reading:
@@ -198,8 +187,8 @@ class TunnelControl:
                     metric,
                     _exact(link.config.capacity * model.q),
                     tuple(
-                        (priority, mesh or None, _exact(units * model.q))
-                        for (priority, mesh), units in sorted(loads.items())
+                        (priority, _exact(units * model.q))
+                        for priority, units in sorted(loads.items())
                         if units
                     ),
                 )
@@ -225,46 +214,19 @@ class TunnelControl:
             )
             for mesh, head, tail in model.tunnel_pairs
         )
-        tunnels = tuple(
-            tunnel
-            for _, rows in sorted(self.installed.items())
-            for tunnel in rows
-            if self.priorities[tunnel.mesh] < self.youngest
-        )
-        return tuple(topology), offers, tunnels
-
-    def _basis(self, reading: _Reading) -> object:
-        """What the paths of the present answer depend on in a reading.
-
-        Older LSPs that stay count with their measured load and others with their
-        offers. So a load that is as planned is no news once they are in use.
-        """
-        topology, offers, tunnels = reading
-        outside = tuple(
-            replace(edge, loads=tuple(row for row in edge.loads if row[1] is None))
-            for edge in topology
-        )
-        older = {m for m, value in self.priorities.items() if value < self.youngest}
-        inside = nm.expected_loads(
-            self.model.request,
-            topology,
-            [offer for offer in offers if offer.mesh in older],
-            tunnels,
-            [t for rows in self.answer.values() for t in rows if t.mesh in older],
-        )
-        return outside, offers, inside
+        return tuple(topology), offers
 
     def _ask(self, cycle: int, time: Fraction) -> None:
         """Take a reading. Without news the previous answer stands."""
         inputs = self._read()
-        if self.known is not None and self._basis(inputs) == self.known:
+        if inputs == self.known:
             return
         try:
             answer = self.controller(ControllerRequest(cycle, time, *inputs))
         except Exception as error:
             raise CallbackError(error) from error
-        self.answer = self._checked(answer, *inputs[:2])
-        self.known = self._basis(inputs)
+        self.answer = self._checked(answer, *inputs)
+        self.known = inputs
 
     def _checked(
         self,
@@ -586,7 +548,7 @@ class TunnelControl:
             or self.wanted
             or self.given
             or self.answer != self.planned
-            or self._basis(self._read()) != self.known
+            or self._read() != self.known
         )
 
     # -- failures ---------------------------------------------------------------

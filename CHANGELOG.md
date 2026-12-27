@@ -40,10 +40,9 @@ callback written for 0.3.0 needs the change below.
 - **Tunnel controllers**: **BREAKING** a `controller` callback returns each
   tunnel with the numbers of its LSPs in `lsps`, not with a `weight`, and the
   events of a run have them too. A number that the mesh does not have, or that is
-  not a whole number, is an error. `ControllerRequest` has the `tunnels` in use of
-  older meshes, and `loads` of the topology say what older traffic takes on each
-  link, for each mesh and beside them. Pass both on: a controller that ignores
-  them places LSPs on links that older traffic already fills.
+  not a whole number, is an error. `loads` of the topology say what older traffic
+  beside the meshes takes on each link. Pass them on: a controller that ignores
+  them places LSPs on links that this traffic already fills.
 - **Refusals**: a question that Sim does not answer is refused under the rule
   `not-implemented`, not `release-1`.
 - **Random failures**: **BREAKING** A question with `random_failures` can give

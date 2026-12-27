@@ -303,14 +303,8 @@ def test_what_the_controller_is_told():
         ('gold', 'R', 'E2'): 40,
         ('bulk', 'R', 'E2'): 40,
     }
-    # Gold is older than bulk, so its tunnels and what they carry are told.
-    assert {t.mesh for t in later.tunnels} == {'gold'}
-    assert controller.loads(later) == {
-        ('R', 'P1'): ((0, 'gold', 20),),
-        ('P1', 'P2'): ((0, 'gold', 20),),
-        ('R', 'P2'): ((0, 'gold', 20),),
-        ('P2', 'E2'): ((0, 'gold', 40),),
-    }
+    # What the tunnels carry is not told: the controller knows what it planned.
+    assert controller.loads(later) == {}
 
 
 @pytest.mark.parametrize(
@@ -318,7 +312,7 @@ def test_what_the_controller_is_told():
     [
         (
             0,
-            {('R', 'P1'): ((0, None, 10),), ('P1', 'E1'): ((0, None, 10),)},
+            {('R', 'P1'): ((0, 10),), ('P1', 'E1'): ((0, 10),)},
             [0, 1, 2],
         ),
         # Traffic of the meshes' own priority cannot change their tunnels.
