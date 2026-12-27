@@ -1046,6 +1046,56 @@ class _LoopDivision(Exception):
         self.counts = counts
 
 
+def _one_loop_passage(
+    plan: _Plan,
+    pool: _Pool,
+    upper: dict[_History, int],
+    allowances: _Limits,
+) -> bool:
+    """Prove that each allowed count makes the same contribution per unit."""
+    limit = allowances[pool[0]][pool[1]]
+    if any(leg.policies for _, _, legs, _ in plan.decisions for leg in legs) or any(
+        drop.policies for _, _, _, drops in plan.decisions for drop in drops
+    ):
+        return False
+
+    def suffix(history: _History, offered: int) -> tuple | None:
+        entry, trail = history
+        component = plan.component_of[entry[0]]
+        seen = set(trail)
+        most = min(offered, limit)
+        hops = []
+        while True:
+            vertex, leg = entry
+            edge = plan.decisions[vertex][2][leg]
+            target = plan.successors[vertex][leg]
+            if hops and edge.edge_id in allowances:
+                return None
+            hops.append(entry)
+            if target < 0 or target in seen or plan.component_of[target] != component:
+                return tuple(hops), target in seen
+            seen.add(target)
+            _, _, legs, drops = plan.decisions[target]
+            if not legs:
+                return tuple(hops), False
+            counts = _split_legs(most, legs, drops)
+            if plan.joined:
+                for i, outgoing in enumerate(legs):
+                    if outgoing.joins is not None:
+                        counts[outgoing.joins] += counts[i]
+                        counts[i] = 0
+            active = [i for i, count in enumerate(counts) if count]
+            if len(active) != 1:
+                return None
+            (leg,) = active
+            if leg >= len(legs):
+                return tuple(hops), False
+            entry = target, leg
+
+    passages = {suffix(history, offered) for history, offered in upper.items()}
+    return len(passages) == 1 and None not in passages
+
+
 def _check_loop_divisions(
     plan: _Plan,
     sources: dict[str, Fraction],
@@ -1115,6 +1165,10 @@ def _check_loop_divisions(
         }
     if not possible:
         return
+    if numbering is None and len(possible) == 1:
+        (pool,) = possible
+        if _one_loop_passage(plan, pool, upper[pool], allowances):
+            return
     if not router:
         router = next(
             v + 1 for vertices, again in plan.components if again for v in vertices
