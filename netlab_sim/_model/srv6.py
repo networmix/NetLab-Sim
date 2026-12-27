@@ -1922,6 +1922,65 @@ def derive_policy_states(state: NetworkState, device: str) -> Srv6Policies | Non
     if table is None:
         return None
     settings = dev.config.resolution_policy or ResolutionPolicy()
+
+    def check_list(
+        segment_list: SegmentList, policy: SrPolicy, validator: _PolicyValidator
+    ) -> tuple[tuple[int, ...] | None, bool, bool, list[str]]:
+        """The wire form of a usable list, whether it meets basic and strict
+        validity, and why it does not."""
+        reason = (
+            EMPTY_LIST
+            if not segment_list.segments
+            else ZERO_WEIGHT
+            if segment_list.weight <= 0
+            else None
+        )
+        encoded = []
+        for segment in segment_list.segments:
+            if isinstance(segment, (AdjSeg, NodeSeg, TermSeg)):
+                sid = validator.symbolic(segment)
+                if sid is None:
+                    reason = reason or validator.symbolic_reason
+                else:
+                    encoded.append((sid.sid, sid.structure, sid.flavors))
+            elif isinstance(segment, LiteralSid):
+                encoded.append(
+                    (segment.address, segment.structure, segment.flavors or 0)
+                )
+            else:
+                reason = reason or 'SR_MPLS_MIX'
+        if reason:
+            return None, False, False, [reason]
+        try:
+            wire = compress(encoded)
+            if not policy.validate:
+                return wire, False, False, []
+            reachable, deps = resolve_first_entry(
+                DeviceContext(state, device), settings, Srv6Encap(wire)
+            )
+            for af, address in deps.lookups:
+                validator.query(device, 'first-lookup', (af, address), reachable)
+            for prefix in deps.prefixes:
+                validator.query(device, 'prefix', prefix, 'QUERIED')
+            for interface in deps.interfaces:
+                validator.query(device, 'interface', interface, 'QUERIED')
+            strict_reason = validator.strict(segment_list.segments, wire, policy)
+        except ValueError as error:
+            # Packet validation uses ValueError(reason), e.g. an SRH beyond
+            # RFC 8754 §2's Hdr Ext Len limit. Invalid wire programs reject this
+            # list even with strict checks off; they must not abort publication
+            # of unrelated tree edits.
+            return None, False, False, [f'ENCAP_INVALID: {error}']
+        # RFC 9256 §5.1: first-SID path resolution is mandatory basic validity,
+        # not merely an independent status field.
+        failed = [] if reachable else [FIRST_SID_UNRESOLVABLE]
+        if strict_reason:
+            failed.append(strict_reason)
+        usable = reachable and (
+            strict_reason is None or (view is None and not settings.validate_all_sids)
+        )
+        return wire if usable else None, bool(reachable), not strict_reason, failed
+
     states = table.states.builder()
     for key in table.states:
         if key not in table.policies:
@@ -1933,72 +1992,20 @@ def derive_policy_states(state: NetworkState, device: str) -> Srv6Policies | Non
             else _AgentPolicyValidator(state, device, view)
         )
         basic, strict, reasons, valid = [], [], [], []
+        checked: dict[tuple, tuple] = {}
         for pi, path in enumerate(policy.candidate_paths):
             for li, segment_list in enumerate(path.segment_lists):
-                reason = (
-                    EMPTY_LIST
-                    if not segment_list.segments
-                    else ZERO_WEIGHT
-                    if segment_list.weight <= 0
-                    else None
-                )
-                encoded = []
-                for segment in segment_list.segments:
-                    if isinstance(segment, (AdjSeg, NodeSeg, TermSeg)):
-                        sid = validator.symbolic(segment)
-                        if sid is None:
-                            reason = reason or validator.symbolic_reason
-                        else:
-                            encoded.append((sid.sid, sid.structure, sid.flavors))
-                    elif isinstance(segment, LiteralSid):
-                        encoded.append(
-                            (segment.address, segment.structure, segment.flavors or 0)
-                        )
-                    else:
-                        reason = reason or 'SR_MPLS_MIX'
-                if reason:
-                    reasons.append((pi, li, reason))
-                    continue
-                try:
-                    wire = compress(encoded)
-                    if not policy.validate:
-                        valid.append((pi, li, wire))
-                        continue
-                    reachable, deps = resolve_first_entry(
-                        DeviceContext(state, device), settings, Srv6Encap(wire)
-                    )
-                    for af, address in deps.lookups:
-                        validator.query(
-                            device, 'first-lookup', (af, address), reachable
-                        )
-                    for prefix in deps.prefixes:
-                        validator.query(device, 'prefix', prefix, 'QUERIED')
-                    for interface in deps.interfaces:
-                        validator.query(device, 'interface', interface, 'QUERIED')
-                    strict_reason = validator.strict(
-                        segment_list.segments, wire, policy
-                    )
-                except ValueError as error:
-                    # Packet validation uses ValueError(reason), e.g. an SRH
-                    # beyond RFC 8754 §2's Hdr Ext Len limit. Invalid wire
-                    # programs reject this list even with strict checks off;
-                    # they must not abort publication of unrelated tree edits.
-                    reasons.append((pi, li, f'ENCAP_INVALID: {error}'))
-                    continue
+                # LSPs of a mesh that share a path have the same segments.
+                same = segment_list.segments, segment_list.weight > 0
+                if same not in checked:
+                    checked[same] = check_list(segment_list, policy, validator)
+                wire, reachable, strict_ok, failed = checked[same]
+                reasons.extend((pi, li, reason) for reason in failed)
                 if reachable:
-                    # RFC 9256 §5.1: first-SID path resolution is mandatory
-                    # basic validity, not merely an independent status field.
                     basic.append((pi, li))
-                else:
-                    reasons.append((pi, li, FIRST_SID_UNRESOLVABLE))
-                if strict_reason:
-                    reasons.append((pi, li, strict_reason))
-                else:
+                if strict_ok:
                     strict.append((pi, li))
-                if reachable and (
-                    strict_reason is None
-                    or (view is None and not settings.validate_all_sids)
-                ):
+                if wire is not None:
                     valid.append((pi, li, wire))
         for pi, li, reason in reasons:
             validator.query(device, 'list-failure', (pi, li), reason)

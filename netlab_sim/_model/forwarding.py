@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import field
-from typing import Any, Callable
+from typing import Any
 
 from netlab_sim._model.contracts import CONNECTED
 from netlab_sim._model.links import (  # noqa: F401  (re-exported drop reasons)
@@ -389,7 +389,19 @@ def steering_policy(view: DeviceView, packet: IPPacket) -> PolicyRef | None:
     return None
 
 
-Selection = Callable[[str, FlowKey, tuple[int, ...]], int]
+class Selection(Protocol):
+    """Choose among weighted options of a domain."""
+
+    def __call__(
+        self,
+        domain: str,
+        key: FlowKey,
+        weights: tuple[int, ...],
+        alike: tuple[int, ...] = (),
+        /,
+    ) -> int:
+        """``alike`` has for each option the first one equal to it, if known."""
+        ...
 
 
 def _select(
@@ -425,7 +437,7 @@ def steer(
         # The rule is consumed; ordinary lookup cannot match it again. Down
         # IGP policy next hops are also excluded by the RIB compiler.
         return POLICY_DOWN if program.fallback == FALLBACK_DROP else None
-    return _select_list(view, packet, program.lists, select, 'lists')
+    return _select_list(view, packet, program.lists, select, whole=True)
 
 
 def _select_list(
@@ -433,13 +445,23 @@ def _select_list(
     packet: IPPacket,
     lists: tuple[tuple[Srv6Encap, int], ...],
     select: Selection | None,
-    domain: str = 'policy',
+    whole: bool = False,
 ) -> Srv6Encap:
-    """Pick a segment list. Local repair first drops those that cannot leave."""
+    """Pick a segment list. Local repair first drops those that cannot leave.
+
+    A selection among the *whole* lists of a policy also learns which are alike.
+    """
     if len(lists) > 1 and view.local_repair():
-        lists = tuple(item for item in lists if _can_leave(view, item[0])) or lists
+        first = {encap.entries[0]: encap for encap, _ in lists}
+        usable = {entry for entry, encap in first.items() if _can_leave(view, encap)}
+        lists = tuple(item for item in lists if item[0].entries[0] in usable) or lists
     choices, weights = zip(*lists, strict=True)
-    return choices[_select(view, domain, packet, weights, select)]
+    if whole and select is not None:
+        same: dict[Srv6Encap, int] = {}
+        alike = tuple(same.setdefault(c, i) for i, c in enumerate(choices))
+        key = FlowKey.from_packet(packet)
+        return choices[select('lists', key, weights, alike)]
+    return choices[_select(view, 'policy', packet, weights, select)]
 
 
 def _can_leave(view: DeviceView, encap: Srv6Encap) -> bool:
