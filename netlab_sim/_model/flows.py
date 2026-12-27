@@ -1051,6 +1051,7 @@ def _one_loop_passage(
     pool: _Pool,
     upper: dict[_History, int],
     allowances: _Limits,
+    numbering: _Numbering | None,
 ) -> bool:
     """Prove that each allowed count makes the same contribution per unit."""
     limit = allowances[pool[0]][pool[1]]
@@ -1078,7 +1079,7 @@ def _one_loop_passage(
             _, _, legs, drops = plan.decisions[target]
             if not legs:
                 return tuple(hops), False
-            counts = _split_legs(most, legs, drops)
+            counts = _split_legs(most, legs, drops, numbering)
             if plan.joined:
                 for i, outgoing in enumerate(legs):
                     if outgoing.joins is not None:
@@ -1138,7 +1139,7 @@ def _check_loop_divisions(
         (v for paths, lost, v in touched.values() if paths > 1 and lost and v),
         0,
     )
-    if not router and numbering is None:
+    if not router:
         # A first increase on any history must have had unused offer there
         # and a competing history that took the allowance in this walk.
         return
@@ -1149,30 +1150,20 @@ def _check_loop_divisions(
         upper.setdefault(pool, {})[history] = offered
         return offered
 
-    if numbering is None:
-        walk(unconstrained)
-        possible = {
-            pool: sum(counts.values())
-            for pool, counts in upper.items()
-            if len(counts) > 1
-            and any(trail for _, trail in counts)
-            and sum(counts.values()) > allowances[pool[0]][pool[1]]
-        }
-    else:
-        # A user-supplied numbering function need not have monotone counts.
-        possible = {
-            (edge, entry): None for edge, rows in allowances.items() for entry in rows
-        }
+    walk(unconstrained)
+    possible = {
+        pool: sum(counts.values())
+        for pool, counts in upper.items()
+        if len(counts) > 1
+        and any(trail for _, trail in counts)
+        and sum(counts.values()) > allowances[pool[0]][pool[1]]
+    }
     if not possible:
         return
-    if numbering is None and len(possible) == 1:
+    if len(possible) == 1:
         (pool,) = possible
-        if _one_loop_passage(plan, pool, upper[pool], allowances):
+        if _one_loop_passage(plan, pool, upper[pool], allowances, numbering):
             return
-    if not router:
-        router = next(
-            v + 1 for vertices, again in plan.components if again for v in vertices
-        )
     device = plan.vertices[router - 1][0]
 
     def outcome(result: ClassResult) -> tuple:
@@ -1192,13 +1183,9 @@ def _check_loop_divisions(
         if pool not in possible:
             return most
         asked[pool] = asked.get(pool, 0) + offered
-        later = remaining[pool]
-        if later is None:
-            least = 0
-        else:
-            later -= upper[pool][history]
-            remaining[pool] = later
-            least = min(offered, max(0, left - later))
+        later = remaining[pool] - upper[pool][history]
+        remaining[pool] = later
+        least = min(offered, max(0, left - later))
         count = most
         if least < most:
             count = next(choices, -1)
@@ -2095,7 +2082,8 @@ def derive_placement(
 
     With ``lsp_units``, the units of all demands that enter a policy are numbered
     in the order of the demands, and the function shares them among its lists.
-    Without it each demand splits by the weights of the lists.
+    The list of each numbered unit is fixed as more units enter the bundle.
+    Without this function each demand splits by the weights of the lists.
     """
     if admission not in ('none', 'controlled'):
         raise ValueError(f'unknown admission {admission!r}')
