@@ -10,6 +10,126 @@ from netlab_sim.frontend import Outputs, run
 from tests.adapters.test_model_frontend import model_document
 
 
+@pytest.mark.parametrize(
+    ('effect', 'starts_with'),
+    [({'effect': 'down'}, 'detection'), ({'drain': 'hard'}, 'spf')],
+)
+def test_recovery_names_work_and_the_return_to_service(effect, starts_with):
+    doc = model_document(
+        ('A-B', 'B-C'),
+        detection=2,
+        fib=3,
+        horizon=45,
+        demands={'a': {'source': 'A', 'destination': 'C', 'rate': 4}},
+    )
+    doc['domains']['net'].update(spf_delay=1, drain={'hard': 'exclude'})
+    doc['maintenance'] = {
+        'upgrade': {
+            'select': {'nodes': 'B'},
+            'duration': 15,
+            'phases': [effect],
+            'windows': [{'start': 5, 'end': 30}],
+        }
+    }
+    doc['questions']['time']['maintenance'] = ['upgrade']
+    model = n.build_model(doc)
+    request = n.ask(model, 'time')
+    answer = n.attach(
+        model, request, run(request, outputs=Outputs(recovery=True, delivery=True))
+    )
+    (timed,) = answer.studies[0].runs
+    steps = timed.recovery['steps']
+    for kind, at in [('task_start', 5), ('task_end', 20)]:
+        (event,) = [i for i, row in enumerate(timed.events) if row['kind'] == kind]
+        step_kind = starts_with if kind == 'task_start' else 'spf'
+        assert any(
+            s.get('event') == event and s['kind'] == step_kind and s['start'] == at
+            for s in steps
+        )
+    document = n.project_answers(model, (answer,), versions={'netlab-sim': 'test'})
+    assert n.build_answers(document, model=model) == document
+
+
+def test_recovery_names_the_health_phase_that_drains_a_bundle():
+    from tests.adapters.test_health_questions import network
+
+    doc = network()
+    doc['domains']['net']['spf_delay'] = 1
+    doc['rules'][0]['set']['fib_update_time'] = 1
+    model = n.build_model(doc)
+    request = n.ask(model, 'q')
+    result = run(request, outputs=Outputs(recovery=True, delivery=True))
+    answer = n.attach(model, request, result)
+    (timed,) = answer.studies[0].runs
+    (event,) = [
+        i for i, row in enumerate(timed.events) if row['kind'] == 'health_phase'
+    ]
+    assert any(
+        s.get('event') == event and s['kind'] == 'spf' and s['start'] == 6
+        for s in timed.recovery['steps']
+    )
+    document = n.project_answers(model, (answer,), versions={'netlab-sim': 'test'})
+    assert n.build_answers(document, model=model) == document
+
+    # A prior health observation cannot stand in for the drain it led to.
+    observed = next(
+        i for i, row in enumerate(timed.events) if row['kind'] == 'health_broken'
+    )
+    recovery = timed.recovery
+    steps = tuple(
+        {**step, 'event': observed} if step.get('event') == event else step
+        for step in recovery['steps']
+    )
+    study = result.studies[0]
+    corrupted = replace(study.runs[0], recovery={**recovery, 'steps': steps})
+    with pytest.raises(n.Refused, match='named recovery event must change the network'):
+        n.attach(
+            model,
+            request,
+            replace(result, studies=(replace(study, runs=(corrupted,)),)),
+        )
+
+
+def test_independent_tasks_keep_their_own_events_in_one_batch():
+    doc = model_document(
+        ('A-B', 'B-C', 'X-Y', 'Y-Z'),
+        detection=2,
+        fib=3,
+        horizon=40,
+        demands={
+            'a': {'source': 'A', 'destination': 'C', 'rate': 4},
+            'x': {'source': 'X', 'destination': 'Z', 'rate': 4},
+        },
+    )
+    doc['domains']['net']['spf_delay'] = 1
+    doc['maintenance'] = {
+        'upgrade': {
+            'select': {'nodes': ['B', 'Y']},
+            'duration': 15,
+            'phases': [{'effect': 'down'}],
+            'windows': [{'start': 5, 'end': 30}],
+        }
+    }
+    doc['questions']['time']['maintenance'] = ['upgrade']
+    model = n.build_model(doc)
+    request = n.ask(model, 'time')
+    answer = n.attach(model, request, run(request, outputs=Outputs(recovery=True)))
+    (timed,) = answer.studies[0].runs
+    starts = [event for event in timed.events if event['kind'] == 'task_start']
+    assert len(starts) == 2 and starts[1]['batch'] == starts[0]['position']
+    for node, peer in [('A', 'B'), ('X', 'Y')]:
+        for kind in ('task_start', 'task_end'):
+            (event,) = [
+                i
+                for i, row in enumerate(timed.events)
+                if row['kind'] == kind and row['element']['task'][-1] == peer
+            ]
+            assert any(
+                s.get('event') == event and s['node'] == node
+                for s in timed.recovery['steps']
+            )
+
+
 @pytest.mark.parametrize(('failed', 'repaired'), [(15, None), (0, 3)])
 def test_detection_keeps_the_first_loss_of_carrier(failed, repaired):
     doc = model_document(

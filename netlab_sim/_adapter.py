@@ -1369,14 +1369,122 @@ class Schedule:
             with self.sim.network.batch():
                 self.model.install_flows(self.sim.network, flows)
 
-    def _transition(
-        self, new: nm.EffectiveTimeCase, *, defer: bool = False
-    ) -> dict[str, object]:
+    def _transition(self, new: nm.EffectiveTimeCase) -> dict[str, object]:
         before, self.case = self.case, new
-        diff = self.model.case_change(before, new)
-        if not defer:
+        return self.model.case_change(before, new)
+
+    def _operation_entities(
+        self, before: nm.EffectiveTimeCase, after: nm.EffectiveTimeCase
+    ) -> set[object]:
+        """The router and port inputs touched by a change of work or drain."""
+        old, new = before.failures, after.failures
+        old_drain, new_drain = before.drains, after.drains
+        down_nodes = set(old.nodes) ^ set(new.nodes)
+        nodes = down_nodes | (set(old.drop_nodes) ^ set(new.drop_nodes))
+        wires = set(old.links) ^ set(new.links) | (
+            set(old.drop_links) ^ set(new.drop_links)
+        )
+        edges = set(old.edges) ^ set(new.edges) | (
+            set(old.drop_edges) ^ set(new.drop_edges)
+        )
+        for a, b in (
+            (old_drain.exclude, new_drain.exclude),
+            (old_drain.last_resort, new_drain.last_resort),
+        ):
+            nodes.update(set(a.nodes) ^ set(b.nodes))
+            wires.update(set(a.links) ^ set(b.links))
+            edges.update(set(a.edges) ^ set(b.edges))
+        for left, right in (
+            (old_drain.prefix_metric, new_drain.prefix_metric),
+            (old_drain.as_path_prepend, new_drain.as_path_prepend),
+        ):
+            nodes.update(row for row, _ in set(left) ^ set(right))
+        for left, right in (
+            (old_drain.metric, new_drain.metric),
+            (old_drain.link_as_path_prepend, new_drain.link_as_path_prepend),
+        ):
+            edges.update((row, sender) for row, sender, _ in set(left) ^ set(right))
+        wires.update(row for row, _, _ in set(old.circuits) ^ set(new.circuits))
+        wires.update(row for row, _ in set(before.capacities) ^ set(after.capacities))
+        ports = {
+            (self.model.device_names[sender], wire.port)
+            for row, wire in self.model.wires.items()
+            for sender in (wire.a, wire.b)
+            if row in wires
+            or (row, sender) in edges
+            or down_nodes.intersection((wire.a, wire.b))
+        }
+        entities: set[object] = {self.model.device_names[node] for node in nodes}
+        entities.update(ports)
+        return entities
+
+    def _operation_sources(
+        self,
+        first: int,
+        stop: int,
+        before: nm.EffectiveTimeCase,
+        after: nm.EffectiveTimeCase,
+    ) -> dict[object, Cause]:
+        if first == stop or before == after:
+            return {}
+        entities = self._operation_entities(before, after)
+        if stop == first + 1:
+            return {key: Cause(event=first) for key in entities}
+
+        # A batch applies once. Undo each member against that same final case
+        # so independent tasks get their own cause and shared inputs stay ambiguous.
+        candidates: dict[object, list[int]] = defaultdict(list)
+        for index in range(first, stop):
+            event = self.events[index]
+            identity = cast(dict, event.element)['task']
+            previous = tuple(
+                (task, phase)
+                for task, phase in before.tasks
+                if task.identity == identity
+            )
+            other = tuple(
+                (task, phase)
+                for task, phase in after.tasks
+                if task.identity != identity
+            )
+            capacities = dict(after.capacities)
+            if event.kind == 'task_end' and 'capacity' in (event.details or {}).get(
+                'set', {}
+            ):
+                for task, _ in previous:
+                    assert task.target is not None
+                    row = self.model.time.targets[task.target].row
+                    earlier = dict(before.capacities)
+                    if row in earlier:
+                        capacities[row] = earlier[row]
+                    else:
+                        capacities.pop(row, None)
+            without = self.resolver.resolve(
+                after.causes,
+                tasks=(*other, *previous),
+                drains=after.reactions,
+                capacities=capacities.items(),
+            )
+            for key in entities & self._operation_entities(without, after):
+                candidates[key].append(index)
+        return {
+            key: Cause(
+                event=options[0] if len(options := candidates[key]) == 1 else None
+            )
+            for key in entities
+        }
+
+    def _apply_operation(
+        self, before: nm.EffectiveTimeCase, diff: dict[str, object], first: int
+    ) -> None:
+        steps = self.sim.steps
+        if steps is None:
             self._apply(before, diff)
-        return diff
+        else:
+            with steps.external(
+                self._operation_sources(first, len(self.events), before, self.case)
+            ):
+                self._apply(before, diff)
 
     def _change_rows(self, instant, subjects, diff) -> None:
         position = self._position(instant)
@@ -1470,7 +1578,7 @@ class Schedule:
             self.operations.changed = True
             self.operations.active = active
             new = self.operations.case()
-        diff = self._transition(new, defer=True)
+        diff = self._transition(new)
         self._change_rows(
             instant,
             ((element, kind, cause, None) for element, kind, _, _, _, cause in causes),
@@ -1624,14 +1732,18 @@ class Schedule:
                     (a for a, _ in self.actions[i:stop]),
                     key=lambda a: _target_order(a.identity, a.kind),
                 )
+                prior, first = self.case, len(self.events)
+                diff = self._transition(last)
                 self._change_rows(
                     instant,
                     (
                         ({'task': a.identity}, a.kind, a.identity[0], a.details)
                         for a in rows
                     ),
-                    self._transition(last, defer=action.kind == 'task_end'),
+                    diff,
                 )
+                if action.kind != 'task_end':
+                    self._apply_operation(prior, diff, first)
                 i = stop
                 continue
             if action.kind.startswith('campaign_'):
@@ -1654,6 +1766,7 @@ class Schedule:
                 )
                 i = stop
                 continue
+            prior, first = self.case, len(self.events)
             changes = self._transition(case) if case is not None else None
             key = 'group' if action.kind.startswith('health_') else 'task'
             self.events.append(
@@ -1670,6 +1783,8 @@ class Schedule:
                     details=action.details,
                 )
             )
+            if changes is not None:
+                self._apply_operation(prior, changes, first)
             i = stop
         self.actions.clear()
         self._broken_tunnels(instant, before)
@@ -1787,7 +1902,14 @@ class Schedule:
     def _advance(self, instant: Fraction) -> None:
         ops = self.operations
         before = self.case
+        first_end = len(self.events)
         batch = self.changes.take(instant, self._finish if ops is not None else None)
+        steps = self.sim.steps
+        end_sources = (
+            self._operation_sources(first_end, len(self.events), before, self.case)
+            if steps is not None
+            else {}
+        )
         flows = None
         if batch.offers is not None:
             current = self.model.split_amounts(batch.offers.amounts(instant))
@@ -1801,9 +1923,11 @@ class Schedule:
         # Keep individual observations but commit the final inputs together.
         if finished:
             diff = self.model.case_change(before, self.case)
-        steps = self.sim.steps
-        if steps is not None and batch.faults:
-            with steps.external(self._fault_sources(first_fault, before)):
+        if steps is not None and (batch.faults or end_sources):
+            sources = self._fault_sources(first_fault, before) if batch.faults else {}
+            for key, cause in end_sources.items():
+                sources[key] = Cause() if key in sources else cause
+            with steps.external(sources):
                 self._apply(before, diff, flows)
         else:
             self._apply(before, diff, flows)
