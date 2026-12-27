@@ -759,7 +759,9 @@ def test_arrivals_split_independently_inside_a_loop(middle, reverse, offer, capa
             )
         net.add_demand('d', 'S', ip('T'), offer * G)
     if capacity == 50:
-        with pytest.raises(ValueError, match='different whole-unit divisions give different results'):
+        with pytest.raises(
+            ValueError, match='different whole-unit divisions give different results'
+        ):
             net.converge()
     else:
         net.converge()
