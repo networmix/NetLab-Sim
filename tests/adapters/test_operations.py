@@ -114,7 +114,7 @@ def calendar(resolver, plans=(), health=None, gate=None, horizon=100):
         health=policies,
         groups=groups,
         limits=tuple(
-            Row(domain=str(i), kind='nodes', count=cap)
+            Row(domain=str(i), kind='nodes', max_unavailable=cap)
             for i, (_, cap) in enumerate(resolver.limits)
         ),
         horizon=horizon,

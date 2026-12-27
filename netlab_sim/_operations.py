@@ -499,12 +499,12 @@ class Operations:
         proposed = self.resolver.usage(self.active, jobs, drains)
         for index in limits:
             limit = self.time.limits[index]
-            if proposed[index] > max(limit.count, usage[index]):
+            if proposed[index] > max(limit.max_unavailable, usage[index]):
                 return dict(
                     kind='limits',
                     domain=limit.domain,
                     of=limit.kind,
-                    limit=limit.count,
+                    limit=limit.max_unavailable,
                     usage=usage[index],
                 )
         return None

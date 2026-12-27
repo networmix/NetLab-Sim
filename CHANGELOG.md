@@ -12,6 +12,8 @@ callback written for 0.3.0 needs the change below.
 
 ### Changed
 
+- Read `AvailabilityLimit.max_unavailable` from Model when scheduling maintenance.
+
 - In a temporary forwarding loop, the same forwarding weights apply separately to each arriving path.
 
 - Delivery rows span consecutive intervals with identical rates and losses by cause.
