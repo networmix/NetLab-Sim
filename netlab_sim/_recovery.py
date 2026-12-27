@@ -347,7 +347,13 @@ class _Told:
             event = None if step.cause is None else step.cause.event
             last = self._add(kind, node, node, step.since, step.time, last, event)
             if step.kind == derive.CARRIER:
-                self.rows[last]['link'] = self._link(step)
+                device, port = step.entity
+                wire = self.model.ports[port]
+                self.rows[last]['link'] = wire.name
+                if wire.expanded:
+                    self.rows[last]['to'] = self.model.nodes[
+                        self.model.far_end(wire.row, self.model.node_rows[device])
+                    ]
             joined = tuple(
                 row
                 for row in others
@@ -395,11 +401,6 @@ class _Told:
             row['after'] = after
         self.rows.append(row)
         return len(self.rows) - 1
-
-    def _link(self, step: Step) -> str:
-        device, port = step.entity
-        link = self.sim.state.devices[device].interfaces[port].link
-        return self.model.wire_ids[link].name
 
 
 def _device(step: Step) -> str | None:

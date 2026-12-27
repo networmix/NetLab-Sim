@@ -1,6 +1,10 @@
 """Recovery records use the event that caused each router's work."""
 
+from dataclasses import replace
+from fractions import Fraction
+
 import netlab_model as n
+import pytest
 
 from netlab_sim.frontend import Outputs, run
 from tests.adapters.test_model_frontend import model_document
@@ -48,8 +52,6 @@ def test_independent_simultaneous_failures_keep_their_own_event():
 
 
 def test_open_r_recovery_is_optional_and_follows_the_link_failure():
-    from dataclasses import replace
-
     from tests.adapters.test_open_r_questions import TRIANGLE, standalone
 
     model = n.build_model(standalone(TRIANGLE, {'S-D': 0}))
@@ -77,3 +79,167 @@ def test_open_r_recovery_is_optional_and_follows_the_link_failure():
         'link_down',
         'detection',
     ]
+
+
+def test_recovery_rejects_mutated_fields_of_a_simulated_record():
+    from tests.adapters.test_open_r_questions import TRIANGLE, standalone
+
+    model = n.build_model(standalone(TRIANGLE, {'S-D': 0}))
+    request = n.ask(model, 'time')
+    result = run(request, outputs=Outputs(recovery=True))
+    study = result.studies[0]
+    row = study.runs[-1]
+    recovery = row.recovery
+    assert recovery is not None
+    answer = n.attach(model, request, result)
+    original = answer.studies[0].runs[-1]
+    document = n.project_answers(model, (answer,), versions={'netlab-sim': 'test'})
+    assert n.build_answers(document, model=model) == document
+    run_path = ('answers', 0, 'result', 'studies', 0, 'runs', len(study.runs) - 1)
+
+    def assign(value, path, replacement):
+        if not path:
+            return replacement
+        key, *rest = path
+        if isinstance(key, int):
+            return tuple(
+                assign(item, rest, replacement) if key == index else item
+                for index, item in enumerate(value)
+            )
+        return {**value, key: assign(value.get(key), rest, replacement)}
+
+    def attach(path, value):
+        name, *inner = path
+        changed = replace(row, **{name: assign(getattr(row, name), inner, value)})
+        return (
+            n.attach(
+                model,
+                request,
+                replace(
+                    result, studies=(replace(study, runs=(*study.runs[:-1], changed)),)
+                ),
+            )
+            .studies[0]
+            .runs[-1]
+        )
+
+    steps = recovery['steps']
+    change_at = next(
+        i for i, change in enumerate(recovery['changes']) if change['node'] == 'S'
+    )
+    change = recovery['changes'][change_at]
+    indices = {'fib_update': change['step']}
+    step = steps[change['step']]
+    while 'after' in step:
+        index = step['after']
+        step = steps[index]
+        indices[step['kind']] = index
+
+    for kind in ('detection', 'flooding', 'spf', 'fib_update'):
+        index = indices[kind]
+        step = steps[index]
+        changes = {
+            'kind': 'flooding' if kind != 'flooding' else 'detection',
+            'node': 'outside' if kind != 'detection' else 'A',
+            'start': step['end'] + 1,
+            'end': request.time.horizon,
+            'event': len(row.events),
+            'cause': 'unknown',
+            'after': len(steps),
+            'joined': (index,),
+        }
+        if kind == 'detection':
+            changes['link'] = 'S-A'
+        else:
+            changes['link'] = 'S-D'
+        changes['to'] = step['node']
+        assert set(step) <= changes.keys()
+        for key, value in changes.items():
+            path = ('recovery', 'steps', index, key)
+            with pytest.raises(n.Refused, match='steps') as refused:
+                attach(path, value)
+            assert refused.value.refusals[0].places
+            with pytest.raises((n.Refused, ValueError), match='steps'):
+                n.build_answers(
+                    assign(document, (*run_path, *path), value), model=model
+                )
+
+    for path, replacement in (
+        (('events', 0, 'element', 'link'), 'S-A'),
+        (('events', 0, 'kind'), 'outage_end'),
+        (('events', 0, 'instant'), 1),
+        (('events', 0, 'position'), -1),
+        (('events', 0, 'cause', 'cause', 'effect'), 'drop'),
+        (('events', 0, 'cause', 'interval', 0), 1),
+        (('events', 0, 'batch'), 999),
+        (('events', 0, 'reason'), {'invalid': True}),
+        (('recovery', 'changes', change_at, 'instant'), change['instant'] + 1),
+        (('recovery', 'changes', change_at, 'node'), 'outside'),
+        (('recovery', 'changes', change_at, 'step'), indices['spf']),
+        (('recovery', 'changes', change_at, 'event'), len(row.events)),
+        (('recovery', 'changes', change_at, 'cause'), 'unknown'),
+    ):
+        with pytest.raises((n.Refused, ValueError)):
+            attach(path, replacement)
+        with pytest.raises((n.Refused, ValueError)):
+            n.build_answers(
+                assign(document, (*run_path, *path), replacement), model=model
+            )
+    for index in indices.values():
+        for key in ('start', 'end'):
+            instant = steps[index][key]
+            assert (
+                attach(('recovery', 'steps', index, key), Fraction(instant)) == original
+            )
+
+
+def test_detection_of_an_expanded_wire_names_its_own_peer():
+    doc = model_document(
+        ('A-B', 'A-C', 'C-B'),
+        detection=2,
+        fib=3,
+        horizon=20,
+        demands={'b': {'source': 'A', 'destination': 'B', 'rate': 4}},
+    )
+    doc['network']['links'] = {
+        'fan': {'ends': ['A', ['B', 'C']], 'capacity': 11},
+        'C-B': {'ends': ['C', 'B'], 'capacity': 11},
+    }
+    doc['domains']['net']['spf_delay'] = 1
+    doc['failures'] = {'cut': {'nodes': 'B', 'effect': 'down'}}
+    doc['questions']['time']['outages'] = [{'failures': 'cut', 'start': 0}]
+    model = n.build_model(doc)
+    request = n.ask(model, 'time')
+    result = run(request, outputs=Outputs(recovery=True))
+    (study,) = result.studies
+    (row,) = study.runs
+    recovery = row.recovery
+    assert recovery is not None
+    n.attach(model, request, result)
+    steps = recovery['steps']
+    index = next(
+        i
+        for i, step in enumerate(steps)
+        if step['kind'] == 'detection' and step['node'] == 'A'
+    )
+    assert steps[index]['link'] == 'fan'
+    assert steps[index]['to'] == 'B'
+    for changes in ({'to': 'C'}, {'node': 'C'}, {'to': None}):
+        step = {
+            key: value
+            for key, value in {**steps[index], **changes}.items()
+            if value is not None
+        }
+        changed = replace(
+            row,
+            recovery={
+                **recovery,
+                'steps': (*steps[:index], step, *steps[index + 1 :]),
+            },
+        )
+        with pytest.raises(n.Refused, match='Detection'):
+            n.attach(
+                model,
+                request,
+                replace(result, studies=(replace(study, runs=(changed,)),)),
+            )
