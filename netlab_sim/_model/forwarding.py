@@ -425,7 +425,7 @@ def steer(
         # The rule is consumed; ordinary lookup cannot match it again. Down
         # IGP policy next hops are also excluded by the RIB compiler.
         return POLICY_DOWN if program.fallback == FALLBACK_DROP else None
-    return _select_list(view, packet, program.lists, select)
+    return _select_list(view, packet, program.lists, select, 'lists')
 
 
 def _select_list(
@@ -433,12 +433,13 @@ def _select_list(
     packet: IPPacket,
     lists: tuple[tuple[Srv6Encap, int], ...],
     select: Selection | None,
+    domain: str = 'policy',
 ) -> Srv6Encap:
     """Pick a segment list. Local repair first drops those that cannot leave."""
     if len(lists) > 1 and view.local_repair():
         lists = tuple(item for item in lists if _can_leave(view, item[0])) or lists
     choices, weights = zip(*lists, strict=True)
-    return choices[_select(view, 'policy', packet, weights, select)]
+    return choices[_select(view, domain, packet, weights, select)]
 
 
 def _can_leave(view: DeviceView, encap: Srv6Encap) -> bool:

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections import defaultdict
 from collections.abc import Callable, Iterable, Iterator, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from fractions import Fraction
 from typing import TYPE_CHECKING
 
@@ -13,9 +13,11 @@ import netlab_model as nm  # pyright: ignore[reportMissingImports]
 from netlab_sim._adapter import MAX_MESHES
 from netlab_sim._agents.open_r import OpenRState, Publication, adjacencies
 from netlab_sim._base.core import SimTime
+from netlab_sim._model import forwarding as fw
 from netlab_sim._model import srv6 as sr
 from netlab_sim._model.addressing import AddressFamily
 from netlab_sim._model.contracts import STATIC
+from netlab_sim._model.flows import edge_of_location
 from netlab_sim._model.forwarding import SRV6_LOCAL
 from netlab_sim._model.igp import learned_links
 from netlab_sim._model.state import PMap
@@ -42,10 +44,12 @@ class ControllerRequest:
     """The offset of the read in the model's time unit, negative before zero."""
     topology: tuple[nm.TopologyEdge, ...]
     """The directions of the links that the IGP knows, each with its advertised
-    metric and current capacity."""
+    metric, its current capacity and the loads of priorities older than some mesh."""
     offers: tuple[nm.TunnelOffer, ...]
     """The traffic that each head sends into a mesh toward each tail, including
     what is lost on the way. A zero offer still asks for tunnels."""
+    tunnels: tuple[nm.Tunnel, ...]
+    """The tunnels in use of those meshes that are older than some other mesh."""
 
 
 Controller = Callable[[ControllerRequest], Sequence[nm.Tunnel]]
@@ -69,6 +73,11 @@ class _Cycle:
     removed: list[nm.Tunnel] = field(default_factory=list)
     added: list[nm.Tunnel] = field(default_factory=list)
 
+
+_Reading = tuple[
+    tuple[nm.TopologyEdge, ...], tuple[nm.TunnelOffer, ...], tuple[nm.Tunnel, ...]
+]
+"""The topology, the offers and the older tunnels of a `ControllerRequest`."""
 
 _Joint = tuple[int, int, tuple[int, ...]]
 """A router in the middle of a long path, the tail and the links that remain."""
@@ -100,7 +109,15 @@ class TunnelControl:
             if model.open_r
             else {}
         )
-        self.inputs: tuple[object, object] | None = None
+        self.priorities = {
+            model.meshes[flow.mesh - 1]: flow.priority
+            for flow in model.flows
+            if flow.mesh
+        }
+        self.youngest = max(self.priorities.values())
+        """What is not older than this priority cannot change the tunnels."""
+        self.known: object = None
+        """What the answer was computed from (:meth:`_basis`)."""
         self.answer: dict[int, tuple[nm.Tunnel, ...]] = {}
         self.planned: dict[int, tuple[nm.Tunnel, ...]] = {}
         """The groups of every head once all scheduled installations are done."""
@@ -146,15 +163,48 @@ class TunnelControl:
             for edge, metric in edges
         )
 
-    def _read(self) -> tuple[tuple[nm.TopologyEdge, ...], tuple[nm.TunnelOffer, ...]]:
+    def _loads(self) -> dict[int, dict[int, list[int]]]:
+        """Units by direction and priority, outside the meshes and inside them."""
+        placement = self.sim.state.placement
+        assert placement is not None
+        carried: dict[int, dict[int, list[int]]] = defaultdict(
+            lambda: defaultdict(lambda: [0, 0])
+        )
+        for flow in self.model.flows:
+            if flow.priority >= self.youngest:
+                continue
+            demand, inside = placement.demands[flow.id], flow.mesh > 0
+            for edge, units in demand.edges:
+                carried[edge][flow.priority][inside] += round(units)
+            for reason, where, units in demand.drops:
+                edge = edge_of_location(where)
+                if edge is not None and reason != fw.LOOP:
+                    carried[edge][flow.priority][inside] -= round(units)
+        return carried
+
+    def _read(self) -> _Reading:
         model, state = self.model, self.sim.state
+        carried = self._loads()
         topology = []
         for device, port, metric in self._links():
             wire = model.ports[port]
-            capacity = state.links[wire.id].config.capacity * model.q
+            link, node = state.links[wire.id], model.node_rows[device]
+            loads = carried.get(2 * link.index + (node != wire.a), {})
             topology.append(
                 nm.TopologyEdge(
-                    wire.row, model.node_rows[device], metric, _exact(capacity)
+                    wire.row,
+                    node,
+                    metric,
+                    _exact(link.config.capacity * model.q),
+                    tuple(
+                        (
+                            priority,
+                            _exact(outside * model.q),
+                            _exact(inside * model.q),
+                        )
+                        for priority, (outside, inside) in sorted(loads.items())
+                        if outside or inside
+                    ),
                 )
             )
         assert state.placement is not None
@@ -178,18 +228,61 @@ class TunnelControl:
             )
             for mesh, head, tail in model.tunnel_pairs
         )
-        return tuple(topology), offers
+        tunnels = tuple(
+            tunnel
+            for _, rows in sorted(self.installed.items())
+            for tunnel in rows
+            if self.priorities[tunnel.mesh] < self.youngest
+        )
+        return tuple(topology), offers, tunnels
+
+    def _basis(self, reading: _Reading) -> object:
+        """What the paths of the present answer depend on in a reading.
+
+        Older tunnels that stay count with their measured load and others with
+        their offers. So a load that is as planned is no news once they are in use.
+        """
+        topology, offers, tunnels = reading
+        inside: dict[tuple[int, int, int], object] = {}
+        for priority in set(self.priorities.values()):
+            if priority == self.youngest:
+                continue
+            answer = {
+                tunnel
+                for rows in self.answer.values()
+                for tunnel in rows
+                if self.priorities[tunnel.mesh] == priority
+            }
+            if answer == {t for t in tunnels if self.priorities[t.mesh] == priority}:
+                loads = {
+                    (edge.link, edge.from_): rate
+                    for edge in topology
+                    for older, _, rate in edge.loads
+                    if older == priority
+                }
+            else:
+                loads = nm.tunnel_loads(self.model.request, offers, answer)
+            inside |= {(priority, *edge): rate for edge, rate in loads.items() if rate}
+        outside = tuple(
+            replace(
+                edge,
+                loads=tuple((older, rate, 0) for older, rate, _ in edge.loads if rate),
+            )
+            for edge in topology
+        )
+        return outside, offers, inside
 
     def _ask(self, cycle: int, time: Fraction) -> None:
         """Take a reading. Without news the previous answer stands."""
         inputs = self._read()
-        if inputs == self.inputs:
+        if self.known is not None and self._basis(inputs) == self.known:
             return
         try:
             answer = self.controller(ControllerRequest(cycle, time, *inputs))
         except Exception as error:
             raise CallbackError(error) from error
-        self.inputs, self.answer = inputs, self._checked(answer, *inputs)
+        self.answer = self._checked(answer, *inputs[:2])
+        self.known = self._basis(inputs)
 
     def _checked(
         self,
@@ -214,11 +307,17 @@ class TunnelControl:
                 passed.add(node)
             if path[:3] not in asked or node != tunnel.tail:
                 raise ValueError(f'controller: {tunnel} answers no offer')
-            if path in seen or type(tunnel.weight) is not int or tunnel.weight < 1:
+            numbers = {(*path[:3], number) for number in tunnel.lsps}
+            if (
+                path in seen
+                or not tunnel.lsps
+                or len(numbers) < len(tunnel.lsps)
+                or not seen.isdisjoint(numbers)
+            ):
                 raise ValueError(
-                    f'controller: {tunnel} needs a path of its own and a positive weight'
+                    f'controller: {tunnel} needs a path and LSP numbers of its own'
                 )
-            seen.add(path)
+            seen |= {path, *numbers}
             groups[tunnel.head].append(tunnel)
         return {
             head: tuple(sorted(rows, key=lambda t: (t.mesh, t.tail, self._route(t))))
@@ -226,10 +325,7 @@ class TunnelControl:
         }
 
     def _route(self, tunnel: nm.Tunnel) -> tuple[tuple[int, int], ...]:
-        """The routers of a path, and the link to each. Rows sort as names do.
-
-        The tunnel whose next router sorts first wins a tie, as a next hop does.
-        """
+        """The routers of a path, and the link to each. Rows sort as names do."""
         node, hops = tunnel.head, []
         for link in tunnel.links:
             node = self.model.far_end(link, node)
@@ -385,10 +481,15 @@ class TunnelControl:
         Return the epoch of the inputs that have it.
         """
         groups: dict[tuple[int, int], list[sr.SegmentList]] = defaultdict(list)
-        for tunnel in self.configured.get(router, ()):
-            color = self.model.meshes.index(tunnel.mesh) + 1
+        lsps = [
+            (number, self.model.meshes.index(tunnel.mesh) + 1, tunnel)
+            for tunnel in self.configured.get(router, ())
+            for number in tunnel.lsps
+        ]
+        # The order of the lists is that of the LSPs, which share units by it.
+        for _, color, tunnel in sorted(lsps, key=lambda lsp: lsp[:2]):
             groups[color, tunnel.tail].append(
-                self._segments(router, tunnel.tail, tunnel.links, tunnel.weight)
+                self._segments(router, tunnel.tail, tunnel.links)
             )
         for (at, tail, links), binding in self.joints.items():
             if at == router:
@@ -408,9 +509,7 @@ class TunnelControl:
         inputs = self.sim.state.devices[name].resolver_input_epoch
         return inputs.get(AddressFamily.IPV6, 0)
 
-    def _segments(
-        self, node: int, tail: int, links: tuple[int, ...], weight: int = 1
-    ) -> sr.SegmentList:
+    def _segments(self, node: int, tail: int, links: tuple[int, ...]) -> sr.SegmentList:
         segments: list[sr.Segment] = []
         for link in links[:_LINES]:
             segments.append(
@@ -420,7 +519,7 @@ class TunnelControl:
         if rest := links[_LINES:]:
             segments.append(self.joints[node, tail, rest].sid)
         segments.append(sr.TermSeg(self.model.device_names[tail]))
-        return sr.SegmentList(tuple(segments), weight)
+        return sr.SegmentList(tuple(segments))
 
     def _joints_of(self, tunnel: nm.Tunnel) -> list[_Joint]:
         """The joints of a tunnel, the last one first."""
@@ -491,7 +590,7 @@ class TunnelControl:
             or self.wanted
             or self.given
             or self.answer != self.planned
-            or self._read() != self.inputs
+            or self._basis(self._read()) != self.known
         )
 
     # -- failures ---------------------------------------------------------------

@@ -8,6 +8,7 @@ with are written below by hand.
 
 import copy
 import os
+from dataclasses import replace
 
 import pytest
 
@@ -146,9 +147,10 @@ PATHS = {
 class Controller:
     """Answer with the hand-written paths and keep what was asked."""
 
-    def __init__(self, bound, paths=PATHS, count=None, weights=()):
+    def __init__(self, bound, paths=PATHS, count=None, lsps=None):
         self.model, self.paths, self.asked = bound, paths, []
-        self.weights = dict(weights)
+        self.lsps = lsps or {}
+        """The numbers of the LSPs on a path, if not one more LSP for each path."""
         self.count = {'gold': 2, 'bulk': 1} if count is None else count
         links, nodes = bound.links, bound.nodes
         self.name = dict(enumerate(nodes.addresses))
@@ -164,7 +166,7 @@ class Controller:
         tunnels = []
         for offer in request.offers:
             key = offer.mesh, self.name[offer.head], self.name[offer.tail]
-            left = self.count[offer.mesh]
+            left, number = self.count[offer.mesh], 0
             for path in self.paths.get(key, ()):
                 nodes = path.split()
                 steps = [
@@ -175,8 +177,18 @@ class Controller:
                     left -= 1
                     links = tuple(link for link, _ in steps)
                     ends = offer.mesh, offer.head, offer.tail
-                    tunnels.append(n.Tunnel(*ends, links, self.weights.get(path, 1)))
+                    lsps = self.lsps.get(path, (number,))
+                    tunnels.append(n.Tunnel(*ends, links, lsps))
+                    number += 1
         return tunnels
+
+    def loads(self, request):
+        ends = {(link, pair[0]): pair for pair, link in self.link.items()}
+        return {
+            ends[edge.link, self.name[edge.from_]]: edge.loads
+            for edge in request.topology
+            if edge.loads
+        }
 
     def offers(self, request):
         return {
@@ -186,12 +198,12 @@ class Controller:
         }
 
 
-def ask(doc, paths=PATHS, count=None, weights=(), *, outputs=None, **options):
+def ask(doc, paths=PATHS, count=None, lsps=None, *, outputs=None, **options):
     if outputs is None:
         outputs = frontend.Outputs(loads=True)
     bound = n.build_model(doc)
     request = n.ask(bound, 'loss')
-    controller = Controller(bound, paths, count, weights)
+    controller = Controller(bound, paths, count, lsps)
     result = frontend.run(request, controller=controller, outputs=outputs, **options)
     (study,) = n.attach(bound, request, result).studies
     controller.study = study
@@ -284,11 +296,45 @@ def test_what_the_controller_is_told():
     assert len(healthy.offers) == len(pairs) == 2 * len(ends) * (len(ends) - 1)
     # An external link is not in the IGP. The traffic has moved to E2.
     assert (later.cycle, later.time) == (1, 30000)
-    assert later.topology == healthy.topology
+    assert [replace(e, loads=()) for e in later.topology] == [
+        replace(e, loads=()) for e in healthy.topology
+    ]
     assert controller.offers(later) == {
         ('gold', 'R', 'E2'): 40,
         ('bulk', 'R', 'E2'): 40,
     }
+    # Gold is older than bulk, so its tunnels and what they carry are told.
+    assert {t.mesh for t in later.tunnels} == {'gold'}
+    assert controller.loads(later) == {
+        ('R', 'P1'): ((0, 0, 20),),
+        ('P1', 'P2'): ((0, 0, 20),),
+        ('R', 'P2'): ((0, 0, 20),),
+        ('P2', 'E2'): ((0, 0, 40),),
+    }
+
+
+@pytest.mark.parametrize(
+    ('priority', 'loads', 'reads'),
+    [
+        (0, {('R', 'P1'): ((0, 10, 0),), ('P1', 'E1'): ((0, 10, 0),)}, [0, 1, 2]),
+        # Traffic of the meshes' own priority cannot change their tunnels.
+        (1, {}, [0]),
+    ],
+)
+def test_the_controller_reads_older_traffic_beside_the_tunnels(priority, loads, reads):
+    """x1 stops at 20000 and is back at 40000."""
+    doc = document(horizon=100000)
+    doc['demands']['x1'].update(
+        priority=priority, scale={'values': [1, 0, 1, 1, 1], 'every': 20000}
+    )
+    doc['demands']['gold']['priority'] = 1
+    for mesh in doc['domains']['wan']['meshes'].values():
+        mesh['traffic_matrix'] = 'measured'
+    _, controller = ask(doc)
+    assert controller.loads(controller.asked[0]) == loads
+    assert [request.cycle for request in controller.asked] == reads
+    if priority == 0:
+        assert controller.loads(controller.asked[1]) == {}
 
 
 def test_the_controller_is_asked_only_when_something_has_changed():
@@ -309,13 +355,18 @@ def test_the_events_name_the_tunnels():
     (cycle,) = events(run, 'tunnels_installed')
     assert cycle['element'] == {'domain': 'wan'}
     assert (cycle['instant'], cycle['cycle'], cycle['read']) == (31050, 1, 30000)
-    assert sorted(map(path, cycle['removed'])) == [
-        ('wan/gold', 'E1', 'R', 'P1-E1 R-P1'),
-        ('wan/gold', 'R', 'E1', 'R-P1 P1-E1'),
+    # LSP 0 of each group moves to the path of LSP 1, and LSP 1 to a third one.
+    assert sorted((*path(t), t['lsps']) for t in cycle['removed']) == [
+        ('wan/gold', 'E1', 'R', 'P1-E1 R-P1', (0,)),
+        ('wan/gold', 'E1', 'R', 'P2-E1 R-P2', (1,)),
+        ('wan/gold', 'R', 'E1', 'R-P1 P1-E1', (0,)),
+        ('wan/gold', 'R', 'E1', 'R-P2 P2-E1', (1,)),
     ]
-    assert sorted(map(path, cycle['added'])) == [
-        ('wan/gold', 'E1', 'R', 'P2-E1 P1-P2 R-P1'),
-        ('wan/gold', 'R', 'E1', 'R-P1 P1-P2 P2-E1'),
+    assert sorted((*path(t), t['lsps']) for t in cycle['added']) == [
+        ('wan/gold', 'E1', 'R', 'P2-E1 P1-P2 R-P1', (1,)),
+        ('wan/gold', 'E1', 'R', 'P2-E1 R-P2', (0,)),
+        ('wan/gold', 'R', 'E1', 'R-P1 P1-P2 P2-E1', (1,)),
+        ('wan/gold', 'R', 'E1', 'R-P2 P2-E1', (0,)),
     ]
     assert run.convergence == {'start': 31050, 'last_fib_update': 31050}
 
@@ -624,40 +675,78 @@ def test_a_head_waits_for_a_joint_that_waits_for_the_igp():
 @pytest.mark.parametrize('nodes', ['ABCD', 'KLMZ'])
 @pytest.mark.parametrize('swap', [False, True])
 @pytest.mark.parametrize(
-    ('rate', 'capacity', 'weight', 'lost'),
+    ('rate', 'by_b', 'by_c', 'lost'),
     [
-        # One unit goes by B, whose name sorts first, and is lost beyond it.
-        (1, 1, 1, 1),
-        # Two of three units go by B.
-        (3, 2, 1, 2),
-        # C has twice the weight and takes the first unit, 2/1 against 1/1. Then
-        # both stand at 1 and B, which sorts first, takes the second.
-        (2, 2, 2, 1),
+        # The one unit takes LSP 0. If that goes by B, it is lost beyond it.
+        (1, (0,), (1,), 1),
+        (1, (1,), (0,), 0),
+        # Of three units, LSP 0 takes the first and the third.
+        (3, (0,), (1,), 2),
+        (3, (1,), (0,), 1),
+        # Of four units on three LSPs, LSP 0 takes the first and the fourth.
+        (4, (0,), (1, 2), 2),
+        (4, (1,), (0, 2), 1),
     ],
 )
-def test_the_name_of_a_link_decides_no_tie(nodes, swap, rate, capacity, weight, lost):
-    """Links may have any name and routers any that keeps their order."""
+def test_units_take_the_lsps_by_number(nodes, swap, rate, by_b, by_c, lost):
+    """Neither links nor routers decide by their names."""
     a, b, c, d = nodes
-    links = {f'{a} {b}': capacity, f'{a} {c}': 40, f'{b} {d}': capacity, f'{c} {d}': 40}
+    links = dict.fromkeys((f'{a} {b}', f'{a} {c}', f'{b} {d}', f'{c} {d}'), 40)
     names = {f'{a} {b}': 'zz' if swap else 'aa', f'{a} {c}': 'mm', f'{b} {d}': 'cut'}
     doc = network(links, {'one': (a, d, rate)}, names=names, controller_phase=20)
     outages(doc, ('cut', 0, None))
     paths = {('gold', a, d): (f'{a} {b} {d}', f'{a} {c} {d}')}
-    run, _ = ask(doc, paths, weights={f'{a} {c} {d}': weight})
+    run, _ = ask(doc, paths, lsps={f'{a} {b} {d}': by_b, f'{a} {c} {d}': by_c})
     assert volumes(run) == {'one': lost * 25}
 
 
+@pytest.mark.parametrize(
+    ('rates', 'lost'),
+    [
+        # Each demand goes on where the one before it stopped. Units 0 and 2 of all
+        # take LSP 0, which fails beyond the head.
+        ((1, 1, 1), (1, 0, 1)),
+        ((1, 3), (1, 1)),
+        ((2, 2), (1, 1)),
+    ],
+)
+def test_demands_share_the_lsps_in_one_sequence(rates, lost):
+    links = dict.fromkeys(('A B', 'A C', 'B D', 'C D'), 40)
+    demands = {f'd{i}': ('A', 'D', rate) for i, rate in enumerate(rates)}
+    doc = network(links, demands, names={'B D': 'cut'}, controller_phase=20)
+    doc['questions']['loss']['horizon'] = 20
+    outages(doc, ('cut', 0, None))
+    run, _ = ask(doc, {('gold', 'A', 'D'): ('A B D', 'A C D')})
+    assert volumes(run) == {f'd{i}': units * 20 for i, units in enumerate(lost)}
+
+
+def test_the_lsps_that_are_left_share_the_units_again():
+    """LSP 0 fails at the head, which takes it out in 5. Unit 0 moves to LSP 1. Unit
+    1 had LSP 1 and moves to the second one left, LSP 2, which is broken further on."""
+    links = dict.fromkeys(('A B', 'A C', 'A E', 'B D', 'C D', 'E D'), 40)
+    names = {'A B': 'near', 'E D': 'far'}
+    demands = {'d0': ('A', 'D', 1), 'd1': ('A', 'D', 1)}
+    doc = network(links, demands, names=names, controller_phase=20)
+    doc['questions']['loss']['horizon'] = 20
+    outages(doc, ('near', 0, None), ('far', 0, None))
+    paths = {('gold', 'A', 'D'): ('A B D', 'A C D', 'A E D')}
+    run, _ = ask(doc, paths, {'gold': 3})
+    assert volumes(run) == {'d0': 5, 'd1': 15}
+
+
 @pytest.mark.parametrize('swap', [False, True])
-def test_the_name_of_a_link_decides_no_tie_on_a_shared_one(swap):
-    """Two tunnels bring 2 each to R-S, which has room for 3. The one that goes on
-    by B passes 2, and loses them on the link that fails."""
+@pytest.mark.parametrize(('by_b', 'lost'), [(0, 1 + 2), (1, 1 + 1)])
+def test_a_full_link_takes_the_lsps_by_number(swap, by_b, lost):
+    """Two tunnels bring 2 each to R-S, which has room for 3. The LSP with the lower
+    number passes 2. What goes on by B is lost on the link that fails."""
     links = {'A R': 40, 'R S': 3, 'S B': 40, 'S C': 40, 'B D': 40, 'C D': 40}
     names = {'S B': 'zz' if swap else 'aa', 'S C': 'mm', 'B D': 'cut'}
     doc = network(links, {'one': ('A', 'D', 4)}, names=names, controller_phase=20)
     doc['questions']['loss']['horizon'] = 20
     outages(doc, ('cut', 0, None))
-    run, _ = ask(doc, {('gold', 'A', 'D'): ('A R S B D', 'A R S C D')})
-    assert volumes(run) == {'one': (1 + 2) * 20}
+    lsps = {'A R S B D': (by_b,), 'A R S C D': (1 - by_b,)}
+    run, _ = ask(doc, {('gold', 'A', 'D'): tuple(lsps)}, lsps=lsps)
+    assert volumes(run) == {'one': lost * 20}
 
 
 def two_exits(ends, demands, *, slow=None):
@@ -842,11 +931,15 @@ def test_the_fact_that_decides_must_be_written(failure, fact, other):
 @pytest.mark.parametrize(
     ('change', 'message'),
     [
-        (lambda t: n.Tunnel(t.mesh, t.head, t.tail, t.links[::-1], 1), 'not a path'),
-        (lambda t: n.Tunnel(t.mesh, t.head, t.tail, t.links[:1], 1), 'no offer'),
-        (lambda t: n.Tunnel('iron', t.head, t.tail, t.links, 1), 'no offer'),
-        (lambda t: n.Tunnel(t.mesh, t.head, t.tail, t.links, 0), 'positive weight'),
-        (lambda t: n.Tunnel(t.mesh, t.head, t.tail, t.links[:1] * 3, 1), 'twice'),
+        (lambda t: n.Tunnel(t.mesh, t.head, t.tail, t.links[::-1], (0,)), 'not a path'),
+        (lambda t: n.Tunnel(t.mesh, t.head, t.tail, t.links[:1], (0,)), 'no offer'),
+        (lambda t: n.Tunnel('iron', t.head, t.tail, t.links, (0,)), 'no offer'),
+        (lambda t: n.Tunnel(t.mesh, t.head, t.tail, t.links, ()), 'numbers of its own'),
+        (
+            lambda t: n.Tunnel(t.mesh, t.head, t.tail, t.links, (3, 3)),
+            'numbers of its own',
+        ),
+        (lambda t: n.Tunnel(t.mesh, t.head, t.tail, t.links[:1] * 3, (0,)), 'twice'),
     ],
 )
 def test_an_answer_that_cannot_be_installed_is_an_error(change, message):

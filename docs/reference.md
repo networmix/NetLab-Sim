@@ -330,13 +330,27 @@ question that uses a mesh is refused without one, and other questions ignore the
 argument.
 
 **What the controller sees.** A `ControllerRequest` has the number of the read
-(`cycle`), its `time`, the `topology` and the `offers`. An offer is the traffic
-that a head sends into a mesh towards a tail at that instant, including what is
-lost on the way. A group without traffic has an offer of zero and still gets
-tunnels. The callback returns strict paths over the links of the topology that
-pass no router twice, each with a positive whole `weight` and at most one tunnel
-per path, for the heads and tails in `offers`. Any other answer raises an error.
-It is called again only when the topology or an offer has changed.
+(`cycle`), its `time`, the `topology`, the `offers` and `tunnels`. An offer is
+the traffic that a head sends into a mesh towards a tail at that instant,
+including what is lost on the way. A group without traffic has an offer of zero
+and still gets tunnels. Each direction of the topology has `loads`: a priority,
+the rate that its traffic takes there outside the tunnels and the rate inside
+them. Only priorities older than that of some mesh are given, since no other
+traffic can change the placement, and `tunnels` are those in use of the older
+meshes.
+
+The callback returns strict paths over the links of the topology that pass no
+router twice, for the heads and tails in `offers`. A tunnel holds in `lsps` the
+numbers of the LSPs that take its path. A path and a number occur once for a
+mesh, head and tail. Any other answer raises an error. It is called again only
+when the topology, an offer or a load outside the tunnels has changed, or when
+older tunnels carry less than their offers would put on them.
+
+**How traffic is divided.** All units that enter the group of a mesh towards a
+tail form one sequence, in the order of the demands, and take the LSPs in use in
+turn, in the order of their numbers. On a full link the LSPs of a demand share
+what it may pass, and on a tie the lower number goes first. This is the rule of
+a placement too, so a settled run gives its rates.
 
 With `shortest_paths` the topology contains the links inside the AS that neither
 end has detected as down, with the metric that each end advertises and the

@@ -21,9 +21,22 @@ for 0.3.0 needs the change below.
   [changes of NetLab-Model](https://github.com/networmix/NetLab-Model/blob/v0.5.0/CHANGELOG.md).
   If the `order` of competing work does not settle which goes first, the run
   ends as `disputed` and names the work.
-- **Answers files**: **BREAKING** `netlab-sim run` writes `netlab-answers/7`, and
+- **Answers files**: **BREAKING** `netlab-sim run` writes `netlab-answers/8`, and
   NetLab-Model 0.5.0 opens no other version. Run the questions of older files
   again.
+- **Meshes settle at the rates of a placement**: the demands of a mesh with the
+  same head and tail now take its LSPs in one sequence of units, and on a full
+  link the LSP with the lower number goes first on a tie. Before, each demand
+  gave its first unit to the first tunnel, and LSPs on one path were merged into
+  a weight, so losses could differ from those of a placement question. Run
+  questions with meshes again. See
+  [how traffic is divided](docs/reference.md#tunnels-and-their-controller).
+- **Tunnel controllers**: **BREAKING** a `controller` callback returns each
+  tunnel with the numbers of its LSPs in `lsps`, not with a `weight`, and the
+  events of a run have them too. `ControllerRequest` has the `tunnels` in use of
+  older meshes, and `loads` of the topology say what older traffic takes on each
+  link. Pass both on: a controller that ignores them places LSPs on links that
+  older traffic beside the meshes already fills.
 - **Refusals**: a question that Sim does not answer is refused under the rule
   `not-implemented`, not `release-1`.
 - **Random failures**: **BREAKING** A question with `random_failures` can give

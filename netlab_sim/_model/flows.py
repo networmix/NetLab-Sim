@@ -23,7 +23,16 @@ from dataclasses import field
 from fractions import Fraction
 from functools import partial
 from itertools import groupby
-from typing import Any, Iterator, Literal, NamedTuple, TypeVar
+from typing import (
+    Any,
+    Callable,
+    Iterator,
+    Literal,
+    Mapping,
+    NamedTuple,
+    Sequence,
+    TypeVar,
+)
 
 from netlab_sim._model import derive
 from netlab_sim._model import forwarding as fw
@@ -378,7 +387,8 @@ class _PacketState(NamedTuple):
     distinguishes an unconsumed demand override from subsequent ingress;
     without that override ORIGINATED and TRANSIT are equivalent in FLUID.
     The policies that a packet went through are no part of it: they change no
-    decision, and a router that meets the packet again must recognize it.
+    decision, and a router that meets the packet again must recognize it. ``lsp``
+    is one, while units are numbered: LSPs that meet on a line lose separately.
     """
 
     inner_af: int
@@ -387,6 +397,8 @@ class _PacketState(NamedTuple):
     active_da: int
     stage: int
     wire: tuple
+    lsp: tuple[int, ...] = ()
+    """The endpoint and the position of the segment list that carries it."""
 
     def frame_size(self) -> int:
         if self.outer or self.srh_entries:
@@ -401,6 +413,20 @@ _Policies = tuple[tuple[str, int, int], ...]
 
 _Shares = dict[_Policies, Fraction]
 """How much of a share went through each set of policies, if any."""
+
+_Bundle = tuple[int, tuple[str, int, int]]
+"""The depth of a choice in a branch, and the policy whose lists it is among."""
+
+LspUnits = Callable[[int, int, int], Sequence[int]]
+"""How many of the units from a first number on each of some lists takes."""
+
+
+class _Numbering(NamedTuple):
+    """One sequence of units for each policy, through all demands that enter it."""
+
+    share: LspUnits
+    first: Mapping[tuple[str, int, int], int]
+    """The units that earlier demands sent into each policy."""
 
 
 _Entry = tuple[_Vertex, int]
@@ -434,6 +460,8 @@ class _Edge:
     branch: tuple[int, ...] = ()
     policies: _Policies = ()
     """The policies that this decision applied."""
+    bundle: _Bundle | None = None
+    lsp: tuple[int, ...] = ()
 
 
 class _Terminal(NamedTuple):
@@ -441,6 +469,7 @@ class _Terminal(NamedTuple):
     fraction: Fraction
     branch: tuple[int, ...] = ()
     policies: _Policies = ()
+    bundle: _Bundle | None = None
 
 
 _Decision = tuple[str, Any, list[_Edge], list[_Terminal]]
@@ -644,6 +673,7 @@ def _forward_edges(
     *,
     steer: PolicyRef | None = None,
     endpoints: FlowEndpoints | None = None,
+    numbered: bool = False,
 ) -> _Decision:
     """Enumerate the interpreter's weighted decisions, preserving packet state.
 
@@ -684,17 +714,25 @@ def _forward_edges(
         choices, share = branches.pop()
         cursor = 0
 
-        def select(_domain, _key, weights, choices=choices):
-            nonlocal cursor
-            if len(weights) == 1:
-                return 0
-            if cursor == len(choices):
-                raise _Branch(weights)
-            choice = choices[cursor]
-            cursor += 1
+        observed: list[tuple[int, int]] = []
+        bundle: _Bundle | None = None
+        lsp = packet_state.lsp
+
+        def select(domain, _key, weights, choices=choices, observed=observed):
+            nonlocal cursor, bundle, lsp
+            choice = 0
+            if len(weights) > 1:
+                if cursor == len(choices):
+                    raise _Branch(weights)
+                choice = choices[cursor]
+                cursor += 1
+            # A joint on the way of a long path continues the same LSP.
+            if numbered and domain == 'lists' and observed and not packet_state.outer:
+                lsp = observed[-1][1], choice
+                if len(weights) > 1:
+                    bundle = cursor - 1, (device, *observed[-1])
             return choice
 
-        observed: list[tuple[int, int]] = []
         try:
             result = fw.forward_ip(
                 view,
@@ -720,7 +758,7 @@ def _forward_edges(
                 if result.outcome == fw.DELIVER
                 else result.reason or fw.NO_ROUTE
             )
-            drops.append(_Terminal(reason, share, choices, applied))
+            drops.append(_Terminal(reason, share, choices, applied, bundle))
             continue
         assert result.packet is not None and result.peer is not None
         output = result.packet
@@ -728,6 +766,9 @@ def _forward_edges(
         arriving = output
         if blocked is None:
             arriving = _taken_up(_View(state, result.peer[0], endpoints), output)
+        successor = _state_from_packet(arriving, TRANSIT)
+        if lsp and successor.outer:
+            successor = successor._replace(lsp=lsp)
         edges.append(
             _Edge(
                 result.edge_id,
@@ -735,9 +776,11 @@ def _forward_edges(
                 share,
                 blocked,
                 frame_size(output),
-                _state_from_packet(arriving, TRANSIT),
+                successor,
                 choices,
                 applied,
+                bundle,
+                lsp,
             )
         )
     return fw.TRANSMIT, entry, edges, drops
@@ -781,7 +824,16 @@ def _highest_averages(units: int, weights: list[int] | list[Fraction]) -> list[i
     return allocated
 
 
-def _split_legs(units: int, egress: list[_Edge], drops: list[_Terminal]) -> list[int]:
+_Numbers = dict[tuple[str, int, int], tuple[int, int]]
+"""The first unit and the count that a demand sends into each policy."""
+
+
+def _split_legs(
+    units: int,
+    egress: list[_Edge],
+    drops: list[_Terminal],
+    numbering: _Numbering | None = None,
+) -> list[int]:
     """Apply the split to each installed group, including nested bundle choices."""
     branches = [leg.branch for leg in egress] + [drop.branch for drop in drops]
     weights = [leg.fraction for leg in egress] + [drop.fraction for drop in drops]
@@ -806,8 +858,19 @@ def _split_legs(units: int, egress: list[_Edge], drops: list[_Terminal]) -> list
                 list(group)
                 for _, group in groupby(indices, key=lambda i: branches[i][depth])
             ]
-            shares = [sum((weights[i] for i in group), Fraction(0)) for group in groups]
-            for group, n in zip(groups, _highest_averages(count, shares), strict=True):
+            first = indices[0]
+            bundle = (
+                egress[first] if first < len(egress) else drops[first - len(egress)]
+            ).bundle
+            if numbering is not None and bundle is not None and bundle[0] == depth:
+                start = numbering.first.get(bundle[1], 0)
+                counts = numbering.share(start, count, len(groups))
+            else:
+                shares = [
+                    sum((weights[i] for i in group), Fraction(0)) for group in groups
+                ]
+                counts = _highest_averages(count, shares)
+            for group, n in zip(groups, counts, strict=True):
                 allocate(group, n, depth + 1)
 
     allocate(sorted(range(len(weights)), key=branches.__getitem__), units, 0)
@@ -959,6 +1022,7 @@ def walk_class(
     expanded: dict[_Vertex, _Decision] | None = None,
     demand_id: str = '',
     endpoints: FlowEndpoints | None = None,
+    numbering: _Numbering | None = None,
 ) -> ClassResult:
     """Walk one class, propagating original payload fractions (packet rate).
 
@@ -990,7 +1054,12 @@ def walk_class(
         dec = expanded.get(v) if expanded is not None else None
         if dec is None:
             dec = _forward_edges(
-                state, d, packet_state, steer=steer, endpoints=endpoints
+                state,
+                d,
+                packet_state,
+                steer=steer,
+                endpoints=endpoints,
+                numbered=numbering is not None,
             )
             if expanded is not None:
                 expanded[v] = dec
@@ -1055,12 +1124,12 @@ def walk_class(
                     # aggregate without taking back any previous allocation.
                     total = arrivals.get(v, 0) + count
                     arrivals[v] = total
-                    slots = _split_legs(total, egress, node_drops)
+                    slots = _split_legs(total, egress, node_drops, numbering)
                     prior = allocations.get(v, [0] * len(slots))
                     counts = [new - old for new, old in zip(slots, prior, strict=True)]
                     allocations[v] = slots
                 else:
-                    counts = _split_legs(count, egress, node_drops)
+                    counts = _split_legs(count, egress, node_drops, numbering)
                 leg_shares = [Fraction(n, units) for n in counts[: len(egress)]]
                 local_shares = [Fraction(n, units) for n in counts[len(egress) :]]
             for terminal, share in zip(node_drops, local_shares, strict=True):
@@ -1471,8 +1540,14 @@ def derive_placement(
     admission: Admission = 'none',
     *,
     q: Fraction | float | int = 1,
+    lsp_units: LspUnits | None = None,
 ) -> NetworkState:
-    """Place every claim on the installed forwarding in the current case."""
+    """Place every claim on the installed forwarding in the current case.
+
+    With ``lsp_units``, the units of all demands that enter a policy are numbered
+    in the order of the demands, and the function shares them among its lists.
+    Without it each demand splits by the weights of the lists.
+    """
     if admission not in ('none', 'controlled'):
         raise ValueError(f'unknown admission {admission!r}')
     if isinstance(q, bool) or not isinstance(q, (int, float, Fraction)):
@@ -1543,6 +1618,7 @@ def derive_placement(
         sources: dict[str, Fraction],
         units: int | None = None,
         limits: _Limits | None = None,
+        first: Mapping[tuple[str, int, int], int] | None = None,
     ) -> ClassResult:
         return walk_class(
             state,
@@ -1558,6 +1634,7 @@ def derive_placement(
             expanded=geometry.setdefault(class_key(d), {}),
             demand_id=d.id,
             endpoints=d.endpoints if scoped else None,
+            numbering=None if lsp_units is None else _Numbering(lsp_units, first or {}),
         )
 
     for key in sorted(groups):
@@ -1617,13 +1694,20 @@ def derive_placement(
             walk(d, {d.source: Fraction(1)}, sizes[d.id])  # The support was cached.
         if _in_series(entries, decisions):
             return {None: passing}
-        # By the names of the routers ahead, as next hops are. A packet state
-        # holds SIDs, whose values follow the order of a router's ports.
-        entries.sort(key=lambda entry: _route(entry, decisions))
+        # LSPs by their numbers, others by the names of the routers ahead, as next
+        # hops are. A packet state holds SIDs, whose values follow a router's ports.
+        entries.sort(
+            key=lambda entry: (
+                decisions[entry[0]][2][entry[1]].lsp,
+                _route(entry, decisions),
+            )
+        )
         shares = _highest_averages(passing, [sent[entry] for entry in entries])
         return dict(zip(entries, shares, strict=True))
 
-    def rates(d: Demand, limits: _Limits) -> _FlowUnits:
+    def rates(
+        d: Demand, limits: _Limits, first: Mapping[tuple[str, int, int], int]
+    ) -> _FlowUnits:
         count = sizes[d.id]
         rate = float(count * quantum)
         if d.mode == HASH:
@@ -1667,7 +1751,7 @@ def derive_placement(
             or any(reason == fw.LOOP for reason, _, _ in result.drops)
             or not _integral(result, count)
         ):
-            result = walk(d, {d.source: Fraction(1)}, count, limits)
+            result = walk(d, {d.source: Fraction(1)}, count, limits, first)
         payload = inner_payload_size(d.template) if d.template else d.payload_size
         return _FlowUnits(
             {e: int(fr * count) for e, fr in result.edges},
@@ -1679,13 +1763,47 @@ def derive_placement(
             result,
         )
 
+    def renew(
+        members: list[Demand],
+        trial: dict[str, _FlowUnits],
+        numbers: dict[str, _Numbers],
+        reductions: dict[str, _Limits],
+        limits: dict[str, _Limits],
+    ) -> None:
+        """Walk the demands whose limits or numbers have changed, in order."""
+        first: dict[tuple[str, int, int], int] = {}
+        for d in members:
+            new = limits.get(d.id, {})
+            if (
+                d.id not in trial
+                or new != reductions.get(d.id, {})
+                or any(
+                    first.get(policy, 0) != start
+                    for policy, (start, _) in numbers[d.id].items()
+                )
+            ):
+                trial[d.id] = rates(d, new, first)
+                entered: dict[tuple[str, int, int], Fraction] = {}
+                flow = trial[d.id].walk
+                if lsp_units is not None and flow is not None:
+                    for device, color, endpoint, _, _, share in flow.policy_outcomes:
+                        _accumulate(entered, (device, color, endpoint), share)
+                numbers[d.id] = {
+                    policy: (first.get(policy, 0), int(share * sizes[d.id]))
+                    for policy, share in entered.items()
+                }
+            for policy, (start, count) in numbers[d.id].items():
+                first[policy] = start + count
+
     for priority, group in groupby(active, key=lambda d: d.priority):
         members = list(group)
         row_of = {d.id: d.claim if d.claim is not None else d.id for d in members}
         source_of = {d.id: d.source for d in members}
         by_id = {d.id: d for d in members}
         reductions: dict[str, _Limits] = {}
-        trial = {d.id: rates(d, {}) for d in members}
+        trial: dict[str, _FlowUnits] = {}
+        numbers: dict[str, _Numbers] = {}
+        renew(members, trial, numbers, reductions, {})
         seen: set[tuple] = set()
         contenders: set[str] = set()
         congested: set[str] = set()
@@ -1751,10 +1869,7 @@ def derive_placement(
             if signature in seen:
                 break
             seen.add(signature)
-            for d in members:
-                new = next_limits.get(d.id, {})
-                if new != reductions.get(d.id, {}):
-                    trial[d.id] = rates(d, new)
+            renew(members, trial, numbers, reductions, next_limits)
             reductions = next_limits
         if not settled:
             raise SharingDidNotSettle(
@@ -1845,10 +1960,14 @@ class ProfilePlacements:
             self._reports[tuple(state.demands.values())] = state.placement
 
     def place(
-        self, state: NetworkState, admission: Admission, q: Fraction | float | int
+        self,
+        state: NetworkState,
+        admission: Admission,
+        q: Fraction | float | int,
+        lsp_units: LspUnits | None = None,
     ) -> NetworkState:
         if not self._limit:
-            return derive_placement(state, admission, q=q)
+            return derive_placement(state, admission, q=q, lsp_units=lsp_units)
         # The immutable roots cover physical failures, FIB installs,
         # tunnel changes and device configuration, even at a demand tick.
         base = self._base
@@ -1865,7 +1984,7 @@ class ProfilePlacements:
         if report is not None and report.admission == admission and report.q == q:
             version = state.placement.version + 1 if state.placement is not None else 1
             return _publish(state, dataclasses.replace(report, version=version))
-        result = derive_placement(state, admission, q=q)
+        result = derive_placement(state, admission, q=q, lsp_units=lsp_units)
         if len(self._reports) == self._limit:
             self._reports.pop(next(iter(self._reports)))
         self._reports[key] = result.placement

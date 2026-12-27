@@ -42,7 +42,7 @@ from netlab_sim._model.entities import (
     _Handle,
     _remove_interfaces,
 )
-from netlab_sim._model.flows import Admission, ProfilePlacements
+from netlab_sim._model.flows import Admission, LspUnits, ProfilePlacements
 from netlab_sim._model.interfaces import (
     EthernetConfig,
     EthernetNode,
@@ -353,6 +353,9 @@ class Network:
         self.admission: Admission = admission
         self._profile_placements: ProfilePlacements | None = None
         self.q = q
+        self.lsp_units: LspUnits | None = None
+        """How the lists of a policy share the units of all demands together
+        (:func:`derive_placement`)."""
         self.debug_validate = DEBUG_VALIDATE
         self._dispatching = False
         self._edits: _Edits | None = None
@@ -484,9 +487,9 @@ class Network:
 
         The tree is immutable, so nothing is copied: the fork shares the
         root and diverges on its first update. Seed, client profiles,
-        route sources, admission and quantum carry over. Hooks, handles and
-        any ``Simulation`` binding do not. This is how a study runs many
-        failure iterations from one converged baseline.
+        route sources, admission, quantum and ``lsp_units`` carry over.
+        Hooks, handles and any ``Simulation`` binding do not. This is how a
+        study runs many failure iterations from one converged baseline.
         """
         net = Network(seed=self.seed, admission=self.admission, q=self.q)
         net._state = self.state
@@ -495,6 +498,7 @@ class Network:
             if self._edits is not None
             else self._locator_blocks
         )
+        net.lsp_units = self.lsp_units
         net.sources = list(self.sources)
         for name, dev in net._state.devices.items():
             net.agents.update(((name, a), self.agents[name, a]) for a in dev.agents)
@@ -1179,8 +1183,12 @@ class Network:
         from netlab_sim._model.flows import derive_placement
 
         if self._profile_placements is not None:
-            return self._profile_placements.place(state, self.admission, self.q)
-        return derive_placement(state, self.admission, q=self.q)
+            return self._profile_placements.place(
+                state, self.admission, self.q, self.lsp_units
+            )
+        return derive_placement(
+            state, self.admission, q=self.q, lsp_units=self.lsp_units
+        )
 
     def place(self) -> Any:
         """Clock-free placement over the current FIBs; returns the report."""

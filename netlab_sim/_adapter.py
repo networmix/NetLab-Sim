@@ -230,6 +230,7 @@ class ModelNetwork:
         self._check_heads()
         self.ports: dict[str, Wire] = {}
         native = self.network = Network(q=1, admission=self.admission)
+        native.lsp_units = nm.lsp_units
         # A floating-point baseline timestamp would promote exact timer sums.
         native.clock = lambda: 0
         wires: dict[int, Wire] = {}
@@ -1025,7 +1026,7 @@ class ModelNetwork:
             'head': self.nodes[tunnel.head],
             'tail': self.nodes[tunnel.tail],
             'links': tuple(model.links.reference(link) for link in tunnel.links),
-            'weight': tunnel.weight,
+            'lsps': tunnel.lsps,
         }
 
     def _targets(self, nodes, links, edges) -> dict[str, object]:
