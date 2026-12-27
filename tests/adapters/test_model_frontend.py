@@ -3,6 +3,7 @@
 import json
 import multiprocessing
 import os
+import pickle
 import random
 import re
 import subprocess
@@ -22,6 +23,7 @@ if os.environ.get('NETLAB_SIM_REQUIRE_MODEL'):
 else:
     n = pytest.importorskip('netlab_model')
 
+from netlab_sim import frontend  # noqa: E402
 from netlab_sim.frontend import Outputs, run  # noqa: E402
 
 DIAMOND = ('A-B', 'A-C', 'B-D', 'C-D')
@@ -745,6 +747,80 @@ def test_only_binding_controlled_admission_is_refused():
     )
 
 
+def test_a_refusal_names_the_failure_of_its_run():
+    doc = model_document(
+        ('A-B', 'A-C', 'C-B', 'C-D'),
+        capacity=11,
+        demands={'d': {'source': 'A', 'destination': 'B', 'rate': 10}},
+    )
+    doc['domains']['net']['forwarding']['admission'] = 'controlled'
+    # Only the cut of A-B sends the demand over the small link.
+    doc['network']['links']['C-B']['capacity'] = 9
+    doc['failures'] = {'any': {'links': '**', 'any': 1}}
+    doc['questions']['time']['failures'] = 'any'
+    request = n.ask(n.build_model(doc), 'time')
+    assert len(request.studies[0].time_runs) > 3
+    for call in (run, frontend.check_request):
+        with pytest.raises(frontend.RunRefused) as exc:
+            call(request)
+        for error in (exc.value, pickle.loads(pickle.dumps(exc.value))):
+            (cause,) = error.causes
+            assert cause == {
+                'failure': 'any',
+                'effect': 'down',
+                'element': {'link': 'A-B'},
+            }
+            assert error.refusals[0].message.startswith(
+                "With 'A-B' failed: NetLab-Sim cannot limit traffic"
+            )
+
+
+def test_an_overload_before_the_failure_does_not_name_it():
+    # The fifth draw offers more than A-B carries, and C-D has nothing to do with it.
+    doc = model_document(
+        ('A-B', 'C-D'),
+        capacity=10,
+        demands={
+            'd': {
+                'source': 'A',
+                'destination': 'B',
+                'rate': 8,
+                'scale': {'mean': 1, 'distribution': 'lognormal', 'sigma': 0.45},
+            }
+        },
+    )
+    doc['domains']['net']['forwarding']['admission'] = 'controlled'
+    with_fault(doc, 'C-D')
+    doc['questions']['time'].update(iterations=20, seed=1)
+    request = n.ask(n.build_model(doc), 'time')
+    assert request.run_amounts(0, 4)[0] > 10
+    for call in (run, frontend.check_request):
+        with pytest.raises(n.Refused) as exc:
+            call(request)
+        assert type(exc.value) is n.Refused
+        assert exc.value.refusals[0].message.startswith('NetLab-Sim cannot limit')
+
+
+def test_only_a_refusal_that_the_failure_causes_names_it(monkeypatch):
+    place = n.Place('model.yaml')
+    rows = (
+        n.Refusal('missing-fact', 'Write a time', (place,)),
+        n.Refusal('rule-refused', 'Write a weight', (place,)),
+    )
+
+    def refuse(*_):
+        raise n.Refused(rows)
+
+    monkeypatch.setattr(frontend.ModelNetwork, 'check_repair', refuse)
+    request = n.ask(n.build_model(with_fault(model_document(), 'A-B')), 'time')
+    with pytest.raises(frontend.RunRefused) as exc:
+        run(request)
+    assert [row.message for row in exc.value.refusals] == [
+        'Write a time',
+        "With 'A-B' failed: Write a weight",
+    ]
+
+
 def test_a_written_default_changes_nothing_and_another_tie_break_is_refused():
     plain, written = model_document(), model_document()
     forwarding = written['domains']['net']['forwarding']
@@ -1339,12 +1415,11 @@ def test_capacity_left_below_one_unit_by_a_circuit_cut_is_refused():
 
 
 def test_the_frontend_exports_public_names():
-    from netlab_sim import frontend
-
     assert frontend.__all__ == [
         'ControllerRequest',
         'GateRequest',
         'Outputs',
+        'RunRefused',
         'check_request',
         'open_r_timers',
         'run',

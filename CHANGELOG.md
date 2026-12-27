@@ -14,6 +14,8 @@ callback written for 0.3.0 needs the change below.
 
 - `netlab_sim.frontend.check_request` checks a bound time question for
   simulator refusals, including during transient forwarding.
+- A refusal in a run whose failure has begun names that failure, in the message and in
+  the `causes` of `netlab_sim.frontend.RunRefused`.
 
 - Read `AvailabilityLimit.max_unavailable` from Model when scheduling maintenance.
 - `Outputs(recovery=True)` records forwarding changes and their detection, message,

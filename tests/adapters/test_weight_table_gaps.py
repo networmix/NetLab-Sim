@@ -66,7 +66,10 @@ def test_a_failure_can_make_the_next_hop():
     assert loads(doc)['A-B', 'A', 'B'] == 8
     # A installs the route through C one FIB update after the cut.
     item = refusal(with_fault(doc, 'A-B'))
-    assert "'A-C' at 1/20 s with 'A-B' failed" in item.message
+    assert item.message == (
+        "router 'A' has weights but none for its next hop 'A-C' at 1/20 s "
+        "with 'A-B' failed. Write one"
+    )
 
 
 def test_a_transient_loop_uses_the_link_back():

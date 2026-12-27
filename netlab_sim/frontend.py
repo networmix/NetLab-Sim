@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Iterator, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from fractions import Fraction
 from hashlib import sha256
@@ -16,6 +17,7 @@ from netlab_sim._adapter import (
     Event,
     Flow,
     ModelNetwork,
+    Schedule,
     capture_record,
     require_controller,
     require_gate,
@@ -53,6 +55,7 @@ __all__ = [
     'ControllerRequest',
     'GateRequest',
     'Outputs',
+    'RunRefused',
     'check_request',
     'open_r_timers',
     'run',
@@ -93,6 +96,22 @@ def open_r_timers(request: nm.Request, domain: int) -> dict[str, nm.Number]:
             'debounce_max',
         )
     }
+
+
+class RunRefused(nm.Refused):
+    """A refusal in a run after its failure at time zero has begun.
+
+    `causes` has the `failure`, `effect` and `element` of each cause of the failure.
+    They do not concern a refusal with the rule `missing-fact`.
+    """
+
+    def __init__(
+        self,
+        refusals: Sequence[nm.Refusal],
+        causes: tuple[dict[str, nm.RecordValue], ...] = (),
+    ) -> None:
+        super().__init__(refusals)
+        self.causes = causes
 
 
 def check_request(
@@ -401,28 +420,30 @@ def _run(
                     bound = adapter.with_amounts(
                         request.run_amounts(study_index, run_index)
                     )
-                row, carried = _run_one(
-                    bound,
-                    timed,
-                    study.cases,
-                    context,
-                    digest,
-                    f'study-{study_index}-run-{run_index}',
-                    records,
-                    horizon,
-                    captures,
-                    outputs,
-                    study.state,
-                    gate,
-                    controller,
-                    event_budget,
-                    baseline_iterations,
-                    collector,
-                    timeline,
-                    (study_index, run_index),
-                    starts,
-                    check_only=check_only,
-                )
+                with _refusals(bound, timed) as watch:
+                    row, carried = _run_one(
+                        bound,
+                        timed,
+                        study.cases,
+                        context,
+                        digest,
+                        f'study-{study_index}-run-{run_index}',
+                        records,
+                        horizon,
+                        captures,
+                        outputs,
+                        study.state,
+                        gate,
+                        controller,
+                        event_budget,
+                        baseline_iterations,
+                        collector,
+                        timeline,
+                        (study_index, run_index),
+                        starts,
+                        watch,
+                        check_only=check_only,
+                    )
                 if collector is not None and collector.exceeded:
                     limit_context = context
                     collector = None
@@ -435,20 +456,6 @@ def _run(
                 terminal_loads.append(tuple(carried_rows))
     except CallbackError as error:
         callback_error = error.original
-    except ControlledAdmissionBinds as error:
-        adapter.binding_refusal(error)
-    except AmbiguousLoopShares as error:
-        adapter.loop_refusal(error)
-    except SharingDidNotSettle as error:
-        adapter.sharing_refusal(error)
-    except ExceptionGroup as group:
-        # A missing fact can be found both while a step is published and after it.
-        errors = tuple(_leaves(group))
-        refused = [error for error in errors if isinstance(error, nm.Refused)]
-        if len(refused) < len(errors):
-            raise
-        refusals = dict.fromkeys(row for error in refused for row in error.refusals)
-        raise nm.Refused(tuple(refusals)) from None
     else:
         if check_only:
             return None
@@ -499,6 +506,53 @@ def _run(
             load_size_limit=limit,
         )
     raise callback_error
+
+
+@dataclass(slots=True)
+class _Watch:
+    """The schedule of a run, once its healthy network is ready."""
+
+    schedule: Schedule | None = None
+
+
+@contextmanager
+def _refusals(adapter: ModelNetwork, timed: nm.TimedRun) -> Iterator[_Watch]:
+    """Refuse what stops a run, and name its failure once that has begun."""
+    watch = _Watch()
+    try:
+        try:
+            yield watch
+        except ControlledAdmissionBinds as error:
+            adapter.binding_refusal(error)
+        except AmbiguousLoopShares as error:
+            adapter.loop_refusal(error)
+        except SharingDidNotSettle as error:
+            adapter.sharing_refusal(error)
+        except ExceptionGroup as group:
+            # A missing fact can be found both while a step is published and after it.
+            errors = tuple(_leaves(group))
+            refused = [error for error in errors if isinstance(error, nm.Refused)]
+            if len(refused) < len(errors):
+                raise
+            refusals = dict.fromkeys(row for error in refused for row in error.refusals)
+            raise nm.Refused(tuple(refusals)) from None
+    except nm.Refused as error:
+        causes = timed.initial.causes
+        begun = watch.schedule is not None and watch.schedule.failed
+        # A missing fact has its own place in the model, whichever run needs it first.
+        if not begun or all(row.rule == 'missing-fact' for row in error.refusals):
+            raise
+        labels = nm.cause_labels(adapter.request.model, causes)
+        failed = f'with {", ".join(repr(name) for _, name in labels)} failed'
+        raise RunRefused(
+            [
+                row
+                if row.rule == 'missing-fact' or failed in row.message
+                else replace(row, message=f'W{failed[1:]}: {row.message}')
+                for row in error.refusals
+            ],
+            tuple(map(adapter.cause_record, causes)),
+        ) from None
 
 
 def _leaves(error: Exception) -> Iterator[Exception]:
@@ -585,6 +639,7 @@ def _run_one(
     timeline: nm.DemandTimeline | None,
     indices: tuple[int, int],
     starts: _Starts,
+    watch: _Watch,
     *,
     check_only: bool = False,
 ) -> tuple[nm.TimeRunResult | None, tuple[tuple[_Direction, nm.RecordValue], ...]]:
@@ -686,7 +741,9 @@ def _run_one(
     model.require_routing_timers(sim)
     if outputs.recovery:
         recovery = Recovery(model, sim, tunnels)
-    scheduler = model.schedule(sim, timed, state, gate, tunnels, indices)
+    scheduler = watch.schedule = model.schedule(
+        sim, timed, state, gate, tunnels, indices
+    )
     if timeline is not None:
         sim.network._profile_placements = ProfilePlacements(sim.state)
         scheduler.changes.offers(timeline)

@@ -1045,6 +1045,10 @@ class ModelNetwork:
         edge = target.selected
         return links.reference(edge.link, int(edge.from_)), name
 
+    def cause_record(self, pick) -> dict[str, nm.RecordValue]:
+        element, name = self.cause(pick)
+        return {'failure': name, 'effect': pick[0], 'element': element}
+
     def links_down(self, case: nm.EffectiveTimeCase) -> frozenset[int]:
         """The links that fail by themselves or with a router at an end."""
         nodes = set(case.failures.nodes)
@@ -1120,8 +1124,8 @@ class ModelNetwork:
         gate: Gate | None,
         tunnels: TunnelControl | None,
         indices: tuple[int, int],
-    ) -> _Schedule:
-        return _Schedule(self, sim, timed, state, gate, tunnels, indices)
+    ) -> Schedule:
+        return Schedule(self, sim, timed, state, gate, tunnels, indices)
 
     def forget(
         self,
@@ -1246,7 +1250,7 @@ class ModelNetwork:
                 )
 
 
-class _Schedule:
+class Schedule:
     """Combine bound faults, group health and work on one exact model clock."""
 
     def __init__(
@@ -1269,6 +1273,8 @@ class _Schedule:
         self.events: list[Event] = []
         self.changed_at: SimTime | None = None
         self.active: dict[int, nm.TimedFault] = {}
+        # Whether the failure that the run is about has begun.
+        self.initial, self.failed = run.initial, False
         self.changes = Changes[nm.TimedFault](
             Fraction(model.time.horizon), self._reserve
         )
@@ -1402,7 +1408,7 @@ class _Schedule:
                 element, name = self.model.cause(pick)
                 cause: nm.RecordValue = name
                 if interval is not None or kind == 'outage_notice':
-                    cause = {'failure': name, 'effect': pick[0], 'element': element}
+                    cause = self.model.cause_record(pick)
                     if interval is not None:
                         cause = {'cause': cause, 'interval': interval}
                 causes.append((element, kind, name, fault.start, fault.end, cause))
@@ -1447,6 +1453,7 @@ class _Schedule:
         for action, index, fault, authored in batch:
             if action == 'start':
                 self.active[index] = fault
+                self.failed |= fault is self.initial
             elif action == 'end':
                 del self.active[index]
             if authored is not None:

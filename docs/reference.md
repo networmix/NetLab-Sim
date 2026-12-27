@@ -34,6 +34,12 @@ run for measurements. It advances the same events as `run` so it can report a
 refusal caused by transient forwarding. It returns `None` on success. Use `run` to get
 measurements, including whether forwarding settled within the horizon.
 
+One refused run refuses the whole question. If the failure of that run had begun, `run`
+and `check_request` raise `RunRefused`, a `netlab_model.Refused` whose messages name
+the failed elements. Its `causes` has the `failure`, `effect` and `element` of each.
+An overload of the healthy network, before the failure at time zero, is a plain
+`Refused` without that name. A fact that the model lacks is refused by its place alone.
+
 Every run starts from the settled network of the model. At time zero it applies
 its failure case, and from then on outages, random failures, maintenance and
 changes in demand take effect on one clock. NetLab-Model draws all random values
