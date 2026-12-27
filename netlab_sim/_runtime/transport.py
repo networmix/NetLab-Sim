@@ -1207,6 +1207,7 @@ class TransportRuntime:
                             lambda cid=cid, listener=listener: self._handshake(
                                 cid, listener
                             ),
+                            self._here(SESSION, conn.a_device, conn.a_agent),
                         )
                 else:
                     self._cancel(runtime.handshake)

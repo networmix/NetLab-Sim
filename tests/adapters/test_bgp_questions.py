@@ -160,6 +160,47 @@ def test_short_stop_does_not_reset_bgp_on_detection_of_an_older_cut():
     assert losses(solve(doc)) == (0, [])
 
 
+def test_bgp_sessions_keep_the_link_repair_that_restarted_them():
+    net = Net({'A': 1, 'B': 2}, {'A-B': None}, ('A', 'B'))
+    model = n.build_model(document(net, {'A-B': (10, 200)}))
+    request = n.ask(model, 'time')
+    result = frontend.run(
+        request, outputs=frontend.Outputs(recovery=True, delivery=True)
+    )
+    (timed,) = n.attach(model, request, result).studies[0].runs
+    repair = next(
+        i for i, event in enumerate(timed.events) if event['kind'] == 'outage_end'
+    )
+    assert timed.events[repair]['element']['link'] == 'A-B'
+    assert timed.recovery is not None
+    steps = timed.recovery['steps']
+    opener, first, second = [
+        step
+        for step in steps
+        if step['kind'] == 'bgp_decision' and step['start'] >= 200
+    ]
+    assert (first['node'], first['start'], first['end'], first.get('event')) == (
+        'B',
+        211,
+        221,
+        repair,
+    )
+    assert (second['node'], second['start'], second['end'], second.get('event')) == (
+        'A',
+        222,
+        232,
+        repair,
+    )
+    session = steps[first['after']]
+    assert (
+        session['kind'],
+        session['start'],
+        session['end'],
+        session.get('event'),
+    ) == ('session', 210, 211, repair)
+    assert steps[session['after']] == opener
+
+
 S2, E1 = {'S2': 600}, {'E1': 300}
 CASES = {
     'link': (
