@@ -159,6 +159,15 @@ Not scheduled. One entry per item: what it is, and why it is not scheduled or wh
   routers or a superseding answer.
 - **Maintenance beside tunnels** beyond Open/R soft drains: start when a
   study needs to guarantee that tunnels leave a link before work starts.
+- **Recovery paths during an Open/R router restart**. The recovery reader
+  takes tunnel groups from the controller, which can accept a withdrawal while
+  the head is down. In an Open/R run with a 4 ms SPF delay, a head went down at
+  20 ms and returned at 29 ms. Its retained IPv6 FIB kept two 3 Gb/s demands
+  on the old tunnel until 33 ms, but the recovery record reported no route from
+  29 ms. Fix the record by tracing installed policy programs back to tunnel
+  paths while those programs can still forward, including after a withdrawal.
+  See [`_recovery.py`](../netlab_sim/_recovery.py) and
+  [`_tunnels.py`](../netlab_sim/_tunnels.py).
 - **Several routing domains in model time studies**: a user wants regions or planes with their own
   timers, IGP and controller in one question. The adapter refuses more than one domain
   (`NetLab-Sim supports one routing domain`, [`_adapter.py`](../netlab_sim/_adapter.py)), although the
