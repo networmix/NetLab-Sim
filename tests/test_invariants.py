@@ -288,8 +288,8 @@ class TestTriggerLoopProtocol:
             resources.Put(broken)
 
 
-def test_public_surface_is_the_model_time_frontend():
-    """Only the frontend and the command are public; the rest is internal.
+def test_public_surface_includes_the_shared_bgp_rules():
+    """Check the public modules without importing Model.
 
     This check needs no optional package; the frontend's own names are
     checked in the model lane, which installs NetLab-Model.
@@ -298,13 +298,13 @@ def test_public_surface_is_the_model_time_frontend():
 
     import netlab_sim
 
-    assert {n for n in vars(netlab_sim) if not n.startswith('_')} <= {'frontend'}
+    assert {n for n in vars(netlab_sim) if not n.startswith('_')} <= {'bgp', 'frontend'}
     public = {
         info.name
         for info in pkgutil.iter_modules(netlab_sim.__path__)
         if not info.name.startswith('_')
     }
-    assert public == {'frontend'}
+    assert public == {'bgp', 'frontend'}
 
 
 @pytest.mark.parametrize(
@@ -431,7 +431,8 @@ def test_imports_keep_the_clock_and_work_rules_independent_of_the_network():
         '_campaigns': {'_base.core'},
         '_health': {'_base.core'},
         '_operations': {'_admission', '_campaigns', '_health', 'netlab_model'},
-        '_model': {'_model', '_base.core', '_base.exceptions'},
+        'bgp': set(),
+        '_model': {'_model', '_base.core', '_base.exceptions', 'bgp'},
         '_runtime': {
             '_runtime',
             '_model',
@@ -440,7 +441,7 @@ def test_imports_keep_the_clock_and_work_rules_independent_of_the_network():
             '_base.prng',
             '_base.rounds',
         },
-        '_agents': {'_agents', '_model', '_base.core'},
+        '_agents': {'_agents', '_model', '_base.core', 'bgp'},
     }
 
     def unit(parts):

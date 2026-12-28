@@ -12,7 +12,7 @@ from fractions import Fraction
 import pytest
 
 from netlab_sim._agents import BgpAgent, BgpConfig
-from netlab_sim._agents.bgp import BgpState, Path, Update
+from netlab_sim._agents.bgp import BgpState, Update
 from netlab_sim._base.core import Environment
 from netlab_sim._loads import loss_cause
 from netlab_sim._model import contracts as c
@@ -24,6 +24,7 @@ from netlab_sim._model.state import PMap
 from netlab_sim._runtime import Simulation
 from netlab_sim._runtime.agents import AgentBatchError
 from netlab_sim._runtime.timeline import FibEvent
+from netlab_sim.bgp import Path
 from tests.agents.test_locality import guard
 
 DRAINED = 4294967294

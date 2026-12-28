@@ -12,6 +12,7 @@ from netlab_sim._model.links import (  # noqa: F401  (re-exported drop reasons)
 )
 from netlab_sim._model.lpm import FrozenPrefixTable
 from netlab_sim._model.state import PMap, empty_pmap, record
+from netlab_sim.bgp import ordered_hops
 
 # FIB actions
 FORWARD = 1
@@ -541,7 +542,7 @@ def tie_order(view: DeviceView, legs: tuple[Adjacency, ...]) -> list[int]:
                 return tx[1][0], name, index
         return name, name, index
 
-    return sorted(range(len(legs)), key=key)
+    return [i for _, _, i in ordered_hops(key(i) for i in range(len(legs)))]
 
 
 def forward_ip(

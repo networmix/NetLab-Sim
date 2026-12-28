@@ -9,7 +9,8 @@ from fractions import Fraction
 from typing import TYPE_CHECKING
 
 from netlab_sim._model import forwarding as fw
-from netlab_sim._model.flows import _highest_averages, edge_of_location
+from netlab_sim._model.flows import edge_of_location
+from netlab_sim.bgp import highest_averages
 
 if TYPE_CHECKING:
     from netlab_sim._adapter import ModelNetwork
@@ -87,7 +88,7 @@ def loss_units(
                 places.append(('at', node))
                 weights.append(int(demand.offered))
             for (side, key), lost in zip(
-                places, _highest_averages(units, weights), strict=True
+                places, highest_averages(units, weights), strict=True
             ):
                 if lost:
                     losses[side, key, cause, flow.priority] += lost

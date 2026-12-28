@@ -22,6 +22,7 @@ from netlab_sim._model.forwarding import SRV6_LOCAL
 from netlab_sim._model.igp import learned_links
 from netlab_sim._model.state import PMap
 from netlab_sim._operations import CallbackError
+from netlab_sim.bgp import route_order
 
 if TYPE_CHECKING:
     from netlab_sim._adapter import ModelNetwork
@@ -491,17 +492,18 @@ class TunnelControl:
             seen |= {path, *numbers}
             groups[tunnel.head].append(tunnel)
         return {
-            head: tuple(sorted(rows, key=lambda t: (t.mesh, t.tail, self._route(t))))
+            head: tuple(
+                sorted(
+                    rows,
+                    key=lambda t: (
+                        t.mesh,
+                        t.tail,
+                        route_order(t.head, t.links, self.model.far_end),
+                    ),
+                )
+            )
             for head, rows in groups.items()
         }
-
-    def _route(self, tunnel: nm.Tunnel) -> tuple[tuple[int, int], ...]:
-        """The routers of a path, and the link to each. Rows sort as names do."""
-        node, hops = tunnel.head, []
-        for link in tunnel.links:
-            node = self.model.far_end(link, node)
-            hops.append((node, link))
-        return tuple(hops)
 
     # -- the clock --------------------------------------------------------------
 
