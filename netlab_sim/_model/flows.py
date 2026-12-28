@@ -442,7 +442,7 @@ class _PacketState(NamedTuple):
     active_da: int
     stage: int
     wire: tuple
-    lsp: tuple[int, ...] = ()
+    lsp: _Lsp | None = None
     """The endpoint and the position of the segment list that carries it, or the
     first position of several lists with the same segments that go on together."""
 
@@ -462,6 +462,17 @@ _Amount = int | Fraction
 
 _Shares = dict[_Policies, _Amount]
 """How much of a share went through each set of policies, if any."""
+
+
+class _Lsp(NamedTuple):
+    """An LSP of the mesh that carries the traffic."""
+
+    tail: int
+    """Its address."""
+    position: int
+    """Its place among the LSPs in use that the head has to the tail."""
+    head: str
+
 
 _Bundle = tuple[int, tuple[str, int, int]]
 """The depth of a choice in a branch, and the policy whose lists it is among."""
@@ -518,7 +529,7 @@ class _Edge:
     policies: _Policies = ()
     """The policies that this decision applied."""
     bundle: _Bundle | None = None
-    lsp: tuple[int, ...] = ()
+    lsp: _Lsp | None = None
     joins: int | None = None
     """An earlier leg that the units of this one go on with, once they are split."""
 
@@ -552,7 +563,7 @@ class _Plan(NamedTuple):
     visited: tuple[str, ...]
     splits_lsps: bool
     """Whether a router on the way of an LSP has several choices for its traffic."""
-    lsps: tuple[tuple[int, ...], ...]
+    lsps: tuple[_Lsp | None, ...]
     """The LSP whose traffic a vertex has, if it is on the way of one."""
     joined: bool
     """Whether LSPs with the same segments go on as one."""
@@ -803,7 +814,7 @@ def _forward_edges(
     with the same segments, each with its part of the share."""
     edges: list[_Edge] = []
     drops: list[_Terminal] = []
-    together: dict[tuple[int, _PacketState], tuple[int, ...]] = {}
+    together: dict[tuple[int, _PacketState], _Lsp | None] = {}
     while branches:
         choices, share, depth, lists = branches.pop()
         cursor = 0
@@ -825,7 +836,7 @@ def _forward_edges(
                 cursor += 1
             # A joint on the way of a long path continues the same LSP.
             if numbered and domain == 'lists' and observed and not packet_state.outer:
-                lsp = observed[-1][1], choice
+                lsp = _Lsp(observed[-1][1], choice, device)
                 if len(weights) > 1:
                     bundle = cursor - 1, (device, *observed[-1])
             return choice
@@ -861,9 +872,11 @@ def _forward_edges(
         # The choices, the part and the label of each LSP that goes this way.
         members = [(choices, Fraction(1), lsp)]
         if lists:
+            assert lsp is not None
             before, after = choices[:depth], choices[depth + 1 :]
             members = [
-                ((*before, i, *after), part, (lsp[0], i)) for i, part in lists.items()
+                ((*before, i, *after), part, lsp._replace(position=i))
+                for i, part in lists.items()
             ]
         if result.edge_id is None:
             reason = (
@@ -915,11 +928,11 @@ def _forward_edges(
     return fw.TRANSMIT, entry, edges, drops
 
 
-_ANY_LSP = (-1, -1)
+_ANY_LSP = _Lsp(-1, -1, '')
 """A label for all LSPs. Routers on the way forward them alike."""
 
 
-def _labelled(decision: _Decision, lsp: tuple[int, ...]) -> _Decision:
+def _labelled(decision: _Decision, lsp: _Lsp) -> _Decision:
     """The decision for one LSP, from that for ``_ANY_LSP``."""
     action, entry, egress, drops = decision
     return (
@@ -1335,9 +1348,9 @@ def _each_lsp(plan: _Plan) -> _Plan | None:
     vertices, decisions = list(plan.vertices), list(plan.decisions)
     successors, lsps = list(plan.successors), list(plan.lsps)
     copies: dict[int, list[int]] = defaultdict(list)
-    known: dict[tuple[int, tuple[int, ...]], int] = {}
+    known: dict[tuple[int, _Lsp | None], int] = {}
 
-    def way(vertex: int, lsp: tuple[int, ...]) -> int:
+    def way(vertex: int, lsp: _Lsp | None) -> int:
         """The first vertex on the way of an LSP that so far went with another."""
         first = last = -1
         while vertex >= 0 and plan.lsps[vertex]:
@@ -1907,14 +1920,16 @@ def _way(plan: _Plan, entry: _Entry) -> tuple:
         return edge.peer, edge.edge_id, successor if successor >= 0 else None
 
     vertex, leg = entry
-    return entry_order(
+    lsp = plan.lsps[vertex] or plan.decisions[vertex][2][leg].lsp
+    order = entry_order(
         vertex,
         leg,
         advance,
         lambda after: range(len(plan.successors[after])),
-        lsp=plan.lsps[vertex] or plan.decisions[vertex][2][leg].lsp,
+        lsp=() if lsp is None else (lsp.tail, lsp.position),
         transit=plan.vertices[vertex][1].outer,
     )
+    return order, '' if lsp is None else lsp.head
 
 
 def _integral(walk: ClassResult | SourceResult, units: int) -> bool:

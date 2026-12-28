@@ -383,8 +383,9 @@ failures studied before it. The controller of `netlab run` is repeatable.
 **How traffic is divided.** All units that enter the group of a mesh towards a
 tail form one sequence in demand and leaf order, and take the LSPs in use in
 turn, in the order of their numbers. On a full link the LSPs of a demand leaf share
-what that leaf may pass, and on a tie the lower number goes first. This is the rule of
-a placement too, so a settled run gives its rates.
+what that leaf may pass, and on a tie the lower number goes first. LSPs of different
+heads share it apart, also if they have the same number and tail and go on by the same
+links. This is the rule of a placement too, so a settled run gives its rates.
 
 With `shortest_paths` the topology contains the links inside the AS that neither
 end has detected as down, with the metric that each end advertises and the

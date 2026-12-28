@@ -1118,6 +1118,40 @@ def two_exits(ends, demands, *, slow=None):
     return outages(doc, ('cut', 0, None))
 
 
+@pytest.mark.parametrize('by_p2', [0, 1])
+def test_lsps_of_different_heads_share_a_full_link_apart(by_p2):
+    """P1 and P2 send 5 each to D by E, P3 sends 4 by P9, and P4-P5 has room for 6.
+    The three LSPs pass 2 each, whatever their numbers are, and the 2 of P3 are then
+    lost on the link that fails."""
+    ends = {
+        name: tuple(name.split('-'))
+        for name in (
+            'A-P1',
+            'A-P2',
+            'A-P3',
+            'P1-P4',
+            'P2-P4',
+            'P3-P4',
+            'P4-P5',
+            'P5-E',
+            'P5-P9',
+            'P3-P9',
+            'E-D',
+        )
+    }
+    doc = two_exits({**ends, 'cut': ('P9', 'D')}, {'one': ('A', 'D', 14)})
+    doc['questions']['loss']['horizon'] = 20
+    doc['network']['links']['P4-P5']['capacity'] = 6
+    for link in ('P3-P4', 'P5-P9'):
+        doc['network']['links'][link]['metric'] = 5
+    doc['domains']['wan']['meshes'] = {'gold': {'demands': 'one', 'count': 2, **MESH}}
+    by_e = 'P1 P4 P5 E', 'P2 P4 P5 E'
+    paths = {('gold', path[:2], 'E'): (path,) for path in by_e}
+    paths['gold', 'P3', 'P9'] = ('P3 P4 P5 P9',)
+    run, _ = ask(doc, paths, {'gold': 2}, lsps={by_e[1]: (by_p2,)})
+    assert volumes(run) == {'one': (14 - 2 - 2) * 20}
+
+
 def through(doc, mesh, paths, count=1, *, horizon=60, start=None):
     """The run with demand 'one' in tunnels, or with only 'other' in them."""
     members = 'one' if mesh else 'other'
