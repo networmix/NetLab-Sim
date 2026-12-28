@@ -698,7 +698,7 @@ class ModelNetwork:
         )
 
     def _demand_names(self, claims: tuple[str, ...]) -> tuple[str, ...]:
-        mapping = {flow.id.split('/')[0]: flow.demand for flow in self.flows}
+        mapping = {flow.id: flow.demand for flow in self.flows}
         return tuple(sorted({mapping[claim] for claim in claims}, key=nm.address_order))
 
     def sharing_refusal(self, error: SharingDidNotSettle) -> NoReturn:
@@ -824,7 +824,6 @@ class ModelNetwork:
                 flow.units,
                 priority=flow.priority,
                 dscp=flow.mesh,
-                claim=flow.id.split('/')[0],
             )
 
     def split_amounts(self, amounts: tuple[nm.Number, ...]) -> tuple[Flow, ...]:

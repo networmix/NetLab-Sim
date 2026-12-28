@@ -148,7 +148,7 @@ class Demand:
     tag: str | None = None
     steer: PolicyRef | None = None
     claim: str | None = field(default=None, repr=False)
-    """Keep injections from multiple sources under one contention claim."""
+    """Keep injections of the same leaf under one contention claim."""
 
     def __post_init__(self) -> None:
         where = f'demand {self.id!r}'
@@ -2396,7 +2396,17 @@ def derive_placement(
         return totals
 
     def divide(e: int) -> list[_Share]:
-        """Share the capacity of an edge among demands, their sources and ways."""
+        """Share an edge among leaves, then their sources and ways of arrival."""
+        if separate_claims:
+            # Members are in claim order. Each has one source, so only the
+            # division between leaves and the later split among ways are needed.
+            entries = [(d.id, count) for d in members if (count := asks[d.id].get(e))]
+            weights = [count for _, count in entries]
+            grants = _highest_averages(min(residual[e], sum(weights)), weights)
+            return [
+                _Share(name, count, grant)
+                for (name, count), grant in zip(entries, grants, strict=True)
+            ]
         rows: dict[str, list[tuple[str, int]]] = {}
         for d in members:
             if count := asks[d.id].get(e):
@@ -2600,6 +2610,7 @@ def derive_placement(
 
     for priority, group in groupby(active, key=lambda d: d.priority):
         members = list(group)
+        separate_claims = all(d.claim is None for d in members)
         row_of = {d.id: d.claim if d.claim is not None else d.id for d in members}
         by_id = {d.id: d for d in members}
         reductions: dict[str, _Limits] = {}

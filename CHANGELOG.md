@@ -31,6 +31,11 @@ callback written for 0.3.0 needs the change below.
 
 - Delivery rows span consecutive intervals with identical rates and losses by cause.
 
+- **Loss on a full link**: each pair of a `pairwise` demand now competes
+  for capacity separately, in the same order as in a placement. In 0.3.0
+  the pairs competed as one demand. Delivery per pair and total loss can
+  change, so run time questions with `pairwise` demands again.
+
 - **Installation**: **BREAKING** The `model` extra requires
   `netlab-model>=0.5.0,<0.6`. With NetLab-Model 0.4.1, `run` and
   `netlab-sim run` refuse and give the command that updates it,

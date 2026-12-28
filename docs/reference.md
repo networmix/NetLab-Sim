@@ -374,9 +374,9 @@ a callback that does remember, the loss of one failure can depend on the
 failures studied before it. The controller of `netlab run` is repeatable.
 
 **How traffic is divided.** All units that enter the group of a mesh towards a
-tail form one sequence, in the order of the demands, and take the LSPs in use in
-turn, in the order of their numbers. On a full link the LSPs of a demand share
-what it may pass, and on a tie the lower number goes first. This is the rule of
+tail form one sequence in demand and leaf order, and take the LSPs in use in
+turn, in the order of their numbers. On a full link the LSPs of a demand leaf share
+what that leaf may pass, and on a tie the lower number goes first. This is the rule of
 a placement too, so a settled run gives its rates.
 
 With `shortest_paths` the topology contains the links inside the AS that neither
@@ -456,18 +456,19 @@ tunnels, so a capture reports `unsupported_capture_action`.
 Offers, loads and capacities are payload rates in the rate unit of the model. A
 direction whose effective capacity is zero carries nothing.
 
-When a link cannot carry everything, demands with a lower priority number are
-served first. Among demands of one priority, each unit of capacity goes to the
-demand with the greatest ratio of arriving traffic to one plus the units it has
+When a link cannot carry everything, leaves with a lower priority number are
+served first. Among leaves of one priority, each unit of capacity goes to the
+leaf with the greatest ratio of arriving traffic to one plus the units it has
 already been given. Offers of 4 and 12 on a link of 12 thus pass 3 and 9 at
-resolution 1. The units of a demand are divided by the same rule among its
+resolution 1. Each pair of a `pairwise` demand competes as a separate leaf.
+The units of a leaf are divided by the same rule among its
 sources and then among the ways its traffic arrives, where each tunnel counts
 separately. If traffic crosses a link again later on its path, the first
 crossing is served first. The rule also divides traffic among the next hops of a
 group, using their weights.
 
-Exact ties go to the name that sorts first. Demands are compared by their own
-names, next hops by the name of the next router, and tunnels by the first
+Exact ties between leaves go by demand address, then leaf number. Next hops
+are compared by the name of the next router, and tunnels by the first
 routers at which their paths part. Link names matter only between parallel
 links.
 
