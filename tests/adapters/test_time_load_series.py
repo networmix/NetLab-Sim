@@ -163,6 +163,37 @@ def test_the_fullest_direction_of_every_interval_needs_no_load_series():
     assert any('direction' not in row for row in study.runs[-1].fullest)
 
 
+@pytest.mark.parametrize('name', ['A-B', 'Z'])
+def test_a_name_does_not_decide_whether_a_shared_maximum_is_accepted(name):
+    """C-D and E-F take turns to be as full as the third link, which is so all the time."""
+    doc = model_document(
+        ('C-D', 'E-F'),
+        time='ms',
+        horizon=100,
+        fib=50,
+        capacity=10,
+        demands={
+            'fixed': {'source': 'A', 'destination': 'B', 'rate': 6},
+            'first': {'source': 'C', 'destination': 'D', 'rate': 6},
+            'last': {'source': 'E', 'destination': 'F', 'rate': 6},
+        },
+    )
+    doc['network']['nodes'] |= {'A': {}, 'B': {}}
+    doc['network']['links'][name] = {'ends': ['A', 'B'], 'capacity': 10, 'metric': 1}
+    doc['demands']['first']['scale'] = {'values': [1, 0], 'every': 50}
+    doc['demands']['last']['scale'] = {'values': [0, 1], 'every': 50}
+    model = n.build_model(doc)
+    request = n.ask(model, 'time')
+    result = run(request, outputs=Outputs(loads=True, fullest=True))
+    answer = n.attach(model, request, result)
+    n.project_answers(model, [answer], versions={'netlab-sim': 'sim'})
+    (study,) = answer.studies
+    (one,) = study.runs
+    assert one.fullest == fullest_of(rows(study))
+    # A row names the first of the equal directions, so only one of the names keeps one row.
+    assert [row['ties'] for row in one.fullest] == ([1] if name == 'A-B' else [1, 1])
+
+
 def test_the_fullest_direction_of_an_expanded_link_names_both_ends():
     doc = model_document(time='ms', horizon=100, fib=50)
     doc['network']['nodes']['E'] = {}
