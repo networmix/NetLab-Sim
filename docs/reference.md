@@ -22,7 +22,7 @@ optional arguments are:
 
 | Argument | Meaning |
 | --- | --- |
-| `outputs` | What to record besides the standard readings: [delivery and forwarding tables](#numbers-and-forwarding-captures) and [load series](#direction-load-series) |
+| `outputs` | [Delivery, forwarding-table captures, fullest directions and routing recovery](#numbers-and-forwarding-captures), and [link load series](#direction-load-series) |
 | `gate` | The callback that answers the [static questions of a maintenance gate](#answering-a-gate) |
 | `controller` | The callback that places the [tunnels of a mesh](#tunnels-and-their-controller) |
 | `repeatable_controller` | Whether the controller's answer [depends only on topology and offers](#tunnels-and-their-controller). `False` by default |
@@ -34,11 +34,13 @@ run for measurements. It advances the same events as `run` so it can report a
 refusal caused by transient forwarding. It returns `None` on success. Use `run` to get
 measurements, including whether forwarding settled within the horizon.
 
-One refused run refuses the whole question. If the failure of that run had begun, `run`
-and `check_request` raise `RunRefused`, a `netlab_model.Refused` whose messages name
-the failed elements. Its `causes` has the `failure`, `effect` and `element` of each.
-An overload of the healthy network, before the failure at time zero, is a plain
-`Refused` without that name. A fact that the model lacks is refused by its place alone.
+One refused run refuses the whole question. Once the failure at time zero has
+begun, `run` and `check_request` use `RunRefused`, a subclass of
+`netlab_model.Refused`. Its `causes` lists the `failure`, `effect` and
+`element` of each cause at time zero, and its messages name the failed elements.
+Messages about missing facts keep their own text and source location. Before
+the failure begins, or if the refusal reports only missing facts, the exception
+is a plain `netlab_model.Refused`.
 
 Every run starts from the settled network of the model. At time zero it applies
 its failure case, and from then on outages, random failures, maintenance and
@@ -825,10 +827,10 @@ interval and the units.
 
 `loss` integrates the shortfall of each source–destination pair over time, in
 rate × time units. `downtime` is the time during which a demand as a whole
-received less than it offered, not counting [excused
-traffic](#traffic-accounting). `peak` is the highest utilization of any
-direction with capacity, with all directions that reached it at the moment it
-first occurred. It is `None` if no direction had capacity.
+received less than it offered, with [excused traffic](#traffic-accounting)
+excluded. `peak` gives the highest utilization and every direction that reached
+it at the first instant it occurred. If no direction had capacity during
+coverage, `TimeRunResult.peak` is `None` and the answers file omits `peak`.
 
 `events` lists the changes in the order in which they took effect, each with its
 cause and the resulting change in failed and drained elements. The hard and soft
@@ -853,11 +855,11 @@ of coverage are closed there.
 
 ### Coverage and convergence
 
-A run covers the time from zero to the horizon, which is not included. An event
-exactly at the horizon is not recorded and has no effect on loss, peak or
-convergence, but a task that ends there still [counts as done](#the-queue).
-Always compare `covered` with the horizon before using a measurement for the
-whole period, because a run can stop early:
+A run measures the interval from zero up to the horizon, excluding the horizon
+itself. The event table can end at that instant with `task_never_started` or
+`task_still_running`. Work that ends exactly there [counts as done](#the-queue)
+without a `task_end` event. Always compare `covered` with the horizon before
+using a measurement for the whole period, because a run can stop early:
 
 | Status | Meaning |
 | --- | --- |

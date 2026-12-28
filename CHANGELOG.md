@@ -14,8 +14,10 @@ callback written for 0.3.0 needs the change below.
 
 - `netlab_sim.frontend.check_request` checks a bound time question for
   simulator refusals, including during transient forwarding.
-- A refusal in a run whose failure has begun names that failure, in the message and in
-  the `causes` of `netlab_sim.frontend.RunRefused`.
+- **Refused runs**: after the failure at time zero begins, a refusal names its
+  failed elements and lists its causes in `netlab_sim.frontend.RunRefused.causes`.
+  A refusal that reports only missing model facts remains a plain
+  `netlab_model.Refused` and points to their places in the model.
 
 - Read `AvailabilityLimit.max_unavailable` from Model when scheduling maintenance.
 - `Outputs(recovery=True)` records forwarding changes and their detection, message,
@@ -27,14 +29,13 @@ callback written for 0.3.0 needs the change below.
 - `Outputs(fullest=True)` records the link direction with the greatest share of its
   capacity in use in each interval of a run, without the loads of all links.
 
-- In a temporary forwarding loop, the same forwarding weights apply separately to each arriving path.
-
 - Delivery rows span consecutive intervals with identical rates and losses by cause.
 
-- **Loss on a full link**: each pair of a `pairwise` demand now competes
-  for capacity separately, in the same order as in a placement. In 0.3.0
-  the pairs competed as one demand. Delivery per pair and total loss can
-  change, so run time questions with `pairwise` demands again.
+- **Loss on a full link**: On a full link, each pair of a `pairwise` demand competes
+  for capacity as a demand of its own. Exact ties at the same priority go by
+  demand address, then by pair order. Sim 0.3.0 made the pairs compete together,
+  so delivery by pair and total loss can change. Run time questions with
+  `pairwise` demands again.
 
 - **Installation**: **BREAKING** The `model` extra requires
   `netlab-model>=0.5.0,<0.6`. With NetLab-Model 0.4.1, `run` and
@@ -46,9 +47,12 @@ callback written for 0.3.0 needs the change below.
   [changes of NetLab-Model](https://github.com/networmix/NetLab-Model/blob/v0.5.0/CHANGELOG.md).
   If the `order` of competing work does not settle which goes first, the run
   ends as `disputed` and names the work.
-- **Answers files**: **BREAKING** `netlab-sim run` writes `netlab-answers/8`, and
-  NetLab-Model 0.5.0 opens no other version. Run the questions of older files
-  again. `convergence` of a run has `stable_from` in place of `start`.
+- **Answers files**: **BREAKING** Run the questions of older answers files again
+  to write `netlab-answers/8`, the format NetLab-Model 0.5.0 reads. In a run’s
+  `convergence` record, `stable_from` replaces `start`. Read it in Python with
+  `TimeStudy.value("stable_from", case)`, which replaces
+  `TimeStudy.value("convergence", case)` and gives the start of the final stable
+  interval measured from time zero.
 - **Meshes settle at the rates of a placement**: the demands of a mesh with the
   same head and tail now take its LSPs in one sequence of units, and on a full
   link the LSP with the lower number goes first on a tie. Before, each demand
@@ -124,10 +128,12 @@ callback written for 0.3.0 needs the change below.
   too low, down to zero, or too high. `loop_intervals` could be missing.
   Ask again every question with a mesh whose traffic can turn back while routers
   install new tables.
-- **Equal splits of tunnel traffic**: a router now splits all traffic to one
-  destination together, whether or not it came in a tunnel, and gives an odd unit
-  to the router whose name sorts first. Before, it split each tunnel alone, so loss
-  could be too high or low, and renaming a link could change it.
+- **Splits in and around loops**: outside a temporary forwarding loop, a router
+  splits the traffic of each pair together, including arrivals from tunnels.
+  Exact ties go by next-hop order. Inside the loop, the router applies the
+  forwarding weights to each arriving path separately. If a full link leaves
+  that division ambiguous, Sim refuses the question and names the router and
+  the demand.
 - **`tie_break: fewer_hops`**, the default of a forwarding, was refused if written.
 - **A missing `fib_update_time`** ended the run with an `ExceptionGroup` that did
   not name it if `spf_delay` was above zero. It is now refused like any other
