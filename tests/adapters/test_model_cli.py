@@ -152,7 +152,7 @@ def test_diamond_answer_from_stdout(tmp_path, unit, end, install):
         assert attached_study.value('lost', i) == loss
         assert attached_study.value('downtime', i) == (downtime,)
         assert attached_study.value('peak', i) == Fraction(10 if i else 5, 11)
-        assert attached_study.value('convergence', i) == downtime
+        assert attached_study.value('stable_from', i) == downtime
         assert 'tables_at' not in reading and 'delivery' not in reading
     all_paths = [
         {'link': 'A-B', 'from': 'A'},
@@ -170,9 +170,9 @@ def test_diamond_answer_from_stdout(tmp_path, unit, end, install):
         'start': wire(stable),
         'directions': all_paths[1::2],
     }
-    assert control['convergence'] == {'start': 0}
+    assert control['convergence'] == {'stable_from': 0}
     assert cut['convergence'] == {
-        'start': wire(stable),
+        'stable_from': wire(stable),
         'last_fib_update': wire(stable),
     }
     assert control['events'] == []

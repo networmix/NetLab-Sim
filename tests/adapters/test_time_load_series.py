@@ -197,7 +197,7 @@ def test_discarded_demand_outage_and_repair(failure, budget, expected):
         'converged' if budget is None else 'budget_exceeded'
     )
     assert run_result.convergence == (
-        {'start': 14, 'last_fib_update': 14}
+        {'stable_from': 14, 'last_fib_update': 14}
         if budget is None
         else {'reason': 'budget_exceeded'}
     )

@@ -574,5 +574,5 @@ def test_sessions_and_tables_of_the_warm_up_are_not_part_of_the_answer():
     (row,) = study.runs
     assert losses(study) == (0, [])
     assert row.events == () and row.covered == (0, 1000)
-    assert row.convergence == {'start': 0}
+    assert row.convergence == {'stable_from': 0}
     assert {item['interval'] for item in row.delivery} == {(0, 1000)}

@@ -40,7 +40,7 @@ callback written for 0.3.0 needs the change below.
   ends as `disputed` and names the work.
 - **Answers files**: **BREAKING** `netlab-sim run` writes `netlab-answers/8`, and
   NetLab-Model 0.5.0 opens no other version. Run the questions of older files
-  again.
+  again. `convergence` of a run has `stable_from` in place of `start`.
 - **Meshes settle at the rates of a placement**: the demands of a mesh with the
   same head and tail now take its LSPs in one sequence of units, and on a full
   link the LSP with the lower number goes first on a tie. Before, each demand

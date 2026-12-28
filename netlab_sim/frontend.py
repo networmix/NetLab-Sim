@@ -958,10 +958,12 @@ def _run_one(
         and quiet_start < covered
         and covered - quiet_start >= model.time.quiet_time
     ):
-        convergence['start'] = _number(quiet_start)
+        convergence['stable_from'] = _number(quiet_start)
     if last_fib is not None:
         convergence['last_fib_update'] = _number(model.offset(last_fib))
-    status = stopped or ('converged' if 'start' in convergence else 'deadline_exceeded')
+    status = stopped or (
+        'converged' if 'stable_from' in convergence else 'deadline_exceeded'
+    )
     peak_row = None
     if peak is not None:
         utilization, at, directions = peak

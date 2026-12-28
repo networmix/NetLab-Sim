@@ -89,4 +89,4 @@ def test_a_loss_in_seconds_attaches_with_exact_amounts():
     assert study.value('lost', 1) == Fraction(1, 4)
     assert study.value('downtime', 1) == (Fraction(1, 20),)
     assert study.value('peak', 1) == Fraction(10, 11)
-    assert study.value('convergence', 1) == Fraction(1, 20)
+    assert study.value('stable_from', 1) == Fraction(1, 20)

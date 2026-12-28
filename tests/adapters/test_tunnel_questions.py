@@ -341,7 +341,7 @@ def test_the_controller_reads_older_traffic_beside_the_tunnels(priority, loads, 
 def test_the_controller_is_asked_only_when_something_has_changed():
     run, controller = ask(document())
     assert len(controller.asked) == 1
-    assert run.events == () and run.convergence['start'] == 0
+    assert run.events == () and run.convergence['stable_from'] == 0
     assert volumes(run) == {'x1': 0, 'gold': 0, 'bulk': 0}
 
 
@@ -443,7 +443,7 @@ def test_the_events_name_the_tunnels():
         ('wan/gold', 'R', 'E1', 'R-P1 P1-P2 P2-E1', (1,)),
         ('wan/gold', 'R', 'E1', 'R-P2 P2-E1', (0,)),
     ]
-    assert run.convergence == {'start': 31050, 'last_fib_update': 31050}
+    assert run.convergence == {'stable_from': 31050, 'last_fib_update': 31050}
 
 
 def test_a_failed_router_takes_down_the_tunnels_that_pass_it():
@@ -916,7 +916,7 @@ def test_a_slow_head_does_not_delay_another_one():
     run, _ = ask(doc, paths, {'gold': 1})
     assert volumes(run) == {'one': 20 * 57, 'two': 20 * (45 - 27)}
     assert installed(run) == [(2, 45, ['E-G G-H']), (1, 57, ['A-C C-D'])]
-    assert run.convergence['start'] == 57
+    assert run.convergence['stable_from'] == 57
 
 
 def test_a_newer_program_takes_the_place_of_one_not_yet_installed():
@@ -1476,7 +1476,7 @@ def test_reads_that_change_nothing_do_not_delay_convergence():
     # Six reads fall into the run. Each finds the network of the first one.
     assert len(controller.asked) == 1
     assert run.run['status'] == 'converged'
-    assert run.convergence == {'start': 0}
+    assert run.convergence == {'stable_from': 0}
 
 
 def test_controller_reads_the_new_rate_on_both_directions_after_installation():

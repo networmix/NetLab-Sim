@@ -33,5 +33,5 @@ def test_readme_recovery_example(tmp_path, monkeypatch, capsys):
         (row['interval'], row['offered'], row['delivered']) for row in cut.delivery
     ] == [((0, 50), 80, 40), ((50, 100), 80, 80)]
     assert (study.value('lost', 0), study.value('lost', 1)) == (0, 2000)
-    assert study.value('convergence', 1) == 50
+    assert study.value('stable_from', 1) == 50
     assert capsys.readouterr().out == expected_stdout

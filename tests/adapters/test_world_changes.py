@@ -75,7 +75,7 @@ def test_only_demand_changes_preserve_routes_and_quiet_time(monkeypatch):
     assert [r['delivered'] for r in row.delivery] == [4, 8, 10, 2, 10]
     assert row.loss[0]['volume'] == 10
     assert row.run['status'] == 'converged'
-    assert row.convergence == {'start': 0}
+    assert row.convergence == {'stable_from': 0}
     assert [
         study.records[c['table']]['offers']['rows'][0]['sources'][0]['units']
         for c in row.tables_at
@@ -300,7 +300,7 @@ def test_profile_reports_even_equal_steps_and_preserves_the_quiet_interval():
     assert [(e['instant'], e['kind'], e['element']['demand']) for e in row.events] == [
         (at, 'demand_change', 'use') for at in (2, 4, 6, 8)
     ]
-    assert row.run['status'] == 'converged' and row.convergence == {'start': 0}
+    assert row.run['status'] == 'converged' and row.convergence == {'stable_from': 0}
     assert row.loss[0]['volume'] == 4
     assert [r['offered'] for r in row.delivery] == [8, 12, 2, 4]
     assert [
@@ -465,7 +465,7 @@ def test_notice_does_not_restart_quiet_time_or_promise_a_repair_at_the_horizon(
     (event,) = row.events
     assert (event['instant'], event['kind'], event['start']) == (6, 'outage_notice', 8)
     assert 'end' not in event
-    assert row.convergence == {'start': 0}
+    assert row.convergence == {'stable_from': 0}
 
 
 def test_return_at_shutdown_retries_a_full_preparation_before_the_known_repair():

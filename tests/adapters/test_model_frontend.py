@@ -285,7 +285,7 @@ def test_e1_post_event_tables_and_spawned_replay(
         'start': install,
         'directions': ({'link': 'A-C', 'from': 'A'}, {'link': 'C-D', 'from': 'C'}),
     }
-    assert cut.convergence == {'start': install, 'last_fib_update': install}
+    assert cut.convergence == {'stable_from': install, 'last_fib_update': install}
     assert cut.events == (
         {
             'instant': 0,
@@ -302,7 +302,7 @@ def test_e1_post_event_tables_and_spawned_replay(
     assert study.value('lost', 1) == volume
     assert study.value('downtime', 1) == (Fraction(install),)
     assert study.value('peak', 1) == Fraction(10, 11)
-    assert study.value('convergence', 1) == install
+    assert study.value('stable_from', 1) == install
     assert study.runs[1].peak == cut.peak
     full = tmp_path / 'time.json'
     full.write_text(
@@ -927,7 +927,7 @@ def test_nonzero_spf_and_fib_are_separate_from_detection():
     install = Fraction(3, 10)
     assert cut.loss[0]['volume'] == 5 * install
     assert cut.downtime[0]['duration'] == install
-    assert cut.convergence == {'start': install, 'last_fib_update': install}
+    assert cut.convergence == {'stable_from': install, 'last_fib_update': install}
 
 
 def test_overlapping_outages_apply_one_effective_case_at_each_instant():
@@ -1204,7 +1204,7 @@ def test_time_result_keeps_each_named_study_and_capture_roster():
         assert tuple(row.context['study'] for row in study.runs) == (name, name)
         assert study.value('lost', 1) == 250
         assert study.value('downtime', 1) == (50,)
-        assert study.value('convergence', 1) == 50
+        assert study.value('stable_from', 1) == 50
         captures = study.runs[1].tables_at
         assert tuple(item['instant'] for item in captures) == (0, 60)
         assert tuple(
@@ -1320,7 +1320,7 @@ def test_failure_group_name_and_timer_do_not_change_routing(
     ).studies
     assert study.value('lost', 1) == 5 * (1 + 2)
     assert study.value('downtime', 1) == (3,)
-    assert study.value('convergence', 1) == 3
+    assert study.value('stable_from', 1) == 3
     record = study.records[study.runs[1].tables_at[1]['table']]
     assert {row['domain'] for row in record['forwarding']} == {'net'}
     path = tmp_path / 'model.yaml'
@@ -1911,7 +1911,7 @@ def test_time_stops_attach_without_inventing_coverage(options, status, covered):
         covered,
         100,
     )
-    assert study.value('convergence', 1) is None
+    assert study.value('stable_from', 1) is None
     assert cut.loss == cut.downtime == cut.delivery == cut.events == ()
     assert cut.peak is None
     assert study.value('lost', 1) is None
@@ -1920,7 +1920,7 @@ def test_time_stops_attach_without_inventing_coverage(options, status, covered):
     )
     assert cut.convergence == {'reason': cut.run.get('reason', status)}
     control = n.attach(model, request, run(request, outputs=outputs)).studies[0]
-    assert control.value('convergence', 1) == 50
+    assert control.value('stable_from', 1) == 50
     (published,) = projected_studies(model, answer)
     exported = published['runs'][1]
     assert exported['run']['status'] == status and exported['run']['covered'] == list(
@@ -1964,11 +1964,11 @@ def test_the_question_quiet_time_decides_convergence(quiet, status):
     cut = study.runs[1]
     assert (cut.run['status'], cut.run['quiet_time']) == (status, quiet or 0)
     assert dict(cut.convergence) == (
-        {'start': 50, 'last_fib_update': 50}
+        {'stable_from': 50, 'last_fib_update': 50}
         if status == 'converged'
         else {'last_fib_update': 50, 'reason': 'deadline_exceeded'}
     )
-    assert study.value('convergence', 1) == (50 if status == 'converged' else None)
+    assert study.value('stable_from', 1) == (50 if status == 'converged' else None)
     assert study.runs[0].run['status'] == 'converged'
 
 
@@ -2042,7 +2042,7 @@ def test_an_event_that_keeps_forwarding_still_restarts_the_quiet_interval(
     assert result.loss[0]['volume'] == 0
     assert result.run['quiet_time'] == quiet
     assert dict(result.convergence) == (
-        {'reason': 'deadline_exceeded'} if start is None else {'start': start}
+        {'reason': 'deadline_exceeded'} if start is None else {'stable_from': start}
     )
     assert result.run['status'] == (
         'deadline_exceeded' if start is None else 'converged'
@@ -2074,7 +2074,7 @@ def test_the_quiet_interval_starts_at_the_last_event_on_a_working_line(effect, t
         )
         events = [e['instant'] for e in result.events]
         observed.append(
-            (events, result.loss[0]['volume'], result.convergence.get('start'))
+            (events, result.loss[0]['volume'], result.convergence.get('stable_from'))
         )
         a, b = Fraction(str(start)), Fraction(str(end))
         expected.append(
@@ -2418,7 +2418,7 @@ def test_gated_plan_without_callback_refuses_and_refused_gate_keeps_coverage():
     assert row.tables_at[-1] == {'instant': 10, 'reason': row.run['reason']}
     assert study.value('lost', 0) == 0
     assert not any(event['kind'] == 'task_start' for event in row.events)
-    assert study.value('convergence', 0) is None
+    assert study.value('stable_from', 0) is None
     (published,) = projected_studies(model, answer)
     (exported,) = published['runs']
     reason = {
@@ -4222,7 +4222,7 @@ def test_a_timer_that_changes_nothing_does_not_prevent_convergence(monkeypatch):
     row, lost = outcome(doc)
     assert ticks == [0.25 * i for i in range(1, 20)]
     assert lost == 0
-    assert (row.run['status'], row.convergence) == ('converged', {'start': 0})
+    assert (row.run['status'], row.convergence) == ('converged', {'stable_from': 0})
 
 
 @pytest.mark.parametrize('unit,rate', [(1, 10), (2**-32, 2**-12)])

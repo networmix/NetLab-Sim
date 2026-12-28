@@ -873,9 +873,10 @@ the last change of forwarding or the last event, or at zero if there was none,
 and has to be longer than zero. Without a `quiet_time` any such interval is
 enough. Steps in demand, notices and table captures do not interrupt it, while
 the return of an idle backup link does, although forwarding stays the same. A
-run whose last change is at 50 ms of a 100 ms horizon converges at 50 ms with
-`quiet_time: 50`, but not with `quiet_time: 51`. `convergence` gives the `start`
-of the quiet interval and, separately, the time of the `last_fib_update`.
+run whose last change is at 50 ms of a 100 ms horizon is stable from 50 ms with
+`quiet_time: 50` and does not converge with `quiet_time: 51`. In `convergence`,
+`stable_from` is the start of the quiet interval and `last_fib_update` the time of
+the last FIB change.
 
 Before time zero, Sim calculates the settled network in up to
 `baseline_iterations` passes, 20 by default. BGP, Open/R and tunnel controllers
