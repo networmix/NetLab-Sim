@@ -14,8 +14,9 @@ callback written for 0.3.0 needs the change below.
 
 - `netlab_sim.frontend.check_request` checks a bound time question for
   simulator refusals, including during transient forwarding.
-- **Refused runs**: after the failure at time zero begins, a refusal names its
-  failed elements and lists its causes in `netlab_sim.frontend.RunRefused.causes`.
+- **Refused runs**: after the failure at time zero begins, a refusal names the
+  elements that failed, and `netlab_sim.frontend.RunRefused.causes` lists the
+  causes of that failure.
   A refusal that reports only missing model facts remains a plain
   `netlab_model.Refused` and points to their places in the model.
 
@@ -31,11 +32,11 @@ callback written for 0.3.0 needs the change below.
 
 - Delivery rows span consecutive intervals with identical rates and losses by cause.
 
-- **Loss on a full link**: On a full link, each pair of a `pairwise` demand competes
-  for capacity as a demand of its own. Exact ties at the same priority go by
-  demand address, then by pair order. Sim 0.3.0 made the pairs compete together,
-  so delivery by pair and total loss can change. Run time questions with
-  `pairwise` demands again.
+- **Loss on a full link**: each pair of a `pairwise` demand now competes for
+  capacity as a demand of its own, as in a placement. Sim 0.3.0 made the pairs
+  compete together, so delivery by pair and total loss can change. Run time
+  questions with `pairwise` demands again. Exact ties at the same priority go
+  by demand address, then by pair order.
 
 - **Installation**: **BREAKING** The `model` extra requires
   `netlab-model>=0.5.0,<0.6`. With NetLab-Model 0.4.1, `run` and
@@ -47,10 +48,10 @@ callback written for 0.3.0 needs the change below.
   [changes of NetLab-Model](https://github.com/networmix/NetLab-Model/blob/v0.5.0/CHANGELOG.md).
   If the `order` of competing work does not settle which goes first, the run
   ends as `disputed` and names the work.
-- **Answers files**: **BREAKING** Run the questions of older answers files again
-  to write `netlab-answers/8`, the format NetLab-Model 0.5.0 reads. In a run’s
-  `convergence` record, `stable_from` replaces `start`. Read it in Python with
-  `TimeStudy.value("stable_from", case)`, which replaces
+- **Answers files**: **BREAKING** `netlab-sim run` writes `netlab-answers/8`, and
+  NetLab-Model 0.5.0 opens no other version. Run the questions of older files
+  again. In a run’s `convergence` record, `stable_from` replaces `start`. Read it
+  in Python with `TimeStudy.value("stable_from", case)`, which replaces
   `TimeStudy.value("convergence", case)` and gives the start of the final stable
   interval measured from time zero.
 - **Meshes settle at the rates of a placement**: the demands of a mesh with the
@@ -128,12 +129,14 @@ callback written for 0.3.0 needs the change below.
   too low, down to zero, or too high. `loop_intervals` could be missing.
   Ask again every question with a mesh whose traffic can turn back while routers
   install new tables.
-- **Splits in and around loops**: outside a temporary forwarding loop, a router
-  splits the traffic of each pair together, including arrivals from tunnels.
-  Exact ties go by next-hop order. Inside the loop, the router applies the
-  forwarding weights to each arriving path separately. If a full link leaves
-  that division ambiguous, Sim refuses the question and names the router and
-  the demand.
+- **Splits of tunnel traffic**: outside a temporary forwarding loop, a router
+  now splits the traffic of each pair together, whether it came in a tunnel or
+  beside one, and gives an odd unit to the next router whose name sorts first.
+  Before, it split each part alone, and behind a tunnel the name of the link
+  decided the tie. Loss could be too high or too low, and renaming a link could
+  change it. Inside a loop, the router applies the forwarding weights to each
+  arriving path separately. If a full link leaves that division ambiguous, Sim
+  refuses the question and names the router and the demand.
 - **`tie_break: fewer_hops`**, the default of a forwarding, was refused if written.
 - **A missing `fib_update_time`** ended the run with an `ExceptionGroup` that did
   not name it if `spf_delay` was above zero. It is now refused like any other

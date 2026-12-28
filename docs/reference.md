@@ -856,10 +856,11 @@ of coverage are closed there.
 ### Coverage and convergence
 
 A run measures the interval from zero up to the horizon, excluding the horizon
-itself. The event table can end at that instant with `task_never_started` or
-`task_still_running`. Work that ends exactly there [counts as done](#the-queue)
-without a `task_end` event. Always compare `covered` with the horizon before
-using a measurement for the whole period, because a run can stop early:
+itself. A network event at that instant is not recorded. The event table can
+end at that instant with `task_never_started` or `task_still_running`. Work that
+ends exactly there [counts as done](#the-queue) without a `task_end` event.
+Always compare `covered` with the horizon before using a measurement for the
+whole period, because a run can stop early:
 
 | Status | Meaning |
 | --- | --- |
