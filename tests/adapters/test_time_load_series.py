@@ -194,6 +194,57 @@ def test_a_name_does_not_decide_whether_a_shared_maximum_is_accepted(name):
     assert [row['ties'] for row in one.fullest] == ([1] if name == 'A-B' else [1, 1])
 
 
+@pytest.mark.parametrize('row', [1, 2])
+@pytest.mark.parametrize(
+    ('loads', 'change', 'accepted'),
+    [(True, -1, False), (True, 1, False), (('A-B', 'C-D'), 1, True)],
+)
+def test_the_number_of_equal_directions_is_checked_where_all_loads_are_known(
+    row, loads, change, accepted
+):
+    """Two links are as full, at 60% and then at 30%. Without traffic all six directions are."""
+    doc = model_document(
+        ('A-B', 'C-D', 'E-F'),
+        time='ms',
+        horizon=100,
+        fib=50,
+        capacity=10,
+        demands={
+            name: {
+                'source': name[0],
+                'destination': name[2],
+                'rate': 3,
+                'scale': {'values': [2, 1, 0, 0], 'every': 25},
+            }
+            for name in ('A-B', 'C-D')
+        },
+    )
+    model = n.build_model(doc)
+    request = n.ask(model, 'time')
+
+    def answered():
+        return run(request, outputs=Outputs(loads=loads, fullest=True))
+
+    result = answered()
+    document = n.project_answers(
+        model, [n.attach(model, request, result)], versions={'netlab-sim': 'sim'}
+    )
+    n.build_answers(document, model=model)
+    (one,) = result.studies[0].runs
+    assert [each['ties'] for each in one.fullest] == [1, 1, 5]
+    one.fullest[row]['ties'] += change
+    (stated,) = document['answers'][0]['result']['studies'][0]['runs']
+    stated['fullest'][row]['ties'] += change
+    if accepted:
+        n.attach(model, request, result)
+        n.build_answers(document, model=model)
+        return
+    with pytest.raises(ValueError, match='directions with this share'):
+        n.attach(model, request, result)
+    with pytest.raises(ValueError, match='directions with this share'):
+        n.build_answers(document, model=model)
+
+
 def test_the_fullest_direction_of_an_expanded_link_names_both_ends():
     doc = model_document(time='ms', horizon=100, fib=50)
     doc['network']['nodes']['E'] = {}
