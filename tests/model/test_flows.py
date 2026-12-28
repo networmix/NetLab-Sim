@@ -2,6 +2,7 @@ from fractions import Fraction
 
 import pytest
 
+from netlab_sim import bgp
 from netlab_sim._base.core import Environment
 from netlab_sim._model import flows
 from netlab_sim._model import forwarding as fw
@@ -442,18 +443,18 @@ class TestScc:
             succ = {
                 v: sorted(rng.sample(nodes, rng.randint(0, min(4, n)))) for v in nodes
             }
-            assert flows._tarjan(nodes, succ) == self._reference(nodes, succ)
+            assert bgp.components_of(nodes, succ) == self._reference(nodes, succ)
 
     def test_deep_chain_and_deep_cycle(self):
         n = 20000
         nodes = [str(i) for i in range(n)]
         chain = {str(i): [str(i + 1)] for i in range(n - 1)}
         chain[str(n - 1)] = []
-        comps = flows._tarjan(nodes, chain)
+        comps = bgp.components_of(nodes, chain)
         assert len(comps) == n and comps[0] == [str(n - 1)]
         cycle = dict(chain)
         cycle[str(n - 1)] = ['0']
-        comps = flows._tarjan(nodes, cycle)
+        comps = bgp.components_of(nodes, cycle)
         assert len(comps) == 1 and len(comps[0]) == n
 
 

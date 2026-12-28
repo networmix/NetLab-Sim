@@ -151,9 +151,11 @@ callbacks, and `netlab run` of
 both, built on NetGraph. The `netlab-sim` command has neither and refuses questions
 that need them.
 
-The public Python interface is the module `netlab_sim.frontend`. The
+The public Python modules are `netlab_sim.frontend` for time questions and
+`netlab_sim.bgp` for the BGP rules, which NetGraph uses to answer static questions.
+The
 [reference](https://github.com/networmix/NetLab-Sim/blob/v0.4.0/docs/reference.md#model-time-questions)
-describes it together with the exact rules of the simulation and its limits.
+describes them together with the exact rules of the simulation and its limits.
 
 ## Development
 

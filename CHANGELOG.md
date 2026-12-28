@@ -58,8 +58,9 @@ callback written for 0.3.0 needs the change below.
   same head and tail now take its LSPs in one sequence of units, and on a full
   link the LSP with the lower number goes first on a tie. Before, each demand
   gave its first unit to the first tunnel, and LSPs on one path were merged into
-  a weight, so losses could differ from those of a placement question. Run
-  questions with meshes again. See
+  a weight, so losses could differ from those of a placement question. Under BGP,
+  LSPs of two heads that meet on a full link now share it as two and not as one.
+  Run questions with meshes again. See
   [how traffic is divided](docs/reference.md#tunnels-and-their-controller).
 - **Links that lose traffic for each other**: if demands cross full links in
   opposite orders, a run now goes through the same rounds as a placement question
@@ -103,6 +104,13 @@ callback written for 0.3.0 needs the change below.
 
 ### Added
 
+- **`netlab_sim.bgp`**: the rules for choosing and advertising BGP paths and for
+  dividing whole units, without a clock. NetGraph 0.30 uses them to answer
+  placement and scale questions about BGP domains with the state in which a run
+  settles, so NetGraph now requires NetLab-Sim. See the [shared
+  rules](docs/reference.md#shared-bgp-rules).
+- **Drains below a mesh**: under BGP a soft drain with `as_path_prepend` can take
+  the traffic of a `centralized_te` mesh off a router or a link.
 - `netlab_sim.frontend.open_r_timers` reads a domain's Open/R timers, with
   defaults, in the time unit of the question.
 

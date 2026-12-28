@@ -16,7 +16,6 @@ during debounce shows as drops.
 from __future__ import annotations
 
 import dataclasses
-import heapq
 import math
 from collections import defaultdict
 from dataclasses import dataclass, field
@@ -29,7 +28,6 @@ from typing import (
     Collection,
     Container,
     Iterable,
-    Iterator,
     Literal,
     Mapping,
     NamedTuple,
@@ -75,6 +73,15 @@ from netlab_sim._model.state import (
     diff_pmap,
     empty_pmap,
     record,
+)
+from netlab_sim.bgp import (
+    Step,
+    Walk,
+    components_of,
+    entry_order,
+    highest_averages,
+    loss_groups,
+    ordered_hops,
 )
 
 FLUID = 1
@@ -435,7 +442,7 @@ class _PacketState(NamedTuple):
     active_da: int
     stage: int
     wire: tuple
-    lsp: tuple[int, ...] = ()
+    lsp: _Lsp | None = None
     """The endpoint and the position of the segment list that carries it, or the
     first position of several lists with the same segments that go on together."""
 
@@ -455,6 +462,17 @@ _Amount = int | Fraction
 
 _Shares = dict[_Policies, _Amount]
 """How much of a share went through each set of policies, if any."""
+
+
+class _Lsp(NamedTuple):
+    """An LSP of the mesh that carries the traffic."""
+
+    tail: int
+    """Its address."""
+    position: int
+    """Its place among the LSPs in use that the head has to the tail."""
+    head: str
+
 
 _Bundle = tuple[int, tuple[str, int, int]]
 """The depth of a choice in a branch, and the policy whose lists it is among."""
@@ -511,7 +529,7 @@ class _Edge:
     policies: _Policies = ()
     """The policies that this decision applied."""
     bundle: _Bundle | None = None
-    lsp: tuple[int, ...] = ()
+    lsp: _Lsp | None = None
     joins: int | None = None
     """An earlier leg that the units of this one go on with, once they are split."""
 
@@ -545,7 +563,7 @@ class _Plan(NamedTuple):
     visited: tuple[str, ...]
     splits_lsps: bool
     """Whether a router on the way of an LSP has several choices for its traffic."""
-    lsps: tuple[tuple[int, ...], ...]
+    lsps: tuple[_Lsp | None, ...]
     """The LSP whose traffic a vertex has, if it is on the way of one."""
     joined: bool
     """Whether LSPs with the same segments go on as one."""
@@ -796,7 +814,7 @@ def _forward_edges(
     with the same segments, each with its part of the share."""
     edges: list[_Edge] = []
     drops: list[_Terminal] = []
-    together: dict[tuple[int, _PacketState], tuple[int, ...]] = {}
+    together: dict[tuple[int, _PacketState], _Lsp | None] = {}
     while branches:
         choices, share, depth, lists = branches.pop()
         cursor = 0
@@ -818,7 +836,7 @@ def _forward_edges(
                 cursor += 1
             # A joint on the way of a long path continues the same LSP.
             if numbered and domain == 'lists' and observed and not packet_state.outer:
-                lsp = observed[-1][1], choice
+                lsp = _Lsp(observed[-1][1], choice, device)
                 if len(weights) > 1:
                     bundle = cursor - 1, (device, *observed[-1])
             return choice
@@ -854,9 +872,11 @@ def _forward_edges(
         # The choices, the part and the label of each LSP that goes this way.
         members = [(choices, Fraction(1), lsp)]
         if lists:
+            assert lsp is not None
             before, after = choices[:depth], choices[depth + 1 :]
             members = [
-                ((*before, i, *after), part, (lsp[0], i)) for i, part in lists.items()
+                ((*before, i, *after), part, lsp._replace(position=i))
+                for i, part in lists.items()
             ]
         if result.edge_id is None:
             reason = (
@@ -908,11 +928,11 @@ def _forward_edges(
     return fw.TRANSMIT, entry, edges, drops
 
 
-_ANY_LSP = (-1, -1)
+_ANY_LSP = _Lsp(-1, -1, '')
 """A label for all LSPs. Routers on the way forward them alike."""
 
 
-def _labelled(decision: _Decision, lsp: tuple[int, ...]) -> _Decision:
+def _labelled(decision: _Decision, lsp: _Lsp) -> _Decision:
     """The decision for one LSP, from that for ``_ANY_LSP``."""
     action, entry, egress, drops = decision
     return (
@@ -944,40 +964,6 @@ def _offer_units(rate: int | float | Fraction, q: Fraction) -> int:
     return -(-(num * q.denominator) // (den * q.numerator))
 
 
-def _highest_averages(units: int, weights: list[int] | list[Fraction]) -> list[int]:
-    """Allocate whole units by weight / (already allocated + 1), in input tie order.
-
-    All the quotients for the proportional floors are at least total/units,
-    and all the remaining quotients are smaller. Thus only the fewer than
-    len(weights) units after the floors need the priority queue.
-    """
-    total = sum(weights)
-    if not units or not total:
-        return [0] * len(weights)
-    if len(weights) == 1:
-        return [units]
-    allocated = [w * units // total for w in weights]
-    rest = units - sum(allocated)
-    if rest:
-        # Two quotients of whole weights that differ do so by at least one part in
-        # the product of their divisors, so they differ after this factor too.
-        exact = (units + 1) ** 2
-
-        def rank(i: int) -> tuple[int | Fraction, int]:
-            weight = weights[i]
-            if isinstance(weight, int):
-                return -(weight * exact // (allocated[i] + 1)), i
-            return -(weight / (allocated[i] + 1)), i
-
-        queue = [rank(i) for i, w in enumerate(weights) if w]
-        heapq.heapify(queue)
-        for _ in range(rest):
-            i = queue[0][1]
-            allocated[i] += 1
-            heapq.heapreplace(queue, rank(i))
-    return allocated
-
-
 _Numbers = dict[tuple[str, int, int], tuple[int, int]]
 """The first unit and the count that a demand sends into each policy."""
 
@@ -994,11 +980,12 @@ def _split_legs(
     branches = [leg.branch for leg in egress] + [drop.branch for drop in drops]
     weights = [leg.fraction for leg in egress] + [drop.fraction for drop in drops]
     if not any(branches):
-        indices = sorted(
-            range(len(egress)), key=lambda i: (egress[i].peer, egress[i].edge_id)
+        hops = ordered_hops(
+            (edge.peer, edge.edge_id, i) for i, edge in enumerate(egress)
         )
+        indices = [i for _, _, i in hops]
         indices.extend(range(len(egress), len(weights)))
-        ordered = _highest_averages(units, [weights[i] for i in indices])
+        ordered = highest_averages(units, [weights[i] for i in indices])
         amounts = [0] * len(weights)
         for i, n in zip(indices, ordered, strict=True):
             amounts[i] = n
@@ -1025,7 +1012,7 @@ def _split_legs(
                 shares = [
                     sum((weights[i] for i in group), Fraction(0)) for group in groups
                 ]
-                counts = _highest_averages(count, shares)
+                counts = highest_averages(count, shares)
             for group, n in zip(groups, counts, strict=True):
                 allocate(group, n, depth + 1)
 
@@ -1231,59 +1218,7 @@ def edge_of_location(where: str) -> int | None:
     return int(where[5:]) if where.startswith('edge:') else None
 
 
-def _tarjan(
-    nodes: Iterable[_Node], succ: Mapping[_Node, Iterable[_Node]]
-) -> list[list[_Node]]:
-    """Strongly connected components in reverse topological order (Tarjan),
-    with an explicit stack so a forwarding chain of any length works."""
-    index: dict[_Node, int] = {}
-    low: dict[_Node, int] = {}
-    on_stack: set[_Node] = set()
-    stack: list[_Node] = []
-    comps: list[list[_Node]] = []
-    counter = 0
-    for root in nodes:
-        if root in index:
-            continue
-        index[root] = low[root] = counter
-        counter += 1
-        stack.append(root)
-        on_stack.add(root)
-        work: list[tuple[_Node, Iterator[_Node]]] = [(root, iter(succ.get(root, ())))]
-        while work:
-            v, it = work[-1]
-            descended = False
-            for w in it:
-                if w not in index:
-                    index[w] = low[w] = counter
-                    counter += 1
-                    stack.append(w)
-                    on_stack.add(w)
-                    work.append((w, iter(succ.get(w, ()))))
-                    descended = True
-                    break
-                if w in on_stack:
-                    low[v] = min(low[v], index[w])
-            if descended:
-                continue
-            work.pop()
-            if work:
-                u = work[-1][0]
-                low[u] = min(low[u], low[v])
-            if low[v] == index[v]:
-                comp = []
-                while True:
-                    w = stack.pop()
-                    on_stack.discard(w)
-                    comp.append(w)
-                    if w == v:
-                        break
-                comps.append(sorted(comp))
-    return comps
-
-
 _Key = TypeVar('_Key')
-_Node = TypeVar('_Node', int, _Vertex)
 
 
 def _accumulate(totals: dict[_Key, _Amount], key: _Key, share: _Amount) -> None:
@@ -1368,7 +1303,7 @@ def _plan(
         frontier.extend(n for n in after[v] if n not in found)
     vertices = tuple(sorted(found))
     number = {v: i for i, v in enumerate(vertices)}
-    components = _tarjan(list(vertices), after)
+    components = components_of(list(vertices), after)
     component_of = [0] * len(vertices)
     ordered = []
     for i, component in enumerate(reversed(components)):
@@ -1413,9 +1348,9 @@ def _each_lsp(plan: _Plan) -> _Plan | None:
     vertices, decisions = list(plan.vertices), list(plan.decisions)
     successors, lsps = list(plan.successors), list(plan.lsps)
     copies: dict[int, list[int]] = defaultdict(list)
-    known: dict[tuple[int, tuple[int, ...]], int] = {}
+    known: dict[tuple[int, _Lsp | None], int] = {}
 
-    def way(vertex: int, lsp: tuple[int, ...]) -> int:
+    def way(vertex: int, lsp: _Lsp | None) -> int:
         """The first vertex on the way of an LSP that so far went with another."""
         first = last = -1
         while vertex >= 0 and plan.lsps[vertex]:
@@ -1919,88 +1854,23 @@ def _excused_addresses(state: NetworkState) -> set[tuple[int, int]]:
     return down - live
 
 
-def _loss_groups(
-    full: Collection[int],
-    capacity: Sequence[int],
-    walks: Iterable[tuple[_Plan, tuple[_Transmission, ...]]],
-    unordered: Iterable[Collection[int]] = (),
-) -> list[tuple[tuple[int, ...], bool]]:
-    """The full edges in the order in which traffic comes to them.
-
-    ``walks`` are those of the demands without any loss. Edges that lose traffic
-    for each other, in a ring, are one group, marked True. If the same traffic
-    crosses two edges of one capacity in a row, only the first one can lose it.
-    ``unordered`` has the edges of each demand whose order there is not known.
-    """
-    after: dict[int, set[int | None]] = defaultdict(set)
-    before: dict[int, set[int | None]] = defaultdict(set)
-    seen: list[tuple[_Plan, list[tuple[int, int, int]]]] = []
-    for edges in unordered:
-        for edge in edges:
-            after[edge].add(None)
-            before[edge].add(None)
-    for plan, transmissions in walks:
-        rows = [
-            (*t.entry, t.edge_id, int(t.offered))
+def _steps(plan: _Plan, transmissions: Iterable[_Transmission]) -> Walk[int, int]:
+    """What `loss_groups` reads of the walk of a demand."""
+    return Walk(
+        frozenset(plan.starts.values()),
+        tuple(
+            Step(
+                t.entry[0],
+                successor if successor >= 0 else None,
+                t.edge_id,
+                int(t.offered),
+            )
             for t in transmissions
             if t.entry is not None
-        ]
-        into: dict[int, list[tuple[int, int]]] = defaultdict(list)
-        out: dict[int, list[tuple[int, int]]] = defaultdict(list)
-        for v, leg, edge, units in rows:
-            into[plan.successors[v][leg]].append((edge, units))
-            out[v].append((edge, units))
-        started = set(plan.starts.values())
-        for v in into.keys() | out.keys():
-            alone = (
-                v not in started
-                and len(into[v]) == len(out[v]) == 1
-                and into[v][0][1] == out[v][0][1]
-            )
-            for edge, _ in into[v]:
-                after[edge].add(out[v][0][0] if alone else None)
-            for edge, _ in out[v]:
-                before[edge].add(into[v][0][0] if alone else None)
-        seen.append(
-            (plan, [(v, plan.successors[v][leg], edge) for v, leg, edge, _ in rows])
-        )
-    follows = {
-        edge
-        for edge in full
-        if len(before[edge]) == 1
-        and (first := next(iter(before[edge]))) is not None
-        and after[first] == {edge}
-        and capacity[first] == capacity[edge]
-    }
-    binding = sorted(set(full) - follows)
-    next_: dict[int, set[int]] = {edge: set() for edge in binding}
-    for edges in unordered:
-        for edge in next_.keys() & set(edges):
-            next_[edge] |= next_.keys() & set(edges)
-    for plan, rows in seen:
-        last: dict[int, set[int]] = defaultdict(set)
-        # Transmissions are in the order of the components. In one where traffic
-        # can meet a router again, each edge can come before each other one.
-        for i, component in groupby(rows, key=lambda row: plan.component_of[row[0]]):
-            legs = [
-                (plan.component_of[successor] if successor >= 0 else -1, edge)
-                for _, successor, edge in component
-            ]
-            inner = {edge for j, edge in legs if j == i and edge in next_}
-            last[i] |= inner
-            for past in last[i] if inner else ():
-                next_[past] |= inner
-            for j, edge in legs:
-                if j == i:
-                    continue
-                if edge in next_:
-                    for past in last[i]:
-                        next_[past].add(edge)
-                    last[j].add(edge)
-                else:
-                    last[j] |= last[i]
-    groups = _tarjan(binding, {e: sorted(later) for e, later in next_.items()})
-    return [(tuple(g), len(g) > 1 or g[0] in next_[g[0]]) for g in reversed(groups)]
+            for successor in (plan.successors[t.entry[0]][t.entry[1]],)
+        ),
+        plan.component_of,
+    )
 
 
 def _shared_order(
@@ -2008,21 +1878,12 @@ def _shared_order(
 ) -> tuple[_Entry, ...] | None:
     """The entries of an edge as they share it, or None if one feeds another."""
     if entries not in plan.order:
-        # LSPs by their numbers, others by the names of the routers ahead, as next
-        # hops are. A packet state holds SIDs, whose values follow a router's ports.
+        # A packet state holds SIDs, whose values follow the order of a router's
+        # ports, so the order goes by the names of the routers ahead.
         plan.order[entries] = (
             None
             if _in_series(plan, entries)
-            else tuple(
-                sorted(
-                    entries,
-                    key=lambda entry: (
-                        plan.lsps[entry[0]]
-                        or plan.decisions[entry[0]][2][entry[1]].lsp,
-                        _route(plan, entry),
-                    ),
-                )
-            )
+            else tuple(sorted(entries, key=partial(_way, plan)))
         )
     return plan.order[entries]
 
@@ -2050,18 +1911,25 @@ def _comes_back(plan: _Plan, entry: _Entry) -> bool:
     return successor >= 0 and plan.component_of[successor] == plan.component_of[vertex]
 
 
-def _route(plan: _Plan, entry: _Entry) -> tuple[tuple[str, int], ...]:
-    """The routers and edges that an entry goes over, until its traffic splits."""
-    vertex, leg = entry
-    hops: list[tuple[str, int]] = []
-    seen: set[int] = set()
-    while True:
-        seen.add(vertex)
+def _way(plan: _Plan, entry: _Entry) -> tuple:
+    """The key by which entries of a claim share an edge."""
+
+    def advance(vertex: int, leg: int) -> tuple[str, int, int | None]:
         edge = plan.decisions[vertex][2][leg]
-        hops.append((edge.peer, edge.edge_id))
-        vertex, leg = plan.successors[vertex][leg], 0
-        if vertex < 0 or vertex in seen or len(plan.successors[vertex]) != 1:
-            return tuple(hops)
+        successor = plan.successors[vertex][leg]
+        return edge.peer, edge.edge_id, successor if successor >= 0 else None
+
+    vertex, leg = entry
+    lsp = plan.lsps[vertex] or plan.decisions[vertex][2][leg].lsp
+    order = entry_order(
+        vertex,
+        leg,
+        advance,
+        lambda after: range(len(plan.successors[after])),
+        lsp=() if lsp is None else (lsp.tail, lsp.position),
+        transit=plan.vertices[vertex][1].outer,
+    )
+    return order, '' if lsp is None else lsp.head
 
 
 def _integral(walk: ClassResult | SourceResult, units: int) -> bool:
@@ -2257,7 +2125,7 @@ def derive_placement(
         entries = _shared_order(plan_of(d, (d.source,), apart), tuple(sorted(sent)))
         if entries is None:
             return {None: passing}
-        shares = _highest_averages(passing, [sent[entry] for entry in entries])
+        shares = highest_averages(passing, [sent[entry] for entry in entries])
         return dict(zip(entries, shares, strict=True))
 
     def rates(
@@ -2402,7 +2270,7 @@ def derive_placement(
             # division between leaves and the later split among ways are needed.
             entries = [(d.id, count) for d in members if (count := asks[d.id].get(e))]
             weights = [count for _, count in entries]
-            grants = _highest_averages(min(residual[e], sum(weights)), weights)
+            grants = highest_averages(min(residual[e], sum(weights)), weights)
             return [
                 _Share(name, count, grant)
                 for (name, count), grant in zip(entries, grants, strict=True)
@@ -2416,7 +2284,7 @@ def derive_placement(
         passing = min(residual[e], sum(totals))
         out: list[_Share] = []
         for (_, entries), keep in zip(
-            claims, _highest_averages(passing, totals), strict=True
+            claims, highest_averages(passing, totals), strict=True
         ):
             by_source: dict[str, list[tuple[str, int]]] = defaultdict(list)
             for name, count in entries:
@@ -2424,14 +2292,14 @@ def derive_placement(
             sources = [sorted(by_source[name]) for name in sorted(by_source)]
             for source_rows, source_keep in zip(
                 sources,
-                _highest_averages(
+                highest_averages(
                     keep, [sum(count for _, count in rows) for rows in sources]
                 ),
                 strict=True,
             ):
                 for (name, count), part in zip(
                     source_rows,
-                    _highest_averages(source_keep, [count for _, count in source_rows]),
+                    highest_averages(source_keep, [count for _, count in source_rows]),
                     strict=True,
                 ):
                     out.append(_Share(name, count, part))
@@ -2471,7 +2339,7 @@ def derive_placement(
                 walk = trial[d.id].walk
                 assert walk is not None
                 plan = plan_of(d, (d.source,), trial[d.id].apart)
-                walks.append((plan, walk.transmissions))
+                walks.append(_steps(plan, walk.transmissions))
                 for e in crossed:
                     entries = tuple(sorted(trial[d.id].sent(e)))
                     if (
@@ -2481,7 +2349,7 @@ def derive_placement(
             for policy, (start, count) in numbers[d.id].items():
                 first[policy] = start + count
         limits: dict[str, _Limits] = {}
-        for edges, again in _loss_groups(full, residual, walks, unordered):
+        for edges, again in loss_groups(full, residual, walks, unordered):
             if not again:
                 arrivals()
                 wanted = reduced(limits, {e: divide(e) for e in edges})

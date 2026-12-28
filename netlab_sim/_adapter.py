@@ -45,6 +45,7 @@ from netlab_sim._model.routing import Nexthop
 from netlab_sim._model.state import PMap
 from netlab_sim._operations import Action, Gate, Operations
 from netlab_sim._runtime.steps import Cause
+from netlab_sim.bgp import tunnel_pairs
 
 if TYPE_CHECKING:
     from netlab_sim._loads import _DirectedEdge
@@ -442,8 +443,8 @@ class ModelNetwork:
         if self.bgp is None:
             return tuple(pair for pair in pairs if pair[1] != pair[2])
         sessions = self.bgp.sessions
-        borders = {
-            int(end)
+        external = (
+            (int(a), int(b))
             for a, b, link in zip(
                 sessions.a.tolist(),
                 sessions.b.tolist(),
@@ -451,15 +452,8 @@ class ModelNetwork:
                 strict=True,
             )
             if link >= 0
-            for end in (a, b)
-        }
-        return tuple(
-            (mesh, head, tail)
-            for mesh, members in ends.items()
-            for head in sorted(members | borders)
-            for tail in sorted(members | borders)
-            if head != tail and self.bgp.asn[head] == self.bgp.asn[tail]
         )
+        return tunnel_pairs(self.bgp.asn, external, ends)
 
     def _add_tunnel_ends(self, native: Network) -> None:
         """Give every router the addresses and SIDs that tunnels are made of."""
@@ -501,6 +495,7 @@ class ModelNetwork:
 
     def _add_speakers(self, native: Network, bgp: nm.BgpPlan) -> None:
         """Run BGP on every router, with its peers in the order of the nodes."""
+        assert bgp.decision_delay is not None
         ports: dict[int, list[tuple[int, str]]] = defaultdict(list)
         mesh: dict[int, list[int]] = defaultdict(list)
         for a, b, link in zip(

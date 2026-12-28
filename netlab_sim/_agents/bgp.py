@@ -6,7 +6,6 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field, replace
-from typing import Any
 
 from netlab_sim._base.core import SimTime
 from netlab_sim._model import contracts as c
@@ -14,6 +13,7 @@ from netlab_sim._model.interfaces import IfKind, OperState
 from netlab_sim._model.routing import Nexthop, Route
 from netlab_sim._model.srv6 import PolicyByClass
 from netlab_sim._model.state import PMap, empty_pmap
+from netlab_sim.bgp import Path, announce, select
 
 _CLIENT = c.ClientId('bgp', 0)
 _PORT = 179
@@ -83,14 +83,6 @@ class BgpConfig:
     def peers(self) -> tuple[Peer, ...]:
         """Every peer. Of equal paths, the one from the earlier peer is advertised."""
         return self.ports + self.mesh
-
-
-@dataclass(frozen=True, slots=True)
-class Path:
-    as_path: tuple[int, ...] = ()
-    local_pref: int = 100
-    next_hop: int | None = None
-    """The loopback of the router where traffic leaves the AS, None on a port."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -287,34 +279,29 @@ class BgpAgent:
         """
         cfg: BgpConfig = self.config.params
         own = self._own()
-        found: dict[Prefix, list[tuple[tuple[Any, ...], Peer, Path]]] = {}
+        found: dict[Prefix, list[tuple[Peer, Path, int]]] = {}
         for peer in cfg.peers:
             session = sessions.get(peer)
             if session is None:
                 continue
             for prefix, path in session.learned.items():
-                if prefix in own or cfg.asn in path.as_path:
+                if prefix in own:
                     continue
                 cost = 0 if path.next_hop is None else _igp_cost(ctx, path.next_hop)
                 if cost is not None:
-                    rank = (
-                        -path.local_pref,
-                        len(path.as_path),
-                        path.next_hop is not None,
-                        cost,
-                    )
-                    found.setdefault(prefix, []).append((rank, peer, path))
+                    found.setdefault(prefix, []).append((peer, path, cost))
         best: dict[Prefix, Path] = {}
         rows: list[Route] = []
         for prefix, paths in sorted(found.items()):
-            first = min(paths, key=lambda item: (item[0], self._order(item[2])))
-            best[prefix] = first[2]
-            equal = [p for p in paths if p[0] == first[0]] if cfg.multipath else [first]
+            equal = select(paths, cfg.asn, cfg.drain_asn, cfg.multipath)
+            if not equal:
+                continue
+            best[prefix] = equal[0][1]
             hops = tuple(
                 self._internal(path.next_hop)
                 if path.next_hop is not None
                 else Nexthop.via(str(peer), sessions[peer].address, 6)
-                for _, peer, path in equal
+                for peer, path in equal
             )
             external = best[prefix].next_hop is None
             distance = _EXTERNAL_DISTANCE if external else _INTERNAL_DISTANCE
@@ -335,11 +322,6 @@ class BgpAgent:
             return Nexthop.recursive(address, 4)
         return Nexthop(policy=PolicyByClass(tunnels.ends[address], tunnels.colors))
 
-    def _order(self, path: Path) -> tuple[Any, ...]:
-        """Which of the equal paths is advertised: a drained router's comes last."""
-        drain = self.config.params.drain_asn
-        return drain in path.as_path, tuple((n == drain, n) for n in path.as_path)
-
     # -- advertisement ----------------------------------------------------------
 
     def _advertise(
@@ -355,18 +337,20 @@ class BgpAgent:
         tunnels = cfg.tunnels
         # What came from one internal peer does not go to another (RFC 4271 9.2).
         internal = PMap(
-            (
-                prefix,
-                Path(
-                    self._drained(path, extra),
-                    path.local_pref,
+            (prefix, update)
+            for prefix, path in paths.items()
+            if (
+                update := announce(
+                    path,
+                    cfg.asn,
+                    cfg.drain_asn,
+                    extra,
                     cfg.loopback
                     if tunnels is None or prefix not in tunnels.prefixes
                     else tunnels.loopback,
-                ),
+                )
             )
-            for prefix, path in paths.items()
-            if path.next_hop is None
+            is not None
         )
         messages: list[c.Message] = []
         for peer in cfg.peers:
@@ -376,8 +360,10 @@ class BgpAgent:
             table = internal
             if isinstance(peer, str):
                 again = extra + ctx.interfaces[peer].config.as_path_prepend
-                number = (cfg.asn,) * (1 + again)
-                table = PMap((k, Path(number + p.as_path)) for k, p in paths.items())
+                table = PMap(
+                    (k, announce(p, cfg.asn, cfg.drain_asn, again, None))
+                    for k, p in paths.items()
+                )
             withdrawn = tuple(prefix for prefix in session.sent if prefix not in table)
             routes = tuple(
                 (prefix, path)
@@ -389,11 +375,6 @@ class BgpAgent:
                 messages.append(c.Message(session.connection, update))
                 sessions = sessions.set(peer, replace(session, sent=table))
         return sessions, tuple(messages)
-
-    def _drained(self, path: Path, extra: int) -> tuple[int, ...]:
-        """Lengthen a path from outside the AS, not the router's own address."""
-        lead = (self.config.params.drain_asn,) * extra if path.as_path else ()
-        return lead + path.as_path
 
 
 def _receive(
@@ -456,4 +437,4 @@ def _igp_cost(ctx: c.AgentContext, address: int) -> int | None:
     return answer.cost if answer.eligible else None
 
 
-__all__ = ['BgpAgent', 'BgpConfig', 'BgpState', 'Cease', 'Path', 'Session', 'Update']
+__all__ = ['BgpAgent', 'BgpConfig', 'BgpState', 'Cease', 'Session', 'Update']

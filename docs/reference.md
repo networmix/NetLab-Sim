@@ -333,6 +333,11 @@ have the same LOCAL_PREF and any AS carries transit traffic. Hold, connect-retry
 and advertisement timers, MED, ORIGIN, communities, route reflection and IPv6
 prefixes are not modelled.
 
+**Without a clock.** NetGraph answers a placement or a scale question about the
+same domain with the state in which such a run settles, using the [shared
+rules](#shared-bgp-rules) and no timers. Ask a time question for the loss on the
+way there.
+
 ### Tunnels and their controller
 
 The demands of a `centralized_te` mesh are carried by strict SR tunnels that a
@@ -378,8 +383,9 @@ failures studied before it. The controller of `netlab run` is repeatable.
 **How traffic is divided.** All units that enter the group of a mesh towards a
 tail form one sequence in demand and leaf order, and take the LSPs in use in
 turn, in the order of their numbers. On a full link the LSPs of a demand leaf share
-what that leaf may pass, and on a tie the lower number goes first. This is the rule of
-a placement too, so a settled run gives its rates.
+what that leaf may pass, and on a tie the lower number goes first. LSPs of different
+heads share it apart, also if they have the same number and tail and go on by the same
+links. This is the rule of a placement too, so a settled run gives its rates.
 
 With `shortest_paths` the topology contains the links inside the AS that neither
 end has detected as down, with the metric that each end advertises and the
@@ -449,8 +455,8 @@ written, so the interval from ready to installed can be shorter than
 **Limits.** Meshes and the forwarding beside them need `admission: none`. A
 question can use up to 63 meshes, and their heads must have `switchover: false`.
 Maintenance beside a mesh needs Open/R as the IGP. The work can leave its target
-in service, take it down or drain it softly with a `metric`. The controller
-keeps its schedule during maintenance. A forwarding table cannot describe
+in service, take it down or drain it softly with a `metric`, under BGP also with
+`as_path_prepend`. The controller keeps its schedule during maintenance. A forwarding table cannot describe
 tunnels, so a capture reports `unsupported_capture_action`.
 
 ### Traffic accounting
@@ -1114,6 +1120,39 @@ To drain a router, set `as_path_prepend` with `Device.configure`, and also
 `drain_metric` if the IGP should avoid it. To drain a link, set
 `as_path_prepend` with `Interface.configure` on the ports at both ends.
 
+### Shared BGP rules
+
+`netlab_sim.bgp` holds the rules that the agent shares with NetGraph, which
+computes settled routes without a clock. It needs no model and no events. The
+caller handles reachability, sessions and withdrawals.
+
+A `Path(as_path=(), local_pref=100, next_hop=None)` has a tuple of AS numbers. An
+internal next hop is the loopback of a router. A path from an external peer uses
+the port to that peer, and its `next_hop` is `None`.
+
+- `select(candidates, asn, drain_asn, multipath)` takes (peer key, path, IGP
+  cost) triples in the order of the peers, only for reachable paths and with a
+  cost of zero for a port. It returns the best (peer key, path) pairs by the
+  order under [choice of a path](#bgp-in-a-model) (RFC 4271, section 9.1), and
+  the one to advertise comes first. With `multipath` off it returns only that
+  one.
+- `announce(path, asn, drain_asn, extra, internal)` gives the path that a peer
+  receives, or `None` if it gets none (RFC 4271, sections 5.1.2 and 9.2).
+  `internal` is the loopback of the sender for an internal peer and `None` for an
+  external one, and `extra` the number of copies that a drain adds.
+- `highest_averages(units, weights)` divides whole units. Each unit goes to the
+  largest weight divided by one more than what that weight already has, and on a
+  tie to the first in the list.
+- `ordered_hops(legs)` puts (peer, port, value) triples in the order in which a
+  router deals out its units. `route_order` does the same for the paths of a
+  tunnel head, and `entry_order` for the entries that carry one demand over a full
+  link.
+- `loss_groups(full, capacity, walks)` puts full link directions in the order in
+  which traffic meets them. Directions that lose traffic for each other form one
+  group and need [rounds](#traffic-accounting).
+- `tunnel_pairs(asn, external, endpoints)` lists the (mesh, head, tail) groups
+  for which a controller gets an offer, with those that carry nothing.
+
 ### SR policy groups
 
 A controller that calculates strict paths installs them as SR policies:
@@ -1159,7 +1198,8 @@ the default.
 
 After the [development setup](../README.md#development), install the build tools
 and NetGraph in the same environment and run the script from the root of the
-repository:
+repository. NetGraph requires NetLab-Sim and is released after it, so before a
+release install NetGraph from its own checkout:
 
 ```bash
 venv/bin/python -m pip install 'setuptools>=77' wheel 'ngraph>=0.30.0,<0.31'
