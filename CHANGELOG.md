@@ -48,7 +48,7 @@ callback written for 0.3.0 needs the change below.
   [changes of NetLab-Model](https://github.com/networmix/NetLab-Model/blob/v0.5.0/CHANGELOG.md).
   If the `order` of competing work does not settle which goes first, the run
   ends as `disputed` and names the work.
-- **Answers files**: **BREAKING** `netlab-sim run` writes `netlab-answers/8`, and
+- **Answers files**: **BREAKING** `netlab-sim run` writes `netlab-answers/10`, and
   NetLab-Model 0.5.0 opens no other version. Run the questions of older files
   again. In a run’s `convergence` record, `stable_from` replaces `start`. Read it
   in Python with `TimeStudy.value("stable_from", case)`, which replaces
