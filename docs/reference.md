@@ -289,7 +289,9 @@ that are still equal, even through different ASes; otherwise it uses one of
 them, over all equal IGP paths to its next hop.
 
 **Advertisement.** A router advertises only its best path, and a path learned
-from an internal peer is not passed to another internal peer. If several paths
+from an internal peer is not passed to another internal peer. A router with
+`ebgp_export: own` announces to external peers only the addresses of its own AS,
+and to internal peers the same as any other. If several paths
 are equal, one that has not been lengthened by a drain inside the AS comes
 first, then the one with the lower AS numbers, compared from left to right, and
 then the one from the peer listed first: external peers before internal ones,
@@ -1108,6 +1110,8 @@ delay.
   updates that report it. It is zero by default.
 - `active_ports` limits the external ports on which this router opens sessions.
   By default both peers try.
+- `own_only` keeps the routes of other ASes from external peers. By default a
+  router announces every best path to them.
 - `drain_asn` is the number that lengthens the paths of a drained router inside
   its AS. No router may have it as its AS number.
 
@@ -1136,10 +1140,11 @@ the port to that peer, and its `next_hop` is `None`.
   order under [choice of a path](#bgp-in-a-model) (RFC 4271, section 9.1), and
   the one to advertise comes first. With `multipath` off it returns only that
   one.
-- `announce(path, asn, drain_asn, extra, internal)` gives the path that a peer
-  receives, or `None` if it gets none (RFC 4271, sections 5.1.2 and 9.2).
-  `internal` is the loopback of the sender for an internal peer and `None` for an
-  external one, and `extra` the number of copies that a drain adds.
+- `announce(path, asn, drain_asn, extra, internal, own_only=False)` gives the path
+  that a peer receives, or `None` if it gets none (RFC 4271, sections 5.1.2 and
+  9.2). `internal` is the loopback of the sender for an internal peer and `None`
+  for an external one, and `extra` the number of copies that a drain adds. With
+  `own_only` an external peer gets only paths that begin in the sender's AS.
 - `highest_averages(units, weights)` divides whole units. Each unit goes to the
   largest weight divided by one more than what that weight already has, and on a
   tie to the first in the list.

@@ -66,6 +66,8 @@ class BgpConfig:
     tunnels: TunnelSteering | None = None
     active_ports: frozenset[str] | None = None
     """External ports to open locally. By default both peers open."""
+    own_only: bool = False
+    """Announce to external peers only the routes that begin in this AS."""
 
     def __post_init__(self) -> None:
         for name in ('asn', 'drain_asn'):
@@ -361,8 +363,14 @@ class BgpAgent:
             if isinstance(peer, str):
                 again = extra + ctx.interfaces[peer].config.as_path_prepend
                 table = PMap(
-                    (k, announce(p, cfg.asn, cfg.drain_asn, again, None))
+                    (k, sent)
                     for k, p in paths.items()
+                    if (
+                        sent := announce(
+                            p, cfg.asn, cfg.drain_asn, again, None, cfg.own_only
+                        )
+                    )
+                    is not None
                 )
             withdrawn = tuple(prefix for prefix in session.sent if prefix not in table)
             routes = tuple(

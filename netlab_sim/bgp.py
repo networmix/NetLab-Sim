@@ -13,7 +13,7 @@ from collections.abc import (
 from dataclasses import dataclass
 from fractions import Fraction
 from itertools import groupby
-from typing import Generic, NamedTuple, Protocol, TypeVar, overload
+from typing import Generic, NamedTuple, Protocol, TypeVar
 
 _Peer = TypeVar('_Peer')
 _Mesh = TypeVar('_Mesh')
@@ -64,21 +64,21 @@ def select(
     return winners if multipath else winners[:1]
 
 
-@overload
 def announce(
-    path: Path, asn: int, drain_asn: int, extra: int, internal: None
-) -> Path: ...
-@overload
-def announce(
-    path: Path, asn: int, drain_asn: int, extra: int, internal: int
-) -> Path | None: ...
-
-
-def announce(
-    path: Path, asn: int, drain_asn: int, extra: int, internal: int | None
+    path: Path,
+    asn: int,
+    drain_asn: int,
+    extra: int,
+    internal: int | None,
+    own_only: bool = False,
 ) -> Path | None:
-    """Export externally or with an internal next hop (RFC 4271 §§5.1.2, 9.2)."""
+    """Export externally or with an internal next hop (RFC 4271 §§5.1.2, 9.2).
+
+    With *own_only* an external peer gets only routes that begin in this AS.
+    """
     if internal is None:
+        if own_only and path.as_path:
+            return None
         return Path((asn,) * (1 + extra) + path.as_path)
     if path.next_hop is not None:
         return None

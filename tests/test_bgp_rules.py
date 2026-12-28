@@ -33,6 +33,14 @@ def test_a_drained_path_still_carries_traffic_but_loses_the_export_tie():
     assert announce(Path((4, 2)), 1, 99, 1, 10) == Path((99, 4, 2), next_hop=10)
 
 
+def test_an_own_only_router_keeps_routes_of_other_ases_inside():
+    learned, own = Path((4, 2)), Path(next_hop=6)
+    assert announce(learned, 1, 99, 1, None, own_only=True) is None
+    assert announce(own, 1, 99, 1, None, own_only=True) == Path((1, 1))
+    inside = announce(learned, 1, 99, 1, 10, own_only=True)
+    assert inside == Path((99, 4, 2), next_hop=10)
+
+
 def test_tunnel_ties_follow_routers_before_links():
     ends = {(7, 0): 1, (3, 0): 2, (9, 1): 3, (5, 2): 3}
     paths = sorted(
