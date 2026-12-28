@@ -156,16 +156,17 @@ class Outputs:
 
     recovery: bool = False
     """Record changes in forwarding and the steps that caused them."""
+    fullest: bool = False
+    """Record the direction with the greatest share of its capacity in use, for
+    each interval between changes."""
 
     def __post_init__(self) -> None:
-        if type(self.recovery) is not bool:
-            raise ValueError(
-                f'outputs.recovery: expected True or False, got {self.recovery!r}'
-            )
-        if type(self.delivery) is not bool:
-            raise ValueError(
-                f'outputs.delivery: expected True or False, got {self.delivery!r}'
-            )
+        for name in ('recovery', 'fullest', 'delivery'):
+            value = getattr(self, name)
+            if type(value) is not bool:
+                raise ValueError(
+                    f'outputs.{name}: expected True or False, got {value!r}'
+                )
         tables = self.tables_at
         if not isinstance(tables, Sequence) or isinstance(
             tables, (str, bytes, bytearray)
@@ -661,6 +662,7 @@ def _run_one(
         convergence: dict[str, nm.RecordValue] | None = None,
         events: tuple[Event, ...] = (),
         delivery: tuple[dict[str, nm.RecordValue], ...] = (),
+        fullest: tuple[dict[str, nm.RecordValue], ...] = (),
     ) -> nm.TimeRunResult:
         coverage: dict[str, nm.RecordValue] = {
             'status': status,
@@ -705,6 +707,7 @@ def _run_one(
             events=_event_rows(events),
             recovery=None if recovery is None else recovery.row(covered),
             delivery=delivery if outputs.delivery else None,
+            fullest=fullest if outputs.fullest else None,
             tables_at=None if tables is None else tuple(tables),
         )
 
@@ -759,6 +762,47 @@ def _run_one(
         tuple[tuple[int, int, int, dict[str, int]], dict[str, nm.RecordValue]] | None
     ] = [None] * len(leaves) if outputs.delivery else []
     peak: tuple[Fraction, Fraction, list[_Direction]] | None = None
+    fullest: list[dict[str, nm.RecordValue]] = []
+    expanded = {wire.name for wire in model.wires.values() if wire.expanded}
+    ranks: dict[_Direction, tuple[object, ...]] = {}
+
+    def rank(direction: _Direction) -> tuple[object, ...]:
+        known = ranks.get(direction)
+        if known is None:
+            known = ranks[direction] = tuple(map(nm.address_order, direction))
+        return known
+
+    def named(direction: _Direction) -> dict[str, nm.RecordValue]:
+        link, sender, receiver = direction
+        return {
+            'link': link,
+            'from': sender,
+            **({'to': receiver} if link in expanded else {}),
+        }
+
+    def keep_fullest(
+        start: Fraction, end: Fraction, tied: list[tuple[_Direction, int, int]]
+    ) -> None:
+        reading: dict[str, nm.RecordValue] = {}
+        if tied:
+            direction, load, capacity = min(tied, key=lambda one: rank(one[0]))
+            reading = {
+                'direction': named(direction),
+                'load': _number(load * q),
+                'capacity': _number(capacity * q),
+                'ties': len(tied) - 1,
+            }
+        if fullest and {**fullest[-1], 'interval': None} == {
+            'interval': None,
+            **reading,
+        }:
+            began, _ = cast(
+                tuple[nm.RecordValue, nm.RecordValue], fullest[-1]['interval']
+            )
+            fullest[-1]['interval'] = (began, _number(end))
+        else:
+            fullest.append({'interval': _period(start, end), **reading})
+
     last_fib: SimTime | None = None
     stable: SimTime = 0
     q = model.q
@@ -824,20 +868,23 @@ def _run_one(
         for demand, ask in offered.items():
             if delivered[demand] < ask:
                 downtime[demand] += dt
-        best: Fraction | None = None
-        tied: list[_Direction] = []
+        # The first of the fullest directions so far, and all with its share.
+        carried, room = 0, 0
+        tied: list[tuple[_Direction, int, int]] = []
         for edge, direction, _ in model.directions(interval_state):
-            if report.capacity[edge] <= 0:
+            capacity = int(report.capacity[edge])
+            if capacity <= 0:
                 continue
-            utilization = Fraction(
-                int(report.carried[edge]), int(report.capacity[edge])
-            )
-            if best is None or utilization > best:
-                best, tied = utilization, []
-            if best == utilization:
-                tied.append(direction)
-        if best is not None and (peak is None or best > peak[0]):
-            peak = best, a, tied
+            load = int(report.carried[edge])
+            ahead = load * room - carried * capacity if tied else 1
+            if ahead > 0:
+                carried, room, tied = load, capacity, []
+            if ahead >= 0:
+                tied.append((direction, load, capacity))
+        if tied and (peak is None or Fraction(carried, room) > peak[0]):
+            peak = Fraction(carried, room), a, [one[0] for one in tied]
+        if outputs.fullest:
+            keep_fullest(a, b, tied)
 
     measure = measure_ordinary
     if collector is not None and not collector.exceeded:
@@ -967,20 +1014,10 @@ def _run_one(
     peak_row = None
     if peak is not None:
         utilization, at, directions = peak
-        expanded = {wire.name for wire in model.wires.values() if wire.expanded}
         peak_row = {
             'utilization': _number(utilization),
             'start': _number(at),
-            'directions': tuple(
-                {
-                    'link': link,
-                    'from': sender,
-                    **({'to': receiver} if link in expanded else {}),
-                }
-                for link, sender, receiver in sorted(
-                    directions, key=lambda names: tuple(map(nm.address_order, names))
-                )
-            ),
+            'directions': tuple(map(named, sorted(directions, key=rank))),
         }
     period = _period(0, covered)
     loads = (
@@ -1014,4 +1051,5 @@ def _run_one(
         convergence=convergence,
         events=scheduler.visible_events(covered),
         delivery=tuple(deliveries),
+        fullest=tuple(fullest),
     ), loads

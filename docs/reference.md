@@ -904,6 +904,13 @@ path independently. The leg that first revisits a forwarding state is counted
 as lost. Placement refuses a full direction if the histories it passes can
 change where traffic loops.
 
+`Outputs(fullest=True)` records the direction with the greatest share of its
+capacity in use, for each interval in which that reading stays the same. A row
+of `TimeRunResult.fullest` has the `direction`, its `load` and `capacity`, and
+`ties`, the number of other directions with the same share. The first in address
+order stands for them. A row has none of these while no direction has any
+capacity. This does not need the load series of the links.
+
 `Outputs(recovery=True)` keeps the baseline forwarding, the changes to it and
 the steps that led to those changes. A known cause is an index in the run's
 event table. A cause that the simulator cannot identify is recorded as

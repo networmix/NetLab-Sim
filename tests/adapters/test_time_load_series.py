@@ -88,6 +88,92 @@ def test_diamond_and_blueprint_readings():
     }
 
 
+def fullest_of(loads):
+    """The rows of the fullest direction, read from the loads of all directions."""
+    cuts = sorted({at for row in loads.values() for one in row for at in one[:2]})
+    found = []
+    for start, end in zip(cuts, cuts[1:], strict=False):
+        shares = {
+            key: (Fraction(value, capacity), value, capacity)
+            for key, row in loads.items()
+            for since, until, value, capacity in row
+            if since <= start < until and capacity
+        }
+        reading = {}
+        if shares:
+            most = max(shares.values())[0]
+            tied = sorted(key for key, one in shares.items() if one[0] == most)
+            _, value, capacity = shares[tied[0]]
+            reading = {
+                'direction': dict(zip(('link', 'from'), tied[0], strict=False)),
+                'load': value,
+                'capacity': capacity,
+                'ties': len(tied) - 1,
+            }
+        if found and {**found[-1], 'interval': None} == {**reading, 'interval': None}:
+            found[-1]['interval'] = found[-1]['interval'][0], end
+        else:
+            found.append({**reading, 'interval': (start, end)})
+    return tuple(found)
+
+
+def test_the_fullest_direction_of_every_interval_needs_no_load_series():
+    diamond = with_fault(model_document(time='ms', horizon=100, fib=50), 'B-D')
+    model = n.build_model(diamond)
+    request = n.ask(model, 'time')
+    (study,) = run(request, outputs=Outputs(fullest=True)).studies
+    # The demand of 10 leaves two equal routes of capacity 11 for one of them.
+    assert study.runs[-1].fullest == (
+        {
+            'interval': (0, 50),
+            'direction': {'link': 'A-B', 'from': 'A'},
+            'load': 5,
+            'capacity': 11,
+            'ties': 2,
+        },
+        {
+            'interval': (50, 100),
+            'direction': {'link': 'A-C', 'from': 'A'},
+            'load': 10,
+            'capacity': 11,
+            'ties': 1,
+        },
+    )
+    assert study.runs[-1].loads is None
+    (bare,) = run(request).studies
+    assert bare.runs[-1].fullest is None
+
+    outage = model_document(('A-B',), time='ms', horizon=100, fib=50, capacity=100)
+    outage['failures'] = {'cut': {'links': 'A-B'}}
+    outage['demands'] = {'d': {'source': 'A', 'destination': 'B', 'rate': 30}}
+    outage['questions']['time']['outages'] = [
+        {'failures': 'cut', 'start': 20, 'end': 80}
+    ]
+    for doc in (diamond, outage):
+        model = n.build_model(doc)
+        request = n.ask(model, 'time')
+        result = run(request, outputs=Outputs(loads=True, fullest=True))
+        answer = n.attach(model, request, result)
+        (study,) = answer.studies
+        for i, one in enumerate(study.runs):
+            assert one.fullest == fullest_of(rows(study, i))
+        # The document repeats the check of these rows against the load series.
+        n.project_answers(model, [answer], versions={'netlab-sim': 'sim'})
+    # While the only link is down, no direction has any capacity.
+    assert any('direction' not in row for row in study.runs[-1].fullest)
+
+
+def test_the_fullest_direction_of_an_expanded_link_names_both_ends():
+    doc = model_document(time='ms', horizon=100, fib=50)
+    doc['network']['nodes']['E'] = {}
+    doc['network']['links']['A-B']['ends'] = ['A', ['B', 'E']]
+    (study,) = run(
+        n.ask(n.build_model(doc), 'time'), outputs=Outputs(fullest=True)
+    ).studies
+    (row,) = study.runs[0].fullest
+    assert row['direction'] == {'link': 'A-B', 'from': 'A', 'to': 'B'}
+
+
 def test_parallel_links_and_unchanged_unrelated_direction():
     doc = model_document(
         ('A-B-1', 'A-B-2', 'B-C'),

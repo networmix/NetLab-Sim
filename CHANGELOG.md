@@ -24,6 +24,9 @@ callback written for 0.3.0 needs the change below.
   Tunnel routes are recorded when their head installs them, with the cycle,
   read instant and answer-ready instant.
 
+- `Outputs(fullest=True)` records the link direction with the greatest share of its
+  capacity in use in each interval of a run, without the loads of all links.
+
 - In a temporary forwarding loop, the same forwarding weights apply separately to each arriving path.
 
 - Delivery rows span consecutive intervals with identical rates and losses by cause.
