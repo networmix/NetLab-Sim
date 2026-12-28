@@ -98,8 +98,8 @@ deployment shapes the design names.
 | OR6 | Passport, study integration, learned SR | OR4, OR5; performance exit F1c, F2c | [pending](design/protocols.md#pending-contracts) | partly implemented | [Open/R tests](../tests/agents/test_open_r.py). Single-area time questions. Scale passport and learned SR remain. |
 | BG1 | BGP types, AS_PATH, peers, settings fragment | F5, F7a | [pending](design/protocols.md#pending-contracts) | partly implemented | [BGP](reference.md#bgp) with its [tests](../tests/agents/test_bgp.py): AS_PATH, LOCAL_PREF, next hop and peers. The other attributes and the settings fragment remain. |
 | BG2 | Sessions and FSM; a session-only NHT registration in `rib` mode for connect gating until the installed mode lands in X | BG1, F2a, F3 | [pending](design/protocols.md#pending-contracts) | partly implemented | [Sessions](../tests/agents/test_bgp.py) open from both ends, keep the first connection, end with their port, send a Cease and start again. The full FSM, timers, OPEN identifier comparison and connect gating remain. |
-| BG3 | Inbound, next hops and path tracking, the `frr` and `rfc4271` decision flavors, Loc-RIB on `PackedTable` with stable path slots, install; differential source fixtures | BG2, X, F4, RP1, S1b; performance exit F1c, F2c | [pending](design/protocols.md#pending-contracts) | partly implemented | [Decision tests](../tests/agents/test_bgp.py) cover the order through the IGP cost, multipath and next-hop tracking. [Time questions](../tests/adapters/test_open_r_questions.py) separate local repair from IGP route changes and BGP decisions. MED, ORIGIN, the `frr` flavor, policy and packed tables remain. |
-| BG4 | Outbound, policy hooks, MRAI, gate profiles, origination | BG3; performance exit F1c, F2c | [pending](design/protocols.md#pending-contracts) | partly implemented | [Advertisement tests](../tests/agents/test_bgp.py) cover the best path, withdrawals and path lengthening for a drain. Policy hooks, MRAI, gate profiles and origination of other prefixes remain. |
+| BG3 | Inbound, next hops and path tracking, the `frr` and `rfc4271` decision flavors, Loc-RIB on `PackedTable` with stable path slots, install; differential source fixtures | BG2, X, F4, RP1, S1b; performance exit F1c, F2c | [pending](design/protocols.md#pending-contracts) | partly implemented | The [selection rule](reference.md#shared-bgp-rules) also serves NetGraph. [Decision tests](../tests/agents/test_bgp.py) cover the order through the IGP cost, multipath and next-hop tracking. [Time questions](../tests/adapters/test_open_r_questions.py) separate local repair from IGP route changes and BGP decisions. MED, ORIGIN, the `frr` flavor, policy and packed tables remain. |
+| BG4 | Outbound, policy hooks, MRAI, gate profiles, origination | BG3; performance exit F1c, F2c | [pending](design/protocols.md#pending-contracts) | partly implemented | The [export rule](reference.md#shared-bgp-rules) also serves NetGraph. [Advertisement tests](../tests/agents/test_bgp.py) cover the best path, withdrawals and path lengthening for a drain. Policy hooks, MRAI, gate profiles and origination of other prefixes remain. |
 | BG5 | Route reflection | BG4 | [pending](design/protocols.md#pending-contracts) | planned | |
 | BG6 | Confederations | BG4 | [pending](design/protocols.md#pending-contracts) | planned | |
 | BG7 | Conformance, FRR adapter and route-policy interfaces, differential lane | BG5, BG6 | [pending](design/protocols.md#pending-contracts) | planned | |
@@ -169,7 +169,8 @@ Not scheduled. One entry per item: what it is, and why it is not scheduled or wh
   See [`_recovery.py`](../netlab_sim/_recovery.py) and
   [`_tunnels.py`](../netlab_sim/_tunnels.py).
 - **Several routing domains in model time studies**: a user wants regions or planes with their own
-  timers, IGP and controller in one question. The adapter refuses more than one domain
+  timers, IGP and controller in one question. Planes that differ only in these can already be ASes of one
+  BGP domain, each with an IGP and a controller run of its own. The adapter refuses more than one domain
   (`NetLab-Sim supports one routing domain`, [`_adapter.py`](../netlab_sim/_adapter.py)), although the
   engine already scopes transit and SPF timing ([routing domains](design/routing-domains.md)). F4 is
   the rest of the engine work. Meshes in several domains also need NetLab-Model to accept them.
@@ -218,7 +219,7 @@ Not scheduled. One entry per item: what it is, and why it is not scheduled or wh
 - **BGP beyond BG7**: further decision flavors (`cisco-ios`, `junos`),
   add-path, graceful restart with EoR and update-delay, BFD, link-bandwidth
   UCMP, aggregates, dynamic neighbours and listen ranges, SR color steering and
-  SRv6 services, an analytical BGP solver, optimal route reflection
+  SRv6 services, optimal route reflection
   ([source](https://github.com/networmix/NetLab-Sim/blob/4da1a032bed0eb681bd46b7c73a0ff5e44d47a6b/docs/design/archive/protocols-r8.md#10-deferred-named-extension-points)).
 - **Open/R**: KSP2 and UCMP, the RIB policy API, an RTT step detector model.
 - **Common**: a control-plane CPU model, incremental SPF, native kernels.

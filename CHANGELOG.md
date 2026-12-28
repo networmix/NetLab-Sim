@@ -103,6 +103,13 @@ callback written for 0.3.0 needs the change below.
 
 ### Added
 
+- **`netlab_sim.bgp`**: the rules for choosing and advertising BGP paths and for
+  dividing whole units, without a clock. NetGraph 0.30 uses them to answer
+  placement and scale questions about BGP domains with the state in which a run
+  settles, so NetGraph now requires NetLab-Sim. See the [shared
+  rules](docs/reference.md#shared-bgp-rules).
+- **Drains below a mesh**: under BGP a soft drain with `as_path_prepend` can take
+  the traffic of a `centralized_te` mesh off a router or a link.
 - `netlab_sim.frontend.open_r_timers` reads a domain's Open/R timers, with
   defaults, in the time unit of the question.
 
