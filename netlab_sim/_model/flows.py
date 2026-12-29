@@ -2114,7 +2114,7 @@ def _installed_losses(
         return None
     results: dict[str, _FlowUnits] = {}
     for d, (program, _, _, _), (delivered, branches) in zip(
-        members, demands, deliveries, strict=False
+        members, demands, deliveries, strict=True
     ):
         table = tables[program]
         offered: dict[int, int] = defaultdict(int)

@@ -252,6 +252,48 @@ def test_mtu_uses_that_hops_ip_stack(monkeypatch, device, mtu, delivered):
             assert report.wire_carried[edges[stopped - 1]] == pytest.approx(109.8e6)
 
 
+@pytest.mark.parametrize('payload_size, expected_calls', [(9000, [2]), (1000, [])])
+def test_native_replay_can_include_a_terminal_srh_drop(
+    monkeypatch, payload_size, expected_calls
+):
+    native = flows._native_replay()
+    if native is None:
+        pytest.skip('installed forwarding replay requires a recent Core')
+    replay, convergence_error = native
+    calls = []
+
+    def track(capacities, programs, demands):
+        calls.append(len(demands))
+        return replay(capacities, programs, demands)
+
+    net, edges = _chain()
+    address = '2001:db8::4'
+    dest = to_int(address)[0]
+    template = PacketTemplate(
+        6,
+        1,
+        dest,
+        srh=SRH((dest,), 0, 0),
+        inner=PacketTemplate(4, 1, 2, payload_size=payload_size),
+    )
+    net.add_demand('outer', 'R1', address, 2_000_000_001, template=template)
+    net.add_demand('plain', 'R1', '10.0.0.4', 1_000_000_005)
+
+    monkeypatch.setattr(flows, '_native_replay', lambda: (track, convergence_error))
+    report = flows.derive_placement(net.state).placement
+    assert calls == expected_calls
+    monkeypatch.setattr(flows, '_native_replay', lambda: None)
+    reference = flows.derive_placement(net.state).placement
+    assert report.demands == reference.demands
+    assert [report.wire_carried[edge] for edge in edges] == [
+        reference.wire_carried[edge] for edge in edges
+    ]
+    if expected_calls:
+        assert report.demands['outer'].drops == (
+            (fw.MTU_EXCEEDED, 'R1', 2_000_000_001),
+        )
+
+
 def test_class_keys_and_frame_sizes():
     demand = flows.Demand('d', 'R1', 9, 4, 1)
     assert demand.class_key == (4, 9, 0, 1000)
