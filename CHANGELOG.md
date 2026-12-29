@@ -5,10 +5,10 @@
 Loss of tunnel traffic in a temporary loop could be wrong in 0.3.0, and a run with
 meshes now settles at the rates of a placement question: ask questions with meshes
 again. Time questions can now follow changing demand, maintenance in
-phases, health policies, announced outages and staged campaigns. NetLab-Sim
-0.4.0 needs NetLab-Model 0.5.0, which changed the form of maintenance plans and
-can draw other random failures for the same `seed`. A `gate` or `controller`
-callback written for 0.3.0 needs the change below.
+phases, health policies, announced outages and staged campaigns. Model runs use
+NetLab-Model 0.5.x, which changed the form of maintenance plans and can draw
+other random failures for the same `seed`. A `gate` or `controller` callback
+written for 0.3.0 needs the change below.
 
 ### Changed
 
@@ -38,10 +38,10 @@ callback written for 0.3.0 needs the change below.
   questions with `pairwise` demands again. Exact ties at the same priority go
   by demand address, then by pair order.
 
-- **Installation**: **BREAKING** The `model` extra requires
-  `netlab-model>=0.5.0,<0.6`. With NetLab-Model 0.4.1, `run` and
-  `netlab-sim run` refuse and give the command that updates it,
-  `pip install 'netlab-sim[model]'`.
+- **Installation**: **BREAKING** NetLab and NetGraph install Sim and Model
+  together. To run model files with NetLab-Sim on its own, use the
+  [`model` extra](docs/reference.md#model-time-questions) to select
+  NetLab-Model 0.5.x. The model runner refuses 0.4.1.
 - **Maintenance**: **BREAKING** Plans are written with `phases`, shared limits
   are `max_unavailable` of a domain, and `health` policies replace
   `mitigation_time`. See the
@@ -75,13 +75,10 @@ callback written for 0.3.0 needs the change below.
   them places LSPs on links that this traffic already fills.
   A recovery trace records the original times of the first and last network
   events newly visible to the cycle that supplied an installed answer.
-- **Speed**: routers that get SIDs or tunnels at one instant are now checked together,
-  so runs with meshes take less time to set up and to follow the controller.
-  The runs of a question now start from one settled network if no router runs BGP or
-  Open/R and their demands offer the same at time zero. This saves most of the time of
-  a question with many failures that fill few links. With a `controller` it needs
-  `repeatable_controller=True`, which says that the callback answers the same call
-  alike. See [Tunnels and their controller](docs/reference.md#tunnels-and-their-controller).
+- **Setup and controller changes**: routers that get SIDs or tunnels at one
+  instant are now checked together. Consecutive runs can reuse a settled
+  starting network. See [Tunnels and their controller](docs/reference.md#tunnels-and-their-controller)
+  for when Sim can reuse the controller's tunnels.
 - **Refusals**: a question that Sim does not answer is refused under the rule
   `not-implemented`, not `release-1`.
 - **Random failures**: **BREAKING** A question with `random_failures` can give

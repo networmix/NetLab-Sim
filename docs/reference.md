@@ -375,10 +375,10 @@ that remembers its choice can start each run afresh at `cycle` 0. If the answer
 depends only on `topology` and `offers`, and not on `cycle`, `time` or earlier
 calls, pass `repeatable_controller=True`. Without BGP and Open/R, consecutive
 runs whose demands offer the same at time zero then start from one settled
-network, and the callback is asked for its tunnels once. This saves most of the
-time of a question with many failures. The declaration is not checked, and with
-a callback that does remember, the loss of one failure can depend on the
-failures studied before it. The controller of `netlab run` is repeatable.
+network, and the callback is asked for its tunnels once for that starting
+network. The caller is responsible for making the callback repeatable. A
+callback that remembers earlier calls can make the loss of one failure depend
+on the failures studied before it. The controller of `netlab run` is repeatable.
 
 **How traffic is divided.** All units that enter the group of a mesh towards a
 tail form one sequence in demand and leaf order, and take the LSPs in use in
