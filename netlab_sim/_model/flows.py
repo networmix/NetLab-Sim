@@ -20,7 +20,8 @@ import math
 from collections import defaultdict
 from dataclasses import dataclass, field
 from fractions import Fraction
-from functools import partial
+from functools import cache, partial
+from importlib import import_module
 from itertools import groupby
 from typing import (
     Any,
@@ -1939,6 +1940,209 @@ def _integral(walk: ClassResult | SourceResult, units: int) -> bool:
     )
 
 
+_InstalledColumns = tuple[list[int], list[int], list[int], list[int], list[int]]
+_InstalledBranch = tuple[int, int, int, int, int, int]
+_InstalledReplay = Callable[
+    [list[int], list[_InstalledColumns], list[tuple[int, int, int, int]]],
+    tuple[tuple[int, ...], tuple[tuple[int, tuple[_InstalledBranch, ...]], ...]],
+]
+
+
+@cache
+def _native_replay() -> tuple[_InstalledReplay, type[Exception]] | None:
+    """Standalone Sim and older Core versions can use the Python solver."""
+    try:
+        core = import_module('netgraph_core')
+    except ModuleNotFoundError as ex:
+        if ex.name != 'netgraph_core':
+            raise
+        return None
+    if hasattr(core, 'replay_installed'):
+        return core.replay_installed, core.ForwardingConvergenceError
+    return None
+
+
+class _InstalledTable(NamedTuple):
+    columns: _InstalledColumns
+    starts: dict[str, int]
+    frames: list[tuple[int, int]]
+    devices: list[str]
+    reasons: list[str]
+
+
+def _installed_table(plan: _Plan) -> _InstalledTable | None:
+    """Translate equal-split acyclic FIB decisions into Core's numeric columns."""
+    if any(again for _, again in plan.components):
+        return None
+    order = [v for component, _ in plan.components for v in component]
+    positions = {v: i for i, v in enumerate(order)}
+    devices: list[str] = []
+    device_ids: dict[str, int] = {}
+    reasons = ['']
+    reason_ids: dict[str, int] = {}
+    nodes: list[int] = []
+    offsets = [0]
+    edges: list[int] = []
+    successors: list[int] = []
+    codes: list[int] = []
+    frames: list[tuple[int, int]] = []
+    live: set[int] = set()
+
+    def code(reason: str) -> int:
+        if reason not in reason_ids:
+            reason_ids[reason] = len(reasons)
+            reasons.append(reason)
+        return reason_ids[reason]
+
+    for v in order:
+        device = plan.vertices[v][0]
+        if device not in device_ids:
+            device_ids[device] = len(devices)
+            devices.append(device)
+        nodes.append(device_ids[device])
+        action, _, legs, local = plan.decisions[v]
+        if action != fw.DELIVER:
+            if (
+                len({leg.fraction for leg in legs} | {drop.fraction for drop in local})
+                != 1
+                or any(
+                    leg.policies or leg.bundle or leg.joins is not None or leg.lsp
+                    for leg in legs
+                )
+                or any(
+                    drop.policies or drop.bundle or drop.reason == fw.DELIVER
+                    for drop in local
+                )
+                or action == fw.DROP
+                and legs
+            ):
+                return None
+            paths = [leg.branch for leg in legs] + [drop.branch for drop in local]
+            if any(paths):
+                if (
+                    not all(paths)
+                    or len(set(paths)) != len(paths)
+                    or sum(
+                        len({p[i : i + 1] for p in paths}) > 1
+                        for i in range(max(map(len, paths)))
+                    )
+                    > 1
+                ):
+                    return None
+                slots = sorted(range(len(paths)), key=paths.__getitem__)
+            else:
+                slots = [
+                    i
+                    for _, _, i in ordered_hops(
+                        (leg.peer, leg.edge_id, i) for i, leg in enumerate(legs)
+                    )
+                ]
+                slots.extend(range(len(legs), len(paths)))
+            for slot in slots:
+                if slot >= len(legs):
+                    edge, successor, reason, frame = (
+                        -1,
+                        -1,
+                        code(local[slot - len(legs)].reason),
+                        0,
+                    )
+                else:
+                    leg = legs[slot]
+                    edge, frame = leg.edge_id, leg.frame_size
+                    successor = plan.successors[v][slot]
+                    if leg.blocked is None:
+                        if successor < 0 or edge in live:
+                            return None
+                        live.add(edge)
+                        successor, reason = positions[successor], 0
+                    else:
+                        successor, reason = -1, code(leg.blocked)
+                edges.append(edge)
+                successors.append(successor)
+                codes.append(reason)
+                # Reconstruct the traversal order for floating-point wire rates.
+                frames.append((offsets[-1] + slot, frame))
+        offsets.append(len(edges))
+    return _InstalledTable(
+        (nodes, offsets, edges, successors, codes),
+        {name: positions[v] for name, v in plan.starts.items()},
+        frames,
+        devices,
+        reasons,
+    )
+
+
+def _installed_losses(
+    members: list[Demand],
+    capacities: list[int],
+    sizes: dict[str, int],
+    plan_for: Callable[[Demand], _Plan],
+) -> dict[str, _FlowUnits] | None:
+    native = _native_replay()
+    if native is None or any(d.mode != FLUID or d.steer is not None for d in members):
+        return None
+    # Sim also supports larger integer quantizations through its Python solver.
+    if (
+        max(capacities, default=0) >= 1 << 62
+        or max(sizes[d.id] for d in members) >= 1 << 62
+    ):
+        return None
+
+    tables: list[_InstalledTable] = []
+    keys: dict[int, int] = {}
+    demands: list[tuple[int, int, int, int]] = []
+    for d in members:
+        plan = plan_for(d)
+        key = id(plan)
+        if key not in keys:
+            table = _installed_table(plan)
+            if table is None:
+                return None
+            keys[key] = len(tables)
+            tables.append(table)
+        table = tables[keys[key]]
+        source = table.starts.get(d.source)
+        if source is None:
+            return None
+        demands.append((keys[key], source, 0, sizes[d.id]))
+
+    replay, convergence_error = native
+    try:
+        _, deliveries = replay(capacities, [table.columns for table in tables], demands)
+    except convergence_error:
+        # Keep Sim's convergence diagnostics and its final full-load pass.
+        return None
+    results: dict[str, _FlowUnits] = {}
+    for d, (program, _, _, _), (delivered, branches) in zip(
+        members, demands, deliveries, strict=False
+    ):
+        table = tables[program]
+        offered: dict[int, int] = defaultdict(int)
+        carried: dict[int, int] = defaultdict(int)
+        drops: dict[tuple[str, str], int] = defaultdict(int)
+        transmissions: list[tuple[int, _Transmission]] = []
+        for slot, edge, device, reason, seen, passing in branches:
+            if edge >= 0:
+                offered[edge] += seen
+                if reason == 0:
+                    carried[edge] += passing
+                rank, frame = table.frames[slot]
+                transmissions.append((rank, _Transmission(edge, frame, seen, passing)))
+            if passing < seen:
+                where = _edge_loc(edge) if edge >= 0 else table.devices[device]
+                name = table.reasons[reason] if reason else fw.CONGESTION
+                drops[name, where] += seen - passing
+        walk = SourceResult(
+            tuple(sorted(offered.items())),
+            tuple(sorted(carried.items())),
+            delivered,
+            (),
+            transmissions=tuple(t for _, t in sorted(transmissions)),
+        )
+        results[d.id] = _FlowUnits(offered, carried, delivered, drops, walk)
+    return results
+
+
 def derive_placement(
     state: NetworkState,
     admission: Admission = 'none',
@@ -2490,7 +2694,16 @@ def derive_placement(
             e = min(full)
             names = sorted({row_of[name] for name in trial if asked_of(name).get(e)})
             raise ControlledAdmissionBinds(e, edge_links[e], priority, names)
-        if full:
+        native = (
+            _installed_losses(
+                members, residual, sizes, lambda d: plan_of(d, (d.source,))
+            )
+            if full and separate_claims
+            else None
+        )
+        if native is not None:
+            trial = native
+        elif full:
             # The rule for all links at once confirms the state, or finds one.
             limits = from_full_load(in_order(full), {}, range(n))
             for d in members:

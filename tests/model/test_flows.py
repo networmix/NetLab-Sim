@@ -137,6 +137,37 @@ class TestLossy:
         assert hi.delivered > lo.delivered
         assert r.dropped_by_reason[fw.CONGESTION] > 0 and r.admission == 'none'
 
+    def test_native_plain_ip_with_numbering_available(self, monkeypatch):
+        native = flows._native_replay()
+        if native is None:
+            pytest.skip('installed forwarding replay requires a recent Core')
+        replay, convergence_error = native
+        calls = []
+
+        def track(*args):
+            result = replay(*args)
+            calls.append(result)
+            return result
+
+        def number(*_):
+            pytest.fail('plain IP must not number LSP units')
+
+        monkeypatch.setattr(flows, '_native_replay', lambda: (track, convergence_error))
+        net, routers = build_diamond(min_links=1)
+        net.lsp_units = number
+        net.links['R1:eth2--R2:eth2'].fail()
+        routers['R2'].interface('eth3').configure(admin=AdminState.DOWN)
+        net.add_demand('first', 'R1', '10.0.0.4', 100_000_001)
+        net.add_demand('second', 'R3', '10.0.0.4', 100_000_000)
+        net.converge()
+
+        assert calls
+        report = net.placement
+        prefix = edge(net, 'R1:eth1--R2:eth1', 'R1')
+        assert report.carried[prefix] == 50_000_001
+        assert (fw.NO_ROUTE, 'R2', 50_000_001) in report.demands['first'].drops
+        assert report.delivered_total == 100_000_000
+
 
 class TestHash:
     def test_microflows_spread_and_agree_with_fluid(self):
