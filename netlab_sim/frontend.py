@@ -6,8 +6,10 @@ from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from fractions import Fraction
+from functools import cached_property
 from hashlib import sha256
 from math import isfinite
+from time import perf_counter
 from typing import Literal, cast
 
 import netlab_model as nm  # pyright: ignore[reportMissingImports]
@@ -29,6 +31,7 @@ from netlab_sim._loads import (
     _LOAD_SIZE_LIMIT,
     LoadCollector,
     _LossKey,
+    _RunSeries,
     loss_cause,
     loss_units,
 )
@@ -57,7 +60,9 @@ __all__ = [
     'ControllerRequest',
     'GateRequest',
     'Outputs',
+    'RunRange',
     'RunRefused',
+    'TimeRuns',
     'check_request',
     'open_r_timers',
     'run',
@@ -130,16 +135,13 @@ def check_request(
     or an overload with controlled admission, depend on the transient paths.
     A run may complete this check and still report an unsettled window.
     """
-    _run(
+    runs = TimeRuns(
         request,
-        Outputs(),
-        gate,
-        controller,
-        None,
-        derive.DEFAULT_CONVERGENCE_ITERATIONS,
+        gate=gate,
+        controller=controller,
         repeatable_controller=repeatable_controller,
-        check_only=True,
     )
+    runs._execute(0, runs.count, check_only=True)
 
 
 @dataclass(frozen=True, slots=True)
@@ -331,200 +333,397 @@ def run(
     check `covered` of the run before reading its measurements as those of the
     whole horizon.
     """
-    if outputs is None:
-        outputs = Outputs()
-    elif not isinstance(outputs, Outputs):
-        raise ValueError(f'outputs: expected Outputs, got {outputs!r}')
-    if type(baseline_iterations) is not int or baseline_iterations < 1:
-        raise ValueError('baseline_iterations must be a positive integer')
-    result = _run(
+    runs = TimeRuns(
         request,
-        outputs,
-        gate,
-        controller,
-        event_budget,
-        baseline_iterations,
+        outputs=outputs,
+        gate=gate,
+        controller=controller,
         repeatable_controller=repeatable_controller,
+        event_budget=event_budget,
+        baseline_iterations=baseline_iterations,
     )
-    assert result is not None
-    return result
+    return runs.assemble((runs.run_range(0, runs.count),))
 
 
-def _run(
-    request: nm.Request,
-    outputs: Outputs,
-    gate: Gate | None,
-    controller: Controller | None,
-    event_budget: int | None,
-    baseline_iterations: int,
-    *,
-    repeatable_controller: bool,
-    check_only: bool = False,
-) -> nm.Result[nm.TimeStudy] | None:
-    _require_model_version()
-    if request.solver != 'netlab-sim' or request.time is None:
-        raise ValueError('run expects a NetLab-Sim time request')
-    require_gate(request, gate)
-    controller = require_controller(request, controller)
-    adapter = ModelNetwork(request)
-    scopes = request.network.bind_loads(outputs.loads)
-    time = request.time
-    digest = '' if check_only else nm.view_digest(request.model)
-    document = (
-        ''
-        if check_only
-        else 'sha256:' + sha256(nm.write_model(request.model).encode()).hexdigest()
-    )
-    horizon = adapter.seconds(time.horizon)
-    captures: dict[Fraction, Fraction] = {}
-    for i, instant in enumerate(outputs.tables_at):
-        at = adapter.seconds(instant)
-        if not 0 <= instant < time.horizon or at in captures:
-            raise ValueError(
-                f'outputs.tables_at[{i}]: expected a distinct offset in [0, horizon)'
-            )
-        captures[at] = adapter.offset(at)
-    collector = None
-    limit_context = None
-    if scopes is not None:
-        collector = LoadCollector(
-            scopes[0].scope,
-            scopes[0].directions,
-            len(request.studies),
-            adapter.q,
-            limit=_LOAD_SIZE_LIMIT,
+_EndLoads = tuple[tuple[_Direction, nm.RecordValue], ...]
+
+
+@dataclass(frozen=True, slots=True)
+class _RangeStudy:
+    runs: tuple[nm.TimeRunResult, ...]
+    native: tuple[_EndLoads, ...]
+    records: dict[str, nm.RecordValue]
+
+
+@dataclass(frozen=True, slots=True)
+class _RangeLoads:
+    roster_bytes: int
+    run_bytes: tuple[int, ...]
+    series: tuple[_RunSeries, ...] | None
+
+
+@dataclass(frozen=True, slots=True)
+class _RangeKey:
+    view: str
+    document: str
+    question: str
+    counts: tuple[int, ...]
+    q: Fraction
+    outputs: Outputs
+    event_budget: int | None
+    baseline_iterations: int
+    load_limit: int
+
+
+@dataclass(frozen=True, slots=True)
+class RunRange:
+    """A transferable portion of a time answer, with end-exclusive bounds.
+
+    The first duration can include warming up the network. A refused range
+    contributes no durations or results, and carries its first refusal to
+    assembly instead.
+    """
+
+    start: int
+    stop: int
+    seconds: tuple[float, ...]
+    _key: _RangeKey
+    _studies: dict[int, _RangeStudy]
+    _loads: _RangeLoads | None
+    _refusal: nm.Refused | nm.MissingInput | None = None
+
+    @property
+    def refused(self) -> bool:
+        """Whether the range stopped on a refusal or a missing input."""
+        return self._refusal is not None
+
+
+class TimeRuns:
+    """Prepare a time question for calculation and assembly by run index.
+
+    A worker prepares its own instance from the equivalent bound request
+    and solver options. Keep the same instance and callbacks to reuse a warm
+    start and gate caches across successive ranges in a worker. For ranges
+    computed independently, use callbacks whose answers depend only on
+    their input and any shared read-only dependencies.
+    """
+
+    def __init__(
+        self,
+        request: nm.Request,
+        *,
+        outputs: Outputs | None = None,
+        gate: Gate | None = None,
+        controller: Controller | None = None,
+        repeatable_controller: bool = False,
+        event_budget: int | None = None,
+        baseline_iterations: int = derive.DEFAULT_CONVERGENCE_ITERATIONS,
+    ) -> None:
+        if outputs is None:
+            outputs = Outputs()
+        elif not isinstance(outputs, Outputs):
+            raise ValueError(f'outputs: expected Outputs, got {outputs!r}')
+        if type(baseline_iterations) is not int or baseline_iterations < 1:
+            raise ValueError('baseline_iterations must be a positive integer')
+        _require_model_version()
+        if request.solver != 'netlab-sim' or request.time is None:
+            raise ValueError('run expects a NetLab-Sim time request')
+        require_gate(request, gate)
+        controller = require_controller(request, controller)
+        adapter = ModelNetwork(request)
+        self._request = request
+        self._adapter = adapter
+        self._outputs = outputs
+        self._scopes = request.network.bind_loads(outputs.loads)
+        self._gate = gate
+        self._controller = controller
+        self._event_budget = event_budget
+        self._baseline_iterations = baseline_iterations
+        self._load_limit = _LOAD_SIZE_LIMIT
+        self._counts = tuple(len(study.time_runs) for study in request.studies)
+        self._count = sum(self._counts)
+        self._starts = _Starts(
+            (controller is None or repeatable_controller) and self._count > 1
         )
-        if collector.exceeded:
-            limit_context = {
-                'model': {'digest': digest, 'document_digest': document},
-                'question': request.question,
-            }
-            collector = None
-            scopes = None
-    try:
-        starts = _Starts(
-            (controller is None or repeatable_controller)
-            and sum(len(study.time_runs) for study in request.studies) > 1
+        horizon = request.time.horizon
+        self._horizon = adapter.seconds(horizon)
+        self._captures: dict[Fraction, Fraction] = {}
+        for i, instant in enumerate(outputs.tables_at):
+            at = adapter.seconds(instant)
+            if not 0 <= instant < horizon or at in self._captures:
+                raise ValueError(
+                    f'outputs.tables_at[{i}]: expected a distinct offset in [0, horizon)'
+                )
+            self._captures[at] = adapter.offset(at)
+
+    @property
+    def count(self) -> int:
+        """Number of runs, counting each study in the order of the request."""
+        return self._count
+
+    @cached_property
+    def _key(self) -> _RangeKey:
+        request = self._request
+        return _RangeKey(
+            nm.view_digest(request.model),
+            'sha256:' + sha256(nm.write_model(request.model).encode()).hexdigest(),
+            request.question,
+            self._counts,
+            self._adapter.q,
+            self._outputs,
+            self._event_budget,
+            self._baseline_iterations,
+            self._load_limit,
         )
-        studies: list[nm.TimeStudy] = []
-        terminal_loads = []
-        for study_index, study in enumerate(request.studies):
-            records: dict[str, nm.RecordValue] = {}
-            runs = []
-            carried_rows = []
-            for run_index, timed in enumerate(study.time_runs):
-                context: dict[str, nm.RecordValue] = {
-                    'model': {'digest': digest, 'document_digest': document},
-                    'question': request.question,
-                    'case': timed.case,
-                }
-                if study.name is not None:
-                    context['study'] = study.name
-                if timed.occurrence is not None:
-                    context['occurrence'] = timed.occurrence
-                if time.task_alone:
-                    context['task'] = cast(
-                        nm.RecordValue, request.states[study.state].tasks[0]
-                    )
-                if timed.control:
-                    context['control'] = True
-                if collector is not None:
-                    collector.start_run()
-                bound = adapter
-                timeline = None
-                if request.demands.profiles is not None:
-                    timeline = request.demand_timeline(study_index, run_index)
-                    bound = adapter.with_amounts(timeline.amounts(0))
-                elif request.demands.drawn_scales:
-                    bound = adapter.with_amounts(
-                        request.run_amounts(study_index, run_index)
-                    )
-                with _refusals(bound, timed) as watch:
-                    row, carried = _run_one(
-                        bound,
-                        timed,
-                        study.cases,
-                        context,
-                        digest,
-                        f'study-{study_index}-run-{run_index}',
-                        records,
-                        horizon,
-                        captures,
-                        outputs,
-                        study.state,
-                        gate,
-                        controller,
-                        event_budget,
-                        baseline_iterations,
-                        collector,
-                        timeline,
-                        (study_index, run_index),
-                        starts,
-                        watch,
-                        check_only=check_only,
-                    )
-                if collector is not None and collector.exceeded:
-                    limit_context = context
-                    collector = None
-                    scopes = None
-                if row is not None:
-                    runs.append(row)
-                    carried_rows.append(carried)
-            if not check_only:
-                studies.append(nm.TimeStudy(tuple(runs), records=records))
-                terminal_loads.append(tuple(carried_rows))
-    except CallbackError as error:
-        callback_error = error.original
-    else:
-        if check_only:
-            return None
-        limit = None
-        if limit_context is not None:
-            limit = nm.LoadSizeLimit(
-                'load_size', _LOAD_SIZE_LIMIT, 'bytes', limit_context
+
+    def _context(self, *, check_only: bool = False) -> dict[str, nm.RecordValue]:
+        return {
+            'model': {
+                'digest': '' if check_only else self._key.view,
+                'document_digest': '' if check_only else self._key.document,
+            },
+            'question': self._request.question,
+        }
+
+    def run_range(self, start: int, stop: int) -> RunRange:
+        """Compute runs in [start, stop) using the question's full index space."""
+        if (
+            type(start) is not int
+            or type(stop) is not int
+            or not 0 <= start <= stop <= self._count
+            or (start == stop and self._count != 0)
+        ):
+            raise ValueError('Choose a nonempty range of runs from the time question')
+        key = self._key
+        try:
+            result = self._execute(start, stop)
+        except (nm.Refused, nm.MissingInput) as error:
+            return RunRange(start, stop, (), key, {}, None, error)
+        assert result is not None
+        return result
+
+    def _execute(
+        self, start: int, stop: int, *, check_only: bool = False
+    ) -> RunRange | None:
+        request, adapter, scopes = self._request, self._adapter, self._scopes
+        time = request.time
+        assert time is not None
+        digest = '' if check_only else self._key.view
+        collector = (
+            None
+            if scopes is None
+            else LoadCollector(
+                scopes[0].scope,
+                scopes[0].directions,
+                len(request.studies),
+                adapter.q,
+                limit=self._load_limit,
             )
-        elif collector is not None and scopes is not None:
-            collected = collector.finish()
-            assert collected is not None
-            series = iter(collected)
-            for index, study in enumerate(studies):
+        )
+        roster_bytes = 0 if collector is None else collector.size
+        active = None if collector is None or collector.exceeded else collector
+        run_bytes = []
+        seconds = []
+        studies = {}
+        offset = 0
+        try:
+            for study_index, study in enumerate(request.studies):
+                count = self._counts[study_index]
+                first, last = max(0, start - offset), min(count, stop - offset)
+                offset += count
+                if first >= last:
+                    continue
+                records: dict[str, nm.RecordValue] = {}
                 runs = []
-                for row in study.runs:
-                    directions, loops, losses = next(series)
-                    series_row = nm.LoadSeries(
-                        scopes[0].scope,
-                        tuple(
-                            tuple(nm.LoadInterval(*interval) for interval in direction)
-                            for direction in directions
-                        ),
-                        loops,
-                        tuple(
-                            nm.LoadLoss(
-                                cause,
-                                priority,
-                                tuple(
-                                    nm.LossInterval(*interval)
-                                    for interval in losses[side, place, cause, priority]
-                                ),
-                                out=cast(int, place) if side == 'out' else None,
-                                in_=cast(int, place) if side == 'in' else None,
-                                at=cast(str, place) if side == 'at' else None,
-                            )
-                            for side, place, cause, priority in sorted(
-                                losses, key=_loss_order
-                            )
-                        ),
+                carried_rows = []
+                for run_index in range(first, last):
+                    began = perf_counter()
+                    timed = study.time_runs[run_index]
+                    context = self._context(check_only=check_only)
+                    context['case'] = timed.case
+                    if study.name is not None:
+                        context['study'] = study.name
+                    if timed.occurrence is not None:
+                        context['occurrence'] = timed.occurrence
+                    if time.task_alone:
+                        context['task'] = cast(
+                            nm.RecordValue, request.states[study.state].tasks[0]
+                        )
+                    if timed.control:
+                        context['control'] = True
+                    charged = 0
+                    if active is not None:
+                        charged = active.size
+                        active.start_run()
+                    bound = adapter
+                    timeline = None
+                    if request.demands.profiles is not None:
+                        timeline = request.demand_timeline(study_index, run_index)
+                        bound = adapter.with_amounts(timeline.amounts(0))
+                    elif request.demands.drawn_scales:
+                        bound = adapter.with_amounts(
+                            request.run_amounts(study_index, run_index)
+                        )
+                    with _refusals(bound, timed) as watch:
+                        row, carried = _run_one(
+                            bound,
+                            timed,
+                            study.cases,
+                            context,
+                            digest,
+                            f'study-{study_index}-run-{run_index}',
+                            records,
+                            self._horizon,
+                            self._captures,
+                            self._outputs,
+                            study.state,
+                            self._gate,
+                            self._controller,
+                            self._event_budget,
+                            self._baseline_iterations,
+                            active,
+                            timeline,
+                            (study_index, run_index),
+                            self._starts,
+                            watch,
+                            check_only=check_only,
+                        )
+                    if active is not None:
+                        run_bytes.append(active.size - charged)
+                        if active.exceeded:
+                            active = None
+                    if row is not None:
+                        seconds.append(perf_counter() - began)
+                        runs.append(row)
+                        carried_rows.append(carried)
+                if not check_only:
+                    studies[study_index] = _RangeStudy(
+                        tuple(runs), tuple(carried_rows), records
                     )
-                    runs.append(replace(row, loads=(series_row,)))
-                studies[index] = replace(study, runs=tuple(runs), scopes=scopes)
+        except CallbackError as error:
+            callback_error = error.original
+        else:
+            if check_only:
+                return None
+            loads = (
+                None
+                if collector is None
+                else _RangeLoads(roster_bytes, tuple(run_bytes), collector.finish())
+            )
+            return RunRange(start, stop, tuple(seconds), self._key, studies, loads)
+        raise callback_error
+
+    def assemble(self, ranges: Sequence[RunRange]) -> nm.Result[nm.TimeStudy]:
+        """Assemble contiguous ranges in run order, raising the first refusal.
+
+        All ranges must come from equivalent requests and options. A range
+        with a refusal only needs complete coverage of the indices before
+        it. The returned answer is bound to this instance's request.
+        """
+        ordered = sorted(ranges, key=lambda part: part.start)
+        end = 0
+        for part in ordered:
+            if part._key != self._key:
+                raise ValueError(
+                    'Run range belongs to a different time question or options'
+                )
+            if (
+                part.start != end
+                or not part.start <= part.stop <= self._count
+                or (part.start == part.stop and len(ordered) != 1)
+            ):
+                raise ValueError('Run ranges must cover the time question in order')
+            if part._refusal is not None:
+                raise part._refusal
+            end = part.stop
+        if not ordered or end != self._count:
+            raise ValueError('Run ranges must cover the time question in order')
+
+        scopes = self._scopes
+        limit = self._range_load_limit(ordered) if scopes is not None else None
+        if limit is not None:
+            scopes = None
+        series = _range_series(ordered)
+        studies: list[list[nm.TimeRunResult]] = [[] for _ in self._counts]
+        terminal: list[list[_EndLoads]] = [[] for _ in self._counts]
+        records: list[dict[str, nm.RecordValue]] = [{} for _ in self._counts]
+        for part in ordered:
+            for index, chunk in part._studies.items():
+                if scopes is None:
+                    studies[index].extend(chunk.runs)
+                else:
+                    studies[index].extend(
+                        _with_loads(row, scopes[0].scope, next(series))
+                        for row in chunk.runs
+                    )
+                terminal[index].extend(chunk.native)
+                records[index].update(chunk.records)
         return nm.Result(
-            request.token,
-            adapter.q,
-            tuple(studies),
-            native=tuple(terminal_loads),
+            self._request.token,
+            self._adapter.q,
+            tuple(
+                nm.TimeStudy(tuple(rows), records=record, scopes=scopes)
+                for rows, record in zip(studies, records, strict=True)
+            ),
+            native=tuple(map(tuple, terminal)),
             load_size_limit=limit,
         )
-    raise callback_error
+
+    def _range_load_limit(self, ranges: Sequence[RunRange]) -> nm.LoadSizeLimit | None:
+        first = ranges[0]._loads
+        assert first is not None
+        size = first.roster_bytes
+        if size > self._load_limit:
+            return nm.LoadSizeLimit(
+                'load_size', self._load_limit, 'bytes', self._context()
+            )
+        for part in ranges:
+            loads = part._loads
+            assert loads is not None
+            rows = (row for chunk in part._studies.values() for row in chunk.runs)
+            for row, charge in zip(rows, loads.run_bytes, strict=False):
+                size += charge
+                if size > self._load_limit:
+                    return nm.LoadSizeLimit(
+                        'load_size', self._load_limit, 'bytes', row.context
+                    )
+        return None
+
+
+def _range_series(ranges: Sequence[RunRange]) -> Iterator[_RunSeries]:
+    for part in ranges:
+        loads = part._loads
+        assert loads is not None and loads.series is not None
+        yield from loads.series
+
+
+def _with_loads(
+    row: nm.TimeRunResult, scope: nm.ScopeKey, series: _RunSeries
+) -> nm.TimeRunResult:
+    directions, loops, losses = series
+    loaded = nm.LoadSeries(
+        scope,
+        tuple(
+            tuple(nm.LoadInterval(*interval) for interval in direction)
+            for direction in directions
+        ),
+        loops,
+        tuple(
+            nm.LoadLoss(
+                cause,
+                priority,
+                tuple(
+                    nm.LossInterval(*interval)
+                    for interval in losses[side, place, cause, priority]
+                ),
+                out=cast(int, place) if side == 'out' else None,
+                in_=cast(int, place) if side == 'in' else None,
+                at=cast(str, place) if side == 'at' else None,
+            )
+            for side, place, cause, priority in sorted(losses, key=_loss_order)
+        ),
+    )
+    return replace(row, loads=(loaded,))
 
 
 @dataclass(slots=True)

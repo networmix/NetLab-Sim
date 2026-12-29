@@ -50,6 +50,28 @@ Consecutive runs with the same initial offers can share the settled start,
 including the protocol state of built-in Open/R and BGP agents. A run with
 pending work at the end of preparation settles independently of other runs.
 
+### Calculating ranges of runs
+
+`netlab_sim.frontend.TimeRuns(request, **options)` accepts the same options as
+`run`. Use `count` for the total number of runs across all studies. The half-open
+bounds of `run_range(start, stop)` index that sequence in study order.
+
+Workers can prepare their own `TimeRuns` from the same bound inputs and solver
+options. This includes any earlier results used to bind the request and all
+dependencies of the gate and controller. A callback used by independent
+workers must give the same answer for the same input. A worker can keep its
+`TimeRuns` and callbacks across successive ranges to retain the local warm
+start and caches. `RunRange.seconds` gives the elapsed seconds for each run,
+including any warm-up that run needed. It excludes preparing the question,
+transferring the range and assembling the answer.
+
+Pass the ranges to `TimeRuns.assemble(ranges)` on the instance with the
+receiving request. It joins them in index order and gives one result for
+`netlab_model.attach`. Each index must be covered once. If a range returns
+`refused`, assembly raises the first refusal once the earlier indices are
+covered. Each run has its own event budget. The question has one load size
+limit and the diagnostic names the first crossing in run order.
+
 Sim counts traffic in whole units of `units.resolution`, which must be written
 as a positive number. An offer rounds up to whole units and the capacity of a
 link rounds down: at resolution 1 a link of 2.5 carries 2. A link whose positive
