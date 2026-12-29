@@ -1163,7 +1163,7 @@ the port to that peer, and its `next_hop` is `None`.
   group and need [rounds](#traffic-accounting).
 - `tunnel_pairs(part, external, endpoints)` lists the (mesh, head, tail) groups
   for which a controller gets an offer, with those that carry nothing. `part`
-  names the connected part of its AS that each router is in, as `BgpPlan.part`
+  names the part of its AS that each router is in, as `BgpPlan.part`
   of NetLab-Model does. No LSP runs between two parts, even if both have the same
   AS number.
 
