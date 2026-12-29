@@ -978,7 +978,9 @@ def test_changed_persistent_map_rechecks_fraction_components():
 
     old = PMap({'branch': ('same', Fraction(1, 2))})
     validate_immutable(old)
-    changed = old.set('branch', ('same', _malformed_fraction(Fraction, [1])))
+    malformed = Fraction(1, 2)
+    malformed._numerator = [1]  # type: ignore[attr-defined]
+    changed = old.set('branch', ('same', malformed))
     failure = r"Fraction with non-exact int components at root\['branch'\]\[1\]"
     with pytest.raises(TypeError, match=failure):
         validate_immutable(changed)
