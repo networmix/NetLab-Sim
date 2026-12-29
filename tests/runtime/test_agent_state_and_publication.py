@@ -971,6 +971,21 @@ def test_classifier_reads_real_storage_and_components(name):
     assert nodes['a'].runs == 1 and nodes['b'].runs == 0
 
 
+def test_changed_persistent_map_rechecks_fraction_components():
+    from fractions import Fraction
+
+    from netlab_sim._model.state import PMap, validate_admitted, validate_immutable
+
+    old = PMap({'branch': ('same', Fraction(1, 2))})
+    validate_immutable(old)
+    changed = old.set('branch', ('same', _malformed_fraction(Fraction, [1])))
+    failure = r"Fraction with non-exact int components at root\['branch'\]\[1\]"
+    with pytest.raises(TypeError, match=failure):
+        validate_immutable(changed)
+    with pytest.raises(TypeError, match=failure):
+        validate_admitted(changed, old)
+
+
 def test_prefix_table_bits_and_float_array_bytes_are_owned():
     from netlab_sim._model.lpm import PrefixTable
     from netlab_sim._model.state import FloatArray, validate_immutable
