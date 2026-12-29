@@ -2194,8 +2194,15 @@ def capture_record(
     drains.extend(direction(row, model.nodes[sender]) for row, sender in soft.edges)
     if drains:
         recording_case['drain'] = {'soft': drains}
+    at = model.offset(instant)
     record = {
-        'model': {'digest': digest, 'producer': 'netlab-sim'},
+        'model': {
+            'digest': digest,
+            'producer': 'netlab-sim',
+            'captured_at': at.numerator
+            if at.denominator == 1
+            else nm.fraction_text(at),
+        },
         'offers': {'q': str(model.q), 'rows': offers},
         'forwarding': rows,
         **({'case': recording_case} if recording_case else {}),
