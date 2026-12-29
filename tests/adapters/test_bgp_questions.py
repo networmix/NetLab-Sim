@@ -342,6 +342,22 @@ def test_loss(name):
     assert losses(study) == (total, spans)
 
 
+@pytest.mark.parametrize(
+    ('own', 'lost'),
+    [([], 0), (['E1'], 0), (['R1'], 80), (['R1', 'R2'], 80)],
+)
+def test_an_as_with_its_own_routes_only_carries_no_transit(own, lost):
+    # The way through R2 is cut. What E1 tells X does not matter for S to X.
+    nodes = {name: {'ebgp_export': 'own'} for name in own}
+    doc = document(PLANES, {'R2-E2': 100}, nodes=nodes)
+    # The routers of the AS itself stay reachable from outside.
+    doc['demands']['near'] = {'source': 'S', 'destination': 'E1', 'rate': 10}
+    study = solve(doc)
+    last = {row['leaf']['demand']: row for row in study.runs[-1].delivery}
+    assert sum(last['d']['loss'].values()) == lost
+    assert not last['near']['loss']
+
+
 def test_places_of_loss():
     study = solve(document(BACKBONE, {'E1-X': 0}))
     assert located(study) == {

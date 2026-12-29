@@ -523,6 +523,7 @@ class ModelNetwork:
                 ports=tuple(port for _, port in sorted(ports[node])),
                 mesh=tuple(self.ips[far] for far in sorted(mesh[node])),
                 multipath=self.multipath,
+                own_only=node in bgp.own_only,
                 drain_asn=bgp.drain_asn,
                 decision_delay=self.seconds(bgp.decision_delay),
                 tunnels=TunnelSteering(
