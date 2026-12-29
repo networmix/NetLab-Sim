@@ -43,6 +43,7 @@ deployment shapes the design names.
 - `pending`: the item needs a reviewed design before work starts; the link names the current source.
 - `ready`: the linked design holds a reviewed contract for the item.
 - `not needed`: the Work cell states the change completely.
+- `—`: delivered before this roadmap; the code and user documentation define the behaviour.
 
 **Implementation**
 
@@ -57,8 +58,9 @@ deployment shapes the design names.
 - A row changes in the commit that changes its item: its scope, its needs, its contract or its implementation. Its
   evidence names in-repository witnesses (tests, documents, reports); a row never names the commit that changes it.
 - An implemented row may leave the table once a release has shipped it and no row needs it; the repository's changelog
-  keeps it.
-- Status words live only on this page. Designs state requirements; the changelog says what shipped.
+  or its dated history reports keep it.
+- Status words live only on this page. Designs state requirements; the changelog or the dated history reports say what
+  shipped.
   When this page and a design disagree on order or needs, this page wins; on behaviour, the design wins.
 - The page records product facts, not how the work is run: an effort's plans, reviews and CI results stay in its own
   records.
@@ -146,6 +148,34 @@ these slices as stated in [routing-policy](design/routing-policy.md#slices).
 ## Deferred
 
 Not scheduled. One entry per item: what it is, and why it is not scheduled or what would make it worth doing.
+
+- **Recompute delivery only for affected traffic.** In five runs with 1,406 demands, `Network._placement`
+  accounted for 36% of command CPU with one worker with Open/R and 28% with shortest paths. Those are upper
+  bounds for all placement work. The 24 and 17 calls may include cache hits. Start by counting misses in
+  `derive_placement` in `netlab_sim/_model/flows.py`, which already checks dependencies and reuses class
+  results. Try one changed link and include all classes competing for capacity downstream. Compare with
+  full replay at every event for delivered units, loads, loss causes, event times and convergence. Extend
+  reuse only if the remaining repeated work justifies tracking more dependencies.
+- **Translate an installed plan once.** In the five-run Open/R and shortest-path studies, `_installed_losses`
+  took 5.7% and 4.9% of command CPU. About 3.5% and 3.7% of samples were in `_installed_table`, the most
+  that eliminating translation alone could save. In `netlab_sim/_model/flows.py` tables are shared within
+  one call. Count identical plans across calls first, then retain columns only for the lifetime of an unchanged
+  plan and edge numbering. Use current offers and capacities on every replay. Check integer limits, loss
+  attribution and convergence diagnostics against the Python solver, and measure retained memory.
+- **Batch delivery along paths supplied by the controller.** With three tunnel meshes and four single failures
+  plus the healthy run, placement took 51% of command CPU with one worker. About 47% of samples included
+  `_plan` or `walk_class` across all traffic. Only a subset can be saved. All 18 calls to `_installed_losses`
+  skipped native replay. Start with fluid demands with identical steering in `netlab_sim/_model/flows.py`,
+  sharing the walk while the installed path stays fixed. Preserve each tunnel's identity, switchover timing,
+  shared capacity, loss causes and convergence. Compare every transition including a failure during installation
+  before widening the paths accepted for replay.
+- **Share a warm start between processes.** On 17 Open/R runs, one process warmed once in 1.73 CPU seconds.
+  Four processes warmed four times in 7.17 of 40.9 command CPU seconds. Keeping one warm-up at the same
+  cost could save about 13% of parallel CPU before transfer costs. Start with the checkpoint kept by
+  `netlab_sim/frontend.py` for identical flows and a repeatable controller. Measure transfer time and peak
+  memory against warming locally. Restrict reuse to matching requests, restorable agents and settled controllers.
+  Compare isolated restores in different orders with cold runs for pending events, clock, random draws,
+  delivery and recovery traces. Keep local warm-up when a checkpoint cannot be shared.
 
 - **Protection of tunnels in model time studies**: a head with `switchover: true`
   that moves traffic off a tunnel broken further along, and a backup path
