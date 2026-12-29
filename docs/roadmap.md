@@ -182,7 +182,9 @@ Not scheduled. One entry per item: what it is, and why it is not scheduled or wh
   1.0 s with `shortest_paths`; 48 routers take 2.6 s and 0.26 s (Apple silicon, Python 3.13, one run each).
   At 48 routers over half of the profiled time is `validate_immutable`
   ([`_model/state.py`](../netlab_sim/_model/state.py)), which runs on every commit, and most of the run is
-  the warm-up before the cut. Start there and with C6 before changing the protocol agent.
+  the warm-up before the cut. Immutable scalar checks now take a shorter path,
+  and consecutive runs with equal initial offers can share a settled start.
+  C6 addresses the remaining per-run publication costs.
 - **SRv6 authored in a model**: start when a study needs locators, SIDs,
   SR policies and steering authored in a model. NetLab-Model would need to
   define and bind these inputs. Sim would consume the bound configuration

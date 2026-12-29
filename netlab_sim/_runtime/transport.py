@@ -294,6 +294,26 @@ class TransportRuntime:
     def kind(self) -> Kind:
         return self._kind
 
+    def _checkpoint_idle(self) -> bool:
+        return not (
+            self._channels
+            or self._down_waiting
+            or self._compact_ids
+            or self._inflight
+            or self.in_flight()
+            or any(
+                session.timer is not None
+                or any(
+                    direction.queue
+                    or direction.size
+                    or direction.timer
+                    or direction.stalled
+                    for direction in session.directions
+                )
+                for session in self._sessions.values()
+            )
+        )
+
     def _live(self, device: str, agent: str, generation: int) -> bool:
         return self.sim.agents.generation(device, agent) == generation
 

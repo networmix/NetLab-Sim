@@ -198,6 +198,16 @@ def agent_prng(
     return Prng(int.from_bytes(digest, 'big'))
 
 
+@dataclass(frozen=True, slots=True)
+class _AgentTimer:
+    runtime: AgentRuntime
+    key: tuple[str, str, int]
+    name: str
+
+    def __call__(self) -> None:
+        self.runtime._fire(self.key, self.name)
+
+
 class AgentRuntime:
     def __init__(self, sim: Simulation) -> None:
         self.sim = sim
@@ -231,6 +241,15 @@ class AgentRuntime:
     def kind(self) -> Kind:
         return self._kind
 
+    def _checkpoint_idle(self) -> bool:
+        return self.active is None and not (
+            self._captures
+            or self._published
+            or self._causes
+            or any(self._inboxes.values())
+            or any(any(counts) for counts in self._inbox_counts.values())
+        )
+
     def _delay(self, state: NetworkState, entity: tuple[str, str]) -> SimTime:
         node = state.devices[entity[0]].agents[entity[1]]
         # Registration/reset supplies a snapshot at now, without batching delay.
@@ -246,9 +265,9 @@ class AgentRuntime:
 
         A ``Network.fork()`` shares agent nodes that another runtime already
         initialized (state, RNG, receipts) while this runtime has none of
-        their inboxes, timers or sessions: a model fork is not a warm
-        protocol restart (runtime checkpoint and restore are deferred). Every
-        initialized node therefore restarts with a fresh generation before
+        their inboxes, timers or sessions. A runtime checkpoint binds the
+        runtime and restores those owners directly. In a fresh runtime, an
+        initialized node restarts with a fresh generation before
         ``bind`` schedules ``on_init``; its routes, policies, SIDs and NHT
         registrations are retained until the restarted agent's first ``sync``
         (the ``reset_agent(purge=False)`` rule).
@@ -952,7 +971,7 @@ class AgentRuntime:
             call = self.sim.env.call_at(
                 target,
                 self.sim.follow(
-                    lambda k=key, n=timer.name: self._fire(k, n),
+                    _AgentTimer(self, key, timer.name),
                     here and replace(here, via=timer.name),
                 ),
             )

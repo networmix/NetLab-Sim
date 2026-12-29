@@ -7,7 +7,6 @@ from __future__ import annotations
 
 from fractions import Fraction
 from heapq import heapify, heappop, heappush
-from itertools import count
 from typing import Any, Callable, Generator, Iterable, Iterator
 
 from netlab_sim._base.exceptions import EmptySchedule, Interrupt
@@ -219,6 +218,18 @@ class Timeout(Event):
 
     def _desc(self) -> str:
         return f'Timeout({self._delay})'
+
+
+class _CallCallback:
+    """Adapt a no-argument action to the event callback protocol."""
+
+    __slots__ = ('action',)
+
+    def __init__(self, action: Callable[[], Any]) -> None:
+        self.action = action
+
+    def __call__(self, event: Event) -> None:
+        self.action()
 
 
 class Call:
@@ -593,7 +604,7 @@ class Environment:
     def __init__(self, initial_time: SimTime = 0) -> None:
         self._now: SimTime = initial_time
         self._queue: list[tuple[SimTime, EventPriority, int, Event]] = []
-        self._eid = count()
+        self._next_eid = 0
         self._active_proc: Process | None = None
         self._cancelled = 0  # cancelled calls still in the queue
 
@@ -618,8 +629,9 @@ class Environment:
         """Schedule *event* at ``now + delay`` with *priority*."""
         heappush(
             self._queue,
-            (self._now + delay, priority, next(self._eid), event),
+            (self._now + delay, priority, self._next_eid, event),
         )
+        self._next_eid += 1
 
     def call_at(
         self,
@@ -638,8 +650,9 @@ class Environment:
         event = Event(self)
         event._triggered = True
         event._ok = True
-        event.callbacks = [lambda _: callback()]
-        heappush(self._queue, (time, priority, next(self._eid), event))
+        event.callbacks = [_CallCallback(callback)]
+        heappush(self._queue, (time, priority, self._next_eid, event))
+        self._next_eid += 1
         return Call(event)
 
     def _drop_call(self) -> None:

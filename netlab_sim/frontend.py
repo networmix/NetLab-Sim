@@ -22,7 +22,8 @@ from netlab_sim._adapter import (
     require_controller,
     require_gate,
 )
-from netlab_sim._agents.open_r import OpenRConfig, OpenRState, TimerError
+from netlab_sim._agents.bgp import BgpAgent
+from netlab_sim._agents.open_r import OpenRAgent, OpenRConfig, OpenRState, TimerError
 from netlab_sim._base.core import Environment, SimTime
 from netlab_sim._loads import (
     _LOAD_SIZE_LIMIT,
@@ -42,6 +43,7 @@ from netlab_sim._model.network import Network
 from netlab_sim._operations import CallbackError, Gate, GateRequest, GateStopped
 from netlab_sim._recovery import Recovery
 from netlab_sim._runtime import Simulation
+from netlab_sim._runtime.checkpoint import CheckpointUnavailable, SimulationCheckpoint
 from netlab_sim._runtime.simulation import BudgetExceeded
 from netlab_sim._runtime.timeline import FibEvent
 from netlab_sim._tunnels import (
@@ -230,22 +232,15 @@ def _warm_up(
 
 @dataclass(frozen=True, slots=True)
 class _Start:
-    """The healthy network at time zero, with no event ahead."""
+    """The healthy start for one exact vector of offered flows."""
 
     flows: tuple[Flow, ...]
-    network: Network
+    network: Network | SimulationCheckpoint
     tunnels: Settled | None
 
 
 class _Starts:
-    """Where the runs of one request start from.
-
-    Until time zero a run depends only on what the demands offer then. A run with
-    the offers of the one before it goes on from the network that it settled. The
-    network is an immutable tree, but sessions and timers of routing agents are
-    outside it, so runs with agents settle their own. So do runs with a controller
-    that may remember earlier calls: the calls before zero are part of its input.
-    """
+    """Keep the last start within one request, whose configuration is fixed."""
 
     def __init__(self, shared: bool) -> None:
         self.shared = shared
@@ -253,17 +248,37 @@ class _Starts:
 
     def of(self, model: ModelNetwork) -> _Start | None:
         last = self.last
-        return last if last is not None and last.flows == model.flows else None
+        if last is not None and last.flows != model.flows:
+            self.last = last = None
+        return last
 
     def keep(
         self, model: ModelNetwork, sim: Simulation, tunnels: TunnelControl | None
     ) -> None:
-        if self.shared and sim.env.peek() == float('inf'):
+        if not self.shared:
+            return
+        agents = sim.network.agents
+        if not agents:
+            if sim.env.peek() == float('inf'):
+                self.last = _Start(
+                    model.flows,
+                    sim.network.fork(),
+                    None if tunnels is None else tunnels.settled(),
+                )
+            return
+        if any(type(agent) not in (OpenRAgent, BgpAgent) for agent in agents.values()):
+            return
+        settled = None if tunnels is None else tunnels._checkpoint_start()
+        if tunnels is not None and settled is None:
+            return
+        try:
             self.last = _Start(
                 model.flows,
-                sim.network.fork(),
-                None if tunnels is None else tunnels.settled(),
+                SimulationCheckpoint.capture(sim, model.network),
+                settled,
             )
+        except CheckpointUnavailable:
+            self.last = None
 
 
 def _require_model_version() -> None:
@@ -387,7 +402,10 @@ def _run(
             collector = None
             scopes = None
     try:
-        starts = _Starts(controller is None or repeatable_controller)
+        starts = _Starts(
+            (controller is None or repeatable_controller)
+            and sum(len(study.time_runs) for study in request.studies) > 1
+        )
         studies: list[nm.TimeStudy] = []
         terminal_loads = []
         for study_index, study in enumerate(request.studies):
@@ -714,16 +732,27 @@ def _run_one(
     agents = model.bgp is not None or model.open_r
     warm = agents or controller is not None
     ready = starts.of(model)
+    saved = None if ready is None else ready.network
+    restored = None
+    if isinstance(saved, SimulationCheckpoint):
+        try:
+            restored = saved.restore(model.network)
+        except CheckpointUnavailable:
+            starts.last = ready = saved = None
     try:
-        sim = Simulation(
-            Environment(initial_time=-_WARM_UP if warm and ready is None else 0),
-            (model.network if ready is None else ready.network).fork(),
-            event_budget=event_budget,
-            baseline_iterations=baseline_iterations,
-            keep_roots=1,
-            keep_records=0,
-            keep_events=0,
-            keep_arrays=False,
+        sim = (
+            restored
+            if restored is not None
+            else Simulation(
+                Environment(initial_time=-_WARM_UP if warm and ready is None else 0),
+                (saved if isinstance(saved, Network) else model.network).fork(),
+                event_budget=event_budget,
+                baseline_iterations=baseline_iterations,
+                keep_roots=1,
+                keep_records=0,
+                keep_events=0,
+                keep_arrays=False,
+            )
         )
     except derive.ConvergenceLimit as error:
         stop_reason = str(error)
@@ -739,10 +768,9 @@ def _run_one(
                 return (
                     None if check_only else result('incomplete_baseline', Fraction(0))
                 ), ()
-        if not agents:
-            starts.keep(model, sim, tunnels)
-    else:
-        assert sim.state is ready.network.state
+        starts.keep(model, sim, tunnels)
+    elif isinstance(saved, Network):
+        assert sim.state is saved.state
     model.require_routing_timers(sim)
     if outputs.recovery:
         recovery = Recovery(model, sim, tunnels)
