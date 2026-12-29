@@ -1157,6 +1157,24 @@ def test_planes_with_one_as_number_have_lsps_of_their_own(routers):
     assert seen[65000][0] == {'one': 4 * 20}
 
 
+def test_a_site_with_the_as_number_of_another_heads_no_lsp():
+    """S and T have one AS number and no link in it, so only the P routers are heads."""
+    ends = {'S-P1': ('S', 'P1'), 'P1-P2': ('P1', 'P2'), 'P2-T': ('P2', 'T')}
+    ends['cut'] = ends.pop('S-P1')
+    doc = two_exits(ends, {'one': ('S', 'T', 8)})
+    doc['domains']['wan']['meshes'] = {'gold': {'demands': 'one', 'count': 1, **MESH}}
+    paths = {('gold', 'P1', 'P2'): ('P1 P2',)}
+    nodes = doc['network']['nodes']
+    nodes['S'] |= {'asn': 65100, 'allowas_in': 1, 'switchover': True}
+    nodes['T'] |= {'asn': 65100, 'allowas_in': 1}
+    run, _ = ask(doc, paths, {'gold': 1})
+    # Both links at S are gone, and S notices at 20.
+    assert volumes(run) == {'one': 8 * 60000}
+    nodes['P1']['switchover'] = True
+    with pytest.raises(n.Refused, match='P1: NetLab-Sim does not implement switchover'):
+        ask(doc, paths, {'gold': 1})
+
+
 @pytest.mark.parametrize('by_p2', [0, 1])
 def test_lsps_of_different_heads_share_a_full_link_apart(by_p2):
     """P1 and P2 send 5 each to D by E, P3 sends 4 by P9, and P4-P5 has room for 6.

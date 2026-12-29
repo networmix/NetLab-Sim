@@ -102,9 +102,13 @@ written for 0.3.0 needs the change below.
 ### Added
 
 - **What an AS announces**: a router with `ebgp_export: own` in the model, or
-  `BgpConfig(own_only=True)`, announces to external peers only the addresses of
-  its own AS, so the AS carries no traffic between its neighbours. See [BGP in a
-  model](docs/reference.md#bgp-in-a-model).
+  `BgpConfig(own_only=True)`, announces to external peers only paths that are
+  empty before it adds its number, so the AS carries no traffic between its
+  neighbours. See [BGP in a model](docs/reference.md#bgp-in-a-model).
+- **One AS number in several places**: a router accepts paths that contain its
+  own AS number up to `allowas_in` times, from the model or
+  `BgpConfig(allowas_in=1)`. The default 0 ignores them, as before. Parts of an
+  AS that only other ASes join have LSPs and tunnel ends of their own.
 - **`netlab_sim.bgp`**: the rules for choosing and advertising BGP paths and for
   dividing whole units, without a clock. NetGraph 0.30 uses them to answer
   placement and scale questions about BGP domains with the state in which a run

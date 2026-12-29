@@ -284,14 +284,17 @@ has moved its traffic to S2 before S1 goes off.
 
 **Choice of a path.** A router prefers a shorter AS path, then a path from an
 external peer, then the nearest next hop by IGP cost. It ignores paths that
-contain its own AS number. With `multipath`, the default, traffic uses all paths
+contain its own AS number more than `allowas_in` times, which is 0 unless the
+model says otherwise. Every occurrence counts, also those that a drain adds, and
+the limit is the same for external and internal peers. With `multipath`, the default, traffic uses all paths
 that are still equal, even through different ASes; otherwise it uses one of
 them, over all equal IGP paths to its next hop.
 
 **Advertisement.** A router advertises only its best path, and a path learned
 from an internal peer is not passed to another internal peer. A router with
-`ebgp_export: own` announces to external peers only the addresses of its own AS,
-and to internal peers the same as any other. If several paths
+`ebgp_export: own` announces to external peers only paths that are empty before
+it adds its own number, which lead to the addresses of its own AS, and to
+internal peers the same as any other. If several paths
 are equal, one that has not been lengthened by a drain inside the AS comes
 first, then the one with the lower AS numbers, compared from left to right, and
 then the one from the peer listed first: external peers before internal ones,
@@ -330,8 +333,8 @@ separately for every run. If a decision, an installation or a message is still
 pending at zero, the run reports `incomplete_baseline`. After zero, a run
 converges only when no message is on its way.
 
-There is no routing policy, so every path is accepted and passed on, all paths
-have the same LOCAL_PREF and any AS carries transit traffic. Hold, connect-retry
+Apart from `ebgp_export` and `allowas_in` there is no routing policy. All paths
+have the same LOCAL_PREF, and an AS carries transit traffic by default. Hold, connect-retry
 and advertisement timers, MED, ORIGIN, communities, route reflection and IPv6
 prefixes are not modelled.
 
@@ -1110,8 +1113,11 @@ delay.
   updates that report it. It is zero by default.
 - `active_ports` limits the external ports on which this router opens sessions.
   By default both peers try.
-- `own_only` keeps the routes of other ASes from external peers. By default a
-  router announces every best path to them.
+- `own_only` announces to external peers only paths that are empty before the
+  router adds its number. By default it announces the first of the best paths to
+  each prefix.
+- `allowas_in` is how many times a path may contain the router's own AS number.
+  With 0, the default, the router ignores every such path.
 - `drain_asn` is the number that lengthens the paths of a drained router inside
   its AS. No router may have it as its AS number.
 
@@ -1134,17 +1140,17 @@ A `Path(as_path=(), local_pref=100, next_hop=None)` has a tuple of AS numbers. A
 internal next hop is the loopback of a router. A path from an external peer uses
 the port to that peer, and its `next_hop` is `None`.
 
-- `select(candidates, asn, drain_asn, multipath)` takes (peer key, path, IGP
+- `select(candidates, asn, drain_asn, multipath, allowas_in=0)` takes (peer key, path, IGP
   cost) triples in the order of the peers, only for reachable paths and with a
   cost of zero for a port. It returns the best (peer key, path) pairs by the
   order under [choice of a path](#bgp-in-a-model) (RFC 4271, section 9.1), and
   the one to advertise comes first. With `multipath` off it returns only that
-  one.
+  one. A path with `asn` more than `allowas_in` times is left out.
 - `announce(path, asn, drain_asn, extra, internal, own_only=False)` gives the path
   that a peer receives, or `None` if it gets none (RFC 4271, sections 5.1.2 and
   9.2). `internal` is the loopback of the sender for an internal peer and `None`
   for an external one, and `extra` the number of copies that a drain adds. With
-  `own_only` an external peer gets only paths that begin in the sender's AS.
+  `own_only` an external peer gets a path only if it was empty at the sender.
 - `highest_averages(units, weights)` divides whole units. Each unit goes to the
   largest weight divided by one more than what that weight already has, and on a
   tie to the first in the list.

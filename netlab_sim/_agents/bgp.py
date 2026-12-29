@@ -68,13 +68,17 @@ class BgpConfig:
     active_ports: frozenset[str] | None = None
     """External ports to open locally. By default both peers open."""
     own_only: bool = False
-    """Announce to external peers only the routes that begin in this AS."""
+    """Announce to external peers only the routes with an empty AS path."""
+    allowas_in: int = 0
+    """How many times a path from a peer may have the AS number of this router."""
 
     def __post_init__(self) -> None:
         for name in ('asn', 'drain_asn'):
             value = getattr(self, name)
             if type(value) is not int or not 1 <= value <= _MAX_ASN:
                 raise ValueError(f'{name} must be a whole number from 1 to {_MAX_ASN}')
+        if type(self.allowas_in) is not int or self.allowas_in < 0:
+            raise ValueError('allowas_in must be a whole number, 0 or more')
         if self.asn == self.drain_asn:
             raise ValueError('drain_asn must differ from asn')
         if self.loopback in self.mesh:
@@ -296,7 +300,7 @@ class BgpAgent:
         best: dict[Prefix, Path] = {}
         rows: list[Route] = []
         for prefix, paths in sorted(found.items()):
-            equal = select(paths, cfg.asn, cfg.drain_asn, cfg.multipath)
+            equal = select(paths, cfg.asn, cfg.drain_asn, cfg.multipath, cfg.allowas_in)
             if not equal:
                 continue
             best[prefix] = equal[0][1]

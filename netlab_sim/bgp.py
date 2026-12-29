@@ -39,12 +39,16 @@ def select(
     asn: int,
     drain_asn: int,
     multipath: bool,
+    allowas_in: int = 0,
 ) -> list[tuple[_Peer, Path]]:
-    """Usable best paths, with the path to announce first (RFC 4271 §9.1)."""
+    """Usable best paths, with the path to announce first (RFC 4271 §9.1).
+
+    A path with the router's own AS number more than *allowas_in* times is a loop.
+    """
     winners: list[tuple[_Peer, Path]] = []
     best = None
     for peer, path, cost in candidates:
-        if asn in path.as_path:
+        if path.as_path.count(asn) > allowas_in:
             continue
         rank = (-path.local_pref, len(path.as_path), path.next_hop is not None, cost)
         if best is None or rank < best:
@@ -74,7 +78,7 @@ def announce(
 ) -> Path | None:
     """Export externally or with an internal next hop (RFC 4271 §§5.1.2, 9.2).
 
-    With *own_only* an external peer gets only routes that begin in this AS.
+    With *own_only* an external peer gets only routes with an empty AS path.
     """
     if internal is None:
         if own_only and path.as_path:

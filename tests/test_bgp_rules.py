@@ -2,6 +2,9 @@
 
 from fractions import Fraction
 
+import pytest
+
+from netlab_sim._agents.bgp import BgpConfig
 from netlab_sim.bgp import (
     Path,
     Step,
@@ -31,6 +34,24 @@ def test_a_drained_path_still_carries_traffic_but_loses_the_export_tie():
     assert announce(best, 1, 99, 2, 10) is None
     assert announce(best, 1, 99, 2, None) == Path((1, 1, 1, 4, 2))
     assert announce(Path((4, 2)), 1, 99, 1, 10) == Path((99, 4, 2), next_hop=10)
+
+
+def test_a_router_accepts_its_own_as_number_up_to_its_limit():
+    # Copies count one by one, next to each other or not, from both kinds of peer.
+    once, thrice = Path((2, 1)), Path((1, 1, 2, 1), next_hop=6)
+    paths = [('out', once, 0), ('in', thrice, 7)]
+    assert select(paths, 1, 99, True) == []
+    assert select(paths, 1, 99, True, 1) == [('out', once)]
+    assert select(paths[1:], 1, 99, True, 2) == []
+    assert select(paths[1:], 1, 99, True, 3) == [('in', thrice)]
+    # The number of a drain is not the number of the router.
+    assert select([('in', Path((99, 2)), 0)], 1, 99, True)
+
+
+@pytest.mark.parametrize('limit', [-1, 1.0, True, None])
+def test_the_limit_for_the_own_as_number_is_a_whole_number(limit):
+    with pytest.raises(ValueError, match='allowas_in must be a whole number'):
+        BgpConfig(asn=1, loopback=1, allowas_in=limit)
 
 
 def test_an_own_only_router_keeps_routes_of_other_ases_inside():
