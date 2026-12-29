@@ -86,6 +86,22 @@ def test_mutable_message_is_refused_at_agent_admission(monkeypatch, builtin):
     assert sim.state.devices['r'].agents[plugin.client.name].runs == 0
 
 
+def test_direct_transport_injection_checks_a_payload_created_inside_a_callback():
+    checked = []
+
+    def output(ctx):
+        message = c.Message(1, ([],))
+        generation = sim.agents.generation(ctx.device, ctx.agent)
+        with pytest.raises(TypeError, match='payload'):
+            sim.transport.send_message(ctx.device, ctx.agent, generation, message)
+        checked.append(ctx.agent)
+        return c.AgentOutput()
+
+    sim = fixture(Plugin(callback=output))
+    sim.settle()
+    assert checked == ['test']
+
+
 def test_registration_after_binding_indexes_before_commit_dispatch():
     sim = fixture()
     sim.network.add_agent('r', Plugin(paths=(('config',),)))

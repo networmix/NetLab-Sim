@@ -24,7 +24,7 @@ class Fake:
         node = dev.agents.get(agent) if dev else None
         return node.generation if node else None
 
-    def deliver(self, device, agent, entry):
+    def deliver(self, device, agent, entry, *, _from_runtime=False):
         if (
             self.full
             or (device, agent) in self.blocked
