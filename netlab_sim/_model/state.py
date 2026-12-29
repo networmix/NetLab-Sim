@@ -509,9 +509,8 @@ _LEAF_TYPES = (int, float, str, bytes, bool, type(None), FloatArray, Fraction)
 _FORBIDDEN = (list, dict, set, bytearray, memoryview)
 
 
-_LEAF_EXACT = frozenset(
-    (int, float, str, bytes, bool, type(None), FloatArray, Fraction)
-)
+# Fractions can be forged with non-integer components and are checked below.
+_LEAF_EXACT = frozenset((int, float, str, bytes, bool, type(None), FloatArray))
 _BUILTIN_BASES = frozenset(
     (object, int, float, str, bytes, bool, tuple, frozenset, Fraction, enum.Enum)
 )
@@ -707,14 +706,23 @@ def validate_immutable(obj: Any, path: str = 'root') -> None:
     records: dict[type, frozenset[str]] = {}  # per walk, never shared
     while stack:
         o, p = stack.pop()
-        kind = _classify(o, p, records)
+        value_type = type(o)
+        if value_type in _LEAF_EXACT:
+            continue
+        if value_type is tuple:
+            kind = _TUPLE
+        elif value_type is PMap:
+            kind = _PMAP
+        else:
+            kind = _classify(o, p, records)
         if kind == _LEAF:
             if isinstance(o, enum.Enum):
                 stack.append((o.value, f'{p}.value'))
             continue
-        if id(o) in seen:
+        identity = id(o)
+        if identity in seen:
             continue
-        seen.add(id(o))
+        seen.add(identity)
         if kind == _PREFIX_TABLE:
             if type(o.bits) is not int:
                 raise TypeError(f'prefix table bits is not an exact int at {p}')
@@ -724,17 +732,23 @@ def validate_immutable(obj: Any, path: str = 'root') -> None:
                 for net_, value in table.items():
                     if not _prefix_key_ok(net_, plen):
                         raise TypeError(f'prefix key is not an exact int at {p}')
-                    stack.append((value, f'{p}[{net_}/{plen}]'))
+                    if type(value) not in _LEAF_EXACT:
+                        stack.append((value, f'{p}[{net_}/{plen}]'))
         elif kind == _PMAP:
             for k, v in o.items():
-                stack.append((k, f'{p}.key({k!r})'))
-                stack.append((v, f'{p}[{k!r}]'))
+                if type(k) not in _LEAF_EXACT:
+                    stack.append((k, f'{p}.key({k!r})'))
+                if type(v) not in _LEAF_EXACT:
+                    stack.append((v, f'{p}[{k!r}]'))
         elif kind in (_TUPLE, _FROZENSET):
             for i, v in enumerate(o):
-                stack.append((v, f'{p}[{i}]'))
+                if type(v) not in _LEAF_EXACT:
+                    stack.append((v, f'{p}[{i}]'))
         else:
             for f in dataclasses.fields(o):
-                stack.append((getattr(o, f.name), f'{p}.{f.name}'))
+                value = getattr(o, f.name)
+                if type(value) not in _LEAF_EXACT:
+                    stack.append((value, f'{p}.{f.name}'))
 
 
 def validate_admitted(new: Any, old: Any, path: str = 'root') -> None:
@@ -758,7 +772,15 @@ def validate_admitted(new: Any, old: Any, path: str = 'root') -> None:
         o, prev, p = stack.pop()
         if o is prev:
             continue  # trusted by identity: admitted before
-        kind = _classify(o, p, records)
+        value_type = type(o)
+        if value_type in _LEAF_EXACT:
+            continue
+        if value_type is tuple:
+            kind = _TUPLE
+        elif value_type is PMap:
+            kind = _PMAP
+        else:
+            kind = _classify(o, p, records)
         if kind == _LEAF:
             if isinstance(o, enum.Enum):
                 stack.append((o.value, None, f'{p}.value'))
@@ -777,31 +799,36 @@ def validate_admitted(new: Any, old: Any, path: str = 'root') -> None:
                 for net_, value in table.items():
                     if not _prefix_key_ok(net_, plen):
                         raise TypeError(f'prefix key is not an exact int at {p}')
-                    stack.append((value, prev_table.get(net_), f'{p}[{net_}/{plen}]'))
+                    prior = prev_table.get(net_)
+                    if value is not prior and type(value) not in _LEAF_EXACT:
+                        stack.append((value, prior, f'{p}[{net_}/{plen}]'))
         elif kind == _PMAP:
             paired = isinstance(prev, PMap)
             for k, v in o.items():
                 # Keys are validated in full: a key equal to a previous key
                 # need not be the same object.
-                stack.append((k, None, f'{p}.key({k!r})'))
-                stack.append((v, prev.get(k) if paired else None, f'{p}[{k!r}]'))
+                if type(k) not in _LEAF_EXACT:
+                    stack.append((k, None, f'{p}.key({k!r})'))
+                prior = prev.get(k) if paired else None
+                if v is not prior and type(v) not in _LEAF_EXACT:
+                    stack.append((v, prior, f'{p}[{k!r}]'))
         elif kind == _TUPLE:
             paired = isinstance(prev, tuple) and len(prev) == len(o)
             for i, v in enumerate(o):
-                stack.append((v, prev[i] if paired else None, f'{p}[{i}]'))
+                prior = prev[i] if paired else None
+                if v is not prior and type(v) not in _LEAF_EXACT:
+                    stack.append((v, prior, f'{p}[{i}]'))
         elif kind == _FROZENSET:
             for i, v in enumerate(o):
-                stack.append((v, None, f'{p}[{i}]'))
+                if type(v) not in _LEAF_EXACT:
+                    stack.append((v, None, f'{p}[{i}]'))
         else:
             paired = type(prev) is type(o)
             for f in dataclasses.fields(o):
-                stack.append(
-                    (
-                        getattr(o, f.name),
-                        getattr(prev, f.name) if paired else None,
-                        f'{p}.{f.name}',
-                    )
-                )
+                value = getattr(o, f.name)
+                prior = getattr(prev, f.name) if paired else None
+                if value is not prior and type(value) not in _LEAF_EXACT:
+                    stack.append((value, prior, f'{p}.{f.name}'))
 
 
 # ---------------------------------------------------------------------------

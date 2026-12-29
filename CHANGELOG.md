@@ -12,6 +12,9 @@ written for 0.3.0 needs the change below.
 
 ### Changed
 
+- Checking immutable agent state and protocol messages skips redundant work on
+  scalar values. Validation still rejects mutable nested data.
+
 - `netlab_sim.frontend.check_request` checks a bound time question for
   simulator refusals, including during transient forwarding.
 - **Refused runs**: after the failure at time zero begins, a refusal names the
