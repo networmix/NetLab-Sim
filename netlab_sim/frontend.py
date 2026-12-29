@@ -891,7 +891,7 @@ def _run_one(
             'quiet_time': model.time.quiet_time,
         }
         if model.request.controller is not None:
-            coverage['controller'] = model.request.controller.record()
+            coverage['controller'] = dict(model.request.controller.record())
         if stop_reason is not None:
             coverage['reason'] = stop_reason
         tables = None
