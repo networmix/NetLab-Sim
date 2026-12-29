@@ -581,7 +581,15 @@ def test_question_budget_keeps_other_outputs_and_other_questions(
     # Two 176-byte rosters. Before the last wrapper the total is 852,
     # before its second interval 1012, and at the end 1027.
     monkeypatch.setattr(frontend, '_LOAD_SIZE_LIMIT', limit)
-    result = run(request, outputs=Outputs(loads=('A-C',), **options))
+    outputs = Outputs(loads=('A-C',), **options)
+    result = run(request, outputs=outputs)
+    batch = frontend.TimeRuns(request, outputs=outputs)
+    ranged = batch.assemble(
+        (batch.run_range(3, 4), batch.run_range(1, 3), batch.run_range(0, 1))
+    )
+    assert ranged.studies == result.studies
+    assert ranged.native == result.native
+    assert ranged.load_size_limit == result.load_size_limit
     answer = n.attach(model, request, result)
     assert result.native == original.native == answer.native
     for baseline, candidate in zip(original.studies, result.studies, strict=True):

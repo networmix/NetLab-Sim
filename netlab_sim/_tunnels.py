@@ -207,6 +207,34 @@ class TunnelControl:
         assert not (self.scheduled or self.unchecked)
         return Settled(self.known, dict(self.answer), dict(self.joints), self.colors)
 
+    def _checkpoint_start(self) -> Settled | None:
+        """Export only a state the settled constructor can restore in full."""
+        fields = (
+            'model sim controller clock origins youngest known answer planned installed '
+            'configured wanted given joints colors unchecked due scheduled open '
+            '_installations _network_inputs _returned_heads _placement_before'
+        )
+        if (
+            vars(self).keys() != set(fields.split())
+            or self.known is None
+            or self.answer != self.planned
+            or self.planned != self.installed
+            or self.installed != self.configured
+            or self.wanted
+            or self.given
+            or self.due
+            or self.open
+            or self.scheduled
+            or self.unchecked
+            or tuple(self.installed) != tuple(self.answer)
+            or self._installations is not None
+            or self._network_inputs
+            or self._returned_heads
+            or self._placement_before is not None
+        ):
+            return None
+        return self.settled()
+
     # -- reading ----------------------------------------------------------------
 
     def _links(self) -> Iterator[tuple[str, str, int]]:
@@ -459,10 +487,21 @@ class TunnelControl:
         groups: dict[int, list[nm.Tunnel]] = defaultdict(list)
         seen = set()
         for tunnel in tunnels:
+            if (
+                type(tunnel) is not nm.Tunnel
+                or type(tunnel.links) is not tuple
+                or type(tunnel.lsps) is not tuple
+                or type(tunnel.mesh) is not str
+                or type(tunnel.head) is not int
+                or type(tunnel.tail) is not int
+            ):
+                raise TypeError(
+                    'controller: expected a Tunnel with immutable links and LSPs'
+                )
             path = tunnel.mesh, tunnel.head, tunnel.tail, tunnel.links
             node, passed = tunnel.head, {tunnel.head}
             for link in tunnel.links:
-                if (link, node) not in known:
+                if type(link) is not int or (link, node) not in known:
                     raise ValueError(f'controller: {tunnel} is not a path it was given')
                 node = self.model.far_end(link, node)
                 if node in passed:

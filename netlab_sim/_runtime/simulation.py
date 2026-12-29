@@ -11,7 +11,11 @@ from netlab_sim._model.network import Network
 from netlab_sim._model.state import NetworkState
 from netlab_sim._runtime.agents import AgentRuntime
 from netlab_sim._runtime.events import EventBus, Stats
-from netlab_sim._runtime.pipeline import build_kinds, dirty_everything
+from netlab_sim._runtime.pipeline import (
+    PendingDerivations,
+    build_kinds,
+    dirty_everything,
+)
 from netlab_sim._runtime.steps import Cause, Steps
 from netlab_sim._runtime.timeline import Timeline
 from netlab_sim._runtime.transport import TransportRuntime
@@ -45,6 +49,58 @@ class Simulation:
         keep_arrays: bool = True,
         keep_reports: bool = False,
     ) -> None:
+        old_clock = network.clock
+        self._bind(
+            env,
+            network,
+            event_budget=event_budget,
+            stats_samples=stats_samples,
+            max_rounds_per_timestamp=max_rounds_per_timestamp,
+            keep_roots=keep_roots,
+            keep_deltas=keep_deltas,
+            extract_events=extract_events,
+            keep_events=keep_events,
+            keep_records=keep_records,
+            keep_arrays=keep_arrays,
+            keep_reports=keep_reports,
+        )
+        # Initial synchronous derivation with delays ignored (timeline root 0).
+        self.pipeline.suspended = True
+        self.timeline.initializing = True
+        try:
+            # A fresh runtime restarts agents another runtime initialized
+            # (a fork is not a warm protocol restart), then derives the tree.
+            self.agents.restart_all()
+            network.converge(env.now, max_iterations=baseline_iterations)
+            self.pipeline.suspended = False
+            self.timeline.initializing = False
+            self.bus.release(env.now)  # nothing subscribes yet: drops the queue
+            self.timeline.baseline(env.now, network.state)
+            self.agents.bind()
+        except BaseException:
+            for hook in (self.transport._committed, self._on_delta):
+                network.on_delta.remove(hook)
+            network.clock = old_clock
+            del network._simulation  # type: ignore[attr-defined]
+            raise
+
+    def _bind(
+        self,
+        env: core.Environment,
+        network: Network,
+        *,
+        event_budget: int | None = None,
+        stats_samples: int = 0,
+        max_rounds_per_timestamp: int = 10_000,
+        keep_roots: int | None = 256,
+        keep_deltas: int = 64,
+        extract_events: bool = True,
+        keep_events: int | None = 100_000,
+        keep_records: int | None = 10_000,
+        keep_arrays: bool = True,
+        keep_reports: bool = False,
+    ) -> None:
+        """Bind runtime owners without deriving the network or starting agents."""
         if getattr(network, '_simulation', None) is not None:
             raise RuntimeError('network is already bound to a Simulation')
         if event_budget is not None and (
@@ -76,7 +132,10 @@ class Simulation:
         self.agents = AgentRuntime(self)
         self.transport = TransportRuntime(self)
         extra = [self.agents.kind(), self.transport.kind()]
-        kinds = build_kinds(network, ref, extra=extra)
+        self._pending_derivations = PendingDerivations()
+        kinds = build_kinds(
+            network, ref, extra=extra, pending=self._pending_derivations
+        )
         self.pipeline = Pipeline(
             env,
             network,
@@ -86,30 +145,10 @@ class Simulation:
         )
         ref['pipeline'] = self.pipeline
         self.timeline.round_of = self.pipeline.round_of
-        old_clock = network.clock
         network.clock = lambda: env.now
         hooks = (self.transport._committed, self._on_delta)
         network.on_delta.extend(hooks)
         network._simulation = self  # type: ignore[attr-defined]
-        # Initial synchronous derivation with delays ignored (timeline root 0).
-        self.pipeline.suspended = True
-        self.timeline.initializing = True
-        try:
-            # A fresh runtime restarts agents another runtime initialized
-            # (a fork is not a warm protocol restart), then derives the tree.
-            self.agents.restart_all()
-            network.converge(env.now, max_iterations=baseline_iterations)
-            self.pipeline.suspended = False
-            self.timeline.initializing = False
-            self.bus.release(env.now)  # nothing subscribes yet: drops the queue
-            self.timeline.baseline(env.now, network.state)
-            self.agents.bind()
-        except BaseException:
-            for hook in hooks:
-                network.on_delta.remove(hook)
-            network.clock = old_clock
-            del network._simulation  # type: ignore[attr-defined]
-            raise
 
     def _on_delta(self, time: core.SimTime, origin: Any, delta: Any) -> None:
         self.pipeline.on_delta(time, origin, delta)

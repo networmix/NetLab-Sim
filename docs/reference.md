@@ -46,6 +46,35 @@ Every run starts from the settled network of the model. At time zero it applies
 its failure case, and from then on outages, random failures, maintenance and
 changes in demand take effect on one clock. NetLab-Model draws all random values
 from the `seed` of the question, so `run` takes no seed.
+Consecutive runs with the same initial offers can share the settled start,
+including the protocol state of built-in Open/R and BGP agents. A run with
+pending work at the end of preparation settles independently of other runs.
+
+### Calculating ranges of runs
+
+`netlab_sim.frontend.TimeRuns(request, **options)` accepts the same options as
+`run`. Use `count` for the total number of runs across all studies. The half-open
+bounds of `run_range(start, stop)` index that sequence in study order.
+
+Workers can prepare their own `TimeRuns` from the same bound inputs and solver
+options. This includes any earlier results used to bind the request and all
+dependencies of the gate and controller. A callback used by independent
+workers must give the same answer for the same input. A worker can keep its
+`TimeRuns` and callbacks across successive ranges to retain the local warm
+start and caches. `RunRange.seconds` gives the elapsed seconds for each run,
+including any warm-up that run needed. It excludes preparing the question,
+transferring the range and assembling the answer.
+
+The range key compares the bound model and solver settings only. The caller
+must separately ensure that the source files and source locations, answers
+supplied from outside the request, gate, and controller match for all ranges.
+
+Pass the ranges to `TimeRuns.assemble(ranges)` on the instance with the
+receiving request. It joins them in index order and gives one result for
+`netlab_model.attach`. Each index must be covered once. If a range returns
+`refused`, assembly raises the first refusal once the earlier indices are
+covered. Each run has its own event budget. The question has one load size
+limit and the diagnostic names the first crossing in run order.
 
 Sim counts traffic in whole units of `units.resolution`, which must be written
 as a positive number. An offer rounds up to whole units and the capacity of a
@@ -381,10 +410,10 @@ the topology, an offer or a load beside the meshes has changed.
 Every run asks for the healthy tunnels again before time zero, so a callback
 that remembers its choice can start each run afresh at `cycle` 0. If the answer
 depends only on `topology` and `offers`, and not on `cycle`, `time` or earlier
-calls, pass `repeatable_controller=True`. Without BGP and Open/R, consecutive
-runs whose demands offer the same at time zero then start from one settled
-network, and the callback is asked for its tunnels once for that starting
-network. The caller is responsible for making the callback repeatable. A
+calls, pass `repeatable_controller=True`. Consecutive runs whose demands offer
+the same at time zero can then start from one settled network, and the callback
+is asked for its healthy tunnels once for that starting network. The caller is
+responsible for making the callback repeatable. A
 callback that remembers earlier calls can make the loss of one failure depend
 on the failures studied before it. The controller of `netlab run` is repeatable.
 

@@ -294,6 +294,27 @@ class TransportRuntime:
     def kind(self) -> Kind:
         return self._kind
 
+    def _checkpoint_idle(self) -> bool:
+        return not (
+            self._channels
+            or self._down_waiting
+            or self._closed_ready
+            or self._compact_ids
+            or self._inflight
+            or self.in_flight()
+            or any(
+                session.timer is not None
+                or any(
+                    direction.queue
+                    or direction.size
+                    or direction.timer
+                    or direction.stalled
+                    for direction in session.directions
+                )
+                for session in self._sessions.values()
+            )
+        )
+
     def _live(self, device: str, agent: str, generation: int) -> bool:
         return self.sim.agents.generation(device, agent) == generation
 
@@ -337,7 +358,7 @@ class TransportRuntime:
         return rejection
 
     def _control(self, device: str, agent: str, entry: c.InboxEntry) -> None:
-        if not self.sim.agents.deliver(device, agent, entry):
+        if not self.sim.agents.deliver(device, agent, entry, _from_runtime=True):
             self._inbox_rejected += 1
             raise RuntimeError(
                 f'transport control inbox overflow: {device}/{agent} '
@@ -357,9 +378,16 @@ class TransportRuntime:
         return cached[1].get(port, ())
 
     def send_datagram(
-        self, device: str, agent: str, generation: int, datagram: c.Datagram
+        self,
+        device: str,
+        agent: str,
+        generation: int,
+        datagram: c.Datagram,
+        *,
+        _admitted: bool = False,
     ) -> c.Rejection | None:
-        validate_immutable(datagram)
+        if not _admitted:
+            validate_immutable(datagram)
         state = self.sim.network.state
         node = interface(state, device, datagram.interface)
         if not self._live(device, agent, generation):
@@ -459,7 +487,10 @@ class TransportRuntime:
         for name, generation in entry.receivers:
             if self._live(entry.wire.rx[0], name, generation):
                 if self.sim.agents.deliver(
-                    entry.wire.rx[0], name, replace(delivery, generation=generation)
+                    entry.wire.rx[0],
+                    name,
+                    replace(delivery, generation=generation),
+                    _from_runtime=True,
                 ):
                     delivered = True
                 else:
@@ -892,9 +923,16 @@ class TransportRuntime:
         )
 
     def session_op(
-        self, device: str, agent: str, generation: int, op: c.SessionOp
+        self,
+        device: str,
+        agent: str,
+        generation: int,
+        op: c.SessionOp,
+        *,
+        _admitted: bool = False,
     ) -> int | c.Rejection | None:
-        validate_immutable(op)
+        if not _admitted:
+            validate_immutable(op)
         state = self.sim.network.state
         if not self._live(device, agent, generation):
             return self._reject(
@@ -1298,9 +1336,16 @@ class TransportRuntime:
         self._down(conn, c.TIMEOUT)
 
     def send_message(
-        self, device: str, agent: str, generation: int, message: c.Message
+        self,
+        device: str,
+        agent: str,
+        generation: int,
+        message: c.Message,
+        *,
+        _admitted: bool = False,
     ) -> c.Rejection | None:
-        validate_immutable(message)
+        if not _admitted:
+            validate_immutable(message)
         state = self.sim.network.state
         transport = state.transport
         conn = transport.connections.get(message.connection) if transport else None
@@ -1448,9 +1493,9 @@ class TransportRuntime:
     ) -> bool:
         steps = self.sim.steps
         if steps is None:
-            return self.sim.agents.deliver(device, agent, entry)
+            return self.sim.agents.deliver(device, agent, entry, _from_runtime=True)
         with steps.after(cause):
-            return self.sim.agents.deliver(device, agent, entry)
+            return self.sim.agents.deliver(device, agent, entry, _from_runtime=True)
 
     def in_flight(self) -> bool:
         """Whether a session is opening or one of its messages is on its way."""

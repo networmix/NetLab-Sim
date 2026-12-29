@@ -99,7 +99,7 @@ def test_finalization_failure_consumes_every_receipt_and_finishes_peers(
         if name == 'a' and failing_step == 'stats':
             raise RuntimeError('finalization failed')
 
-    def send(*args):
+    def send(*args, **_):
         sent.append(args[-1].payload)
         if sent[-1] == 'a' and failing_step == 'transport':
             raise RuntimeError('finalization failed')
@@ -456,7 +456,7 @@ def test_all_finalization_errors_are_reported_without_replaying_receipts(
     def stat(name, *_):
         raise ValueError('stat-' + name)
 
-    def send(*args):
+    def send(*args, **_):
         sent.append(args[-1].payload)
         raise RuntimeError('send-' + args[-1].payload)
 
@@ -507,7 +507,7 @@ def test_timer_finalization_failure_does_not_skip_other_outboxes(monkeypatch):
 
     monkeypatch.setattr(sim.env, 'call_at', fail_once)
     monkeypatch.setattr(
-        sim.transport, 'send_message', lambda *args: sent.append(args[-1].payload)
+        sim.transport, 'send_message', lambda *args, **_: sent.append(args[-1].payload)
     )
     with pytest.raises(RuntimeError, match='timer creation') as caught:
         sim.settle()

@@ -12,6 +12,13 @@ written for 0.3.0 needs the change below.
 
 ### Changed
 
+- `netlab_sim.frontend.TimeRuns` computes ranges of a bound time question and
+  assembles one result with the original run order and question-wide load limit.
+
+- Consecutive Model time runs with the same initial offers can reuse a settled
+  Open/R or BGP start, including agent timers and sessions. Controller reuse
+  requires `repeatable_controller=True`.
+
 - Checking immutable agent state and protocol messages skips redundant work on
   scalar values. Validation still rejects mutable nested data.
 
