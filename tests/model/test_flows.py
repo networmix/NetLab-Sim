@@ -168,6 +168,18 @@ class TestLossy:
         assert (fw.NO_ROUTE, 'R2', 50_000_001) in report.demands['first'].drops
         assert report.delivered_total == 100_000_000
 
+    def test_incomplete_native_replay_is_an_internal_error(self, monkeypatch):
+        def replay(capacities, _programs, _demands):
+            return tuple(capacities), ()
+
+        monkeypatch.setattr(flows, '_native_replay', lambda: (replay, RuntimeError))
+        net, _ = build_diamond(min_links=1)
+        net.add_demand('d', 'R3', '10.0.0.4', 100_000_001)
+        with pytest.raises(
+            RuntimeError, match=r'replay_installed returned 0.*expected 1'
+        ):
+            net.converge()
+
 
 class TestHash:
     def test_microflows_spread_and_agree_with_fluid(self):

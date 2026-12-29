@@ -4018,7 +4018,7 @@ def test_loss_counts_contention_but_not_a_failed_source():
 
 
 @pytest.mark.parametrize('bad', ['placement', 'load'])
-def test_inconsistent_interval_refuses_the_run(monkeypatch, bad):
+def test_inconsistent_interval_is_an_internal_error(monkeypatch, bad):
     from netlab_sim._adapter import ModelNetwork
     from netlab_sim._model.state import FloatArray
     from netlab_sim._runtime.simulation import Simulation
@@ -4054,7 +4054,7 @@ def test_inconsistent_interval_refuses_the_run(monkeypatch, bad):
     doc = model_document(horizon=2, fib=0)
     doc['domains']['net']['forwarding']['admission'] = 'controlled'
     model = n.build_model(doc)
-    with pytest.raises(ValueError, match=f'inconsistent {bad}'):
+    with pytest.raises(RuntimeError, match=f'inconsistent {bad}'):
         run(n.ask(model, 'time'))
 
 

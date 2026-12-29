@@ -1059,7 +1059,9 @@ def _run_one(
         ):
             ask, got = int(value.offered), int(value.delivered)
             if not 0 <= got <= ask or value.lost != ask - got:
-                raise ValueError(f'inconsistent placement for demand {demand!r} at {a}')
+                raise RuntimeError(
+                    f'inconsistent placement for demand {demand!r} at {a}'
+                )
             loss[i] += q * (ask - got) * dt
             offered[demand] = offered.get(demand, 0) + ask
             delivered[demand] = delivered.get(demand, 0) + got
@@ -1105,7 +1107,7 @@ def _run_one(
             capacity = int(report.capacity[edge])
             load = int(report.carried[edge])
             if load < 0 or (controlled and load > capacity):
-                raise ValueError(
+                raise RuntimeError(
                     f'inconsistent load at {a} on {direction}: {load}/{capacity}'
                 )
             if capacity <= 0:

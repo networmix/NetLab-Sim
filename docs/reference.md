@@ -400,12 +400,13 @@ meshes that it carries, as pairs of a priority and a rate. Only priorities older
 than that of some mesh are given, since no other traffic can change the
 placement.
 
-The callback returns strict paths over the links of the topology that pass no
-router twice, for the heads and tails in `offers`. A tunnel holds in `lsps` the
-numbers of the LSPs that take its path, whole numbers from 0 to one less than
+The callback returns `netlab_model.Tunnel` records with tuples in `links` and
+`lsps`. Link, head, tail and LSP numbers are built-in Python `int` values. Each
+path uses the links of the given topology, visiting each router at most once,
+for a head and tail in `offers`. The LSP numbers range from 0 to one less than
 the `count` or `up_to` of the mesh. A path and a number occur once for a mesh,
-head and tail. Any other answer raises an error. It is called again only when
-the topology, an offer or a load beside the meshes has changed.
+head and tail. The next call occurs when the topology, an offer or a load
+beside the meshes has changed.
 
 Every run asks for the healthy tunnels again before time zero, so a callback
 that remembers its choice can start each run afresh at `cycle` 0. If the answer
@@ -1090,6 +1091,11 @@ stay exact.
 programming status of its routes changes or when a next hop that it tracks stays
 unreachable for another reason; `route_results=False` in its `AgentConfig` turns
 this off.
+
+Return a frozen `AgentOutput` with immutable state and fields, including the
+payloads of messages and datagrams. Sim checks the whole output when the
+callback returns and rejects it before applying any part if it contains
+mutable data.
 
 On a link created with `add_link` or `add_p2p`, `delay` applies from the first
 endpoint to the second, and `delay_back`, if given, in the other direction.

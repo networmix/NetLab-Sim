@@ -2112,6 +2112,10 @@ def _installed_losses(
     except convergence_error:
         # Keep Sim's convergence diagnostics and its final full-load pass.
         return None
+    if len(deliveries) != len(demands):
+        raise RuntimeError(
+            f'replay_installed returned {len(deliveries)} delivery rows, expected {len(demands)}'
+        )
     results: dict[str, _FlowUnits] = {}
     for d, (program, _, _, _), (delivered, branches) in zip(
         members, demands, deliveries, strict=True

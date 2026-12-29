@@ -230,6 +230,27 @@ def path(tunnel):
     )
 
 
+def test_controller_cannot_return_lsp_numbers_in_a_list():
+    with pytest.raises(TypeError, match='immutable links and LSPs'):
+        ask(cut('E1-X'), lsps={'R P1 E1': [0]})
+
+
+def test_controller_link_type_is_reported(monkeypatch):
+    import numpy as np
+
+    answer = Controller.__call__
+
+    def numpy_links(controller, request):
+        return [
+            replace(tunnel, links=tuple(np.int64(link) for link in tunnel.links))
+            for tunnel in answer(controller, request)
+        ]
+
+    monkeypatch.setattr(Controller, '__call__', numpy_links)
+    with pytest.raises(TypeError, match=r'link.*int64'):
+        ask(cut('E1-X'))
+
+
 @pytest.mark.parametrize(
     ('failure', 'x1', 'gold', 'bulk'),
     [

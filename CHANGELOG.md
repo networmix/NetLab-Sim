@@ -20,7 +20,10 @@ written for 0.3.0 needs the change below.
   requires `repeatable_controller=True`.
 
 - Checking immutable agent state and protocol messages skips redundant work on
-  scalar values. Validation still rejects mutable nested data.
+  scalar values. Return an immutable `AgentOutput`. Mutable payloads in messages
+  and datagrams reject the whole output after the callback returns. A custom
+  controller must return `Tunnel` records with tuples of links and LSPs and
+  built-in Python integers for link, head, tail and LSP numbers.
 
 - `netlab_sim.frontend.check_request` checks a bound time question for
   simulator refusals, including during transient forwarding.

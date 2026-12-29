@@ -501,7 +501,11 @@ class TunnelControl:
             path = tunnel.mesh, tunnel.head, tunnel.tail, tunnel.links
             node, passed = tunnel.head, {tunnel.head}
             for link in tunnel.links:
-                if type(link) is not int or (link, node) not in known:
+                if type(link) is not int:
+                    raise TypeError(
+                        f'controller: expected a link id of type int, got {type(link).__name__}'
+                    )
+                if (link, node) not in known:
                     raise ValueError(f'controller: {tunnel} is not a path it was given')
                 node = self.model.far_end(link, node)
                 if node in passed:

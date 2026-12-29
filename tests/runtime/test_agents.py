@@ -62,7 +62,8 @@ def test_initial_run_and_receipt():
 
 
 @pytest.mark.parametrize('builtin', [False, True])
-def test_mutable_message_is_refused_at_agent_admission(monkeypatch, builtin):
+@pytest.mark.parametrize('field', ['messages', 'datagrams'])
+def test_mutable_message_is_refused_at_agent_admission(monkeypatch, builtin, field):
     from netlab_sim._agents.reference import ReferenceAgent, ReferenceConfig
     from netlab_sim._runtime.agents import AgentBatchError
 
@@ -70,9 +71,12 @@ def test_mutable_message_is_refused_at_agent_admission(monkeypatch, builtin):
     monkeypatch.delenv('NETLAB_CHECK_EVERY_BUILD', raising=False)
 
     def output(ctx):
-        message = c.Message(1, (buffer,))
+        if field == 'messages':
+            result = c.AgentOutput(messages=(c.Message(1, (buffer,)),))
+        else:
+            result = c.AgentOutput(datagrams=(c.Datagram('eth0', (buffer,)),))
         buffer.append(ctx.device)
-        return c.AgentOutput(messages=(message,))
+        return result
 
     if builtin:
         monkeypatch.setattr(ReferenceAgent, 'on_init', lambda self, ctx: output(ctx))
@@ -80,7 +84,7 @@ def test_mutable_message_is_refused_at_agent_admission(monkeypatch, builtin):
     else:
         plugin = Plugin(callback=output)
     sim = fixture(plugin)
-    with pytest.raises(AgentBatchError, match=r'AgentOutput\.messages.*payload'):
+    with pytest.raises(AgentBatchError, match=rf'AgentOutput\.{field}.*payload'):
         sim.settle()
     assert buffer == ['r']
     assert sim.state.devices['r'].agents[plugin.client.name].runs == 0
