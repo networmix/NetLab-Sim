@@ -11,7 +11,11 @@ from netlab_sim._model.network import Network
 from netlab_sim._model.state import NetworkState
 from netlab_sim._runtime.agents import AgentRuntime
 from netlab_sim._runtime.events import EventBus, Stats
-from netlab_sim._runtime.pipeline import build_kinds, dirty_everything
+from netlab_sim._runtime.pipeline import (
+    PendingDerivations,
+    build_kinds,
+    dirty_everything,
+)
 from netlab_sim._runtime.steps import Cause, Steps
 from netlab_sim._runtime.timeline import Timeline
 from netlab_sim._runtime.transport import TransportRuntime
@@ -128,7 +132,10 @@ class Simulation:
         self.agents = AgentRuntime(self)
         self.transport = TransportRuntime(self)
         extra = [self.agents.kind(), self.transport.kind()]
-        kinds = build_kinds(network, ref, extra=extra)
+        self._pending_derivations = PendingDerivations()
+        kinds = build_kinds(
+            network, ref, extra=extra, pending=self._pending_derivations
+        )
         self.pipeline = Pipeline(
             env,
             network,

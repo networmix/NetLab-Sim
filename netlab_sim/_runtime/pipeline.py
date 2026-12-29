@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass, field
 from typing import Any, Iterable
 
 from netlab_sim._base import core
@@ -301,14 +302,39 @@ def placement_affected(delta: StateDelta, state: NetworkState) -> set[Any]:
     return set()
 
 
+@dataclass(slots=True)
+class PendingDerivations:
+    """Work deferred across pipeline rounds by the forwarding stages."""
+
+    # Agent runs that were due when a ready port change started the wait.
+    fib_waiting: dict[str, set[str]] = field(default_factory=dict)
+    deferred_l3: set[str] = field(default_factory=set)
+    # The first carrier batch after a boot samples all Ethernet ports.
+    restarting: set[str] = field(default_factory=set)
+    carrier_origins: dict[tuple[str, str], tuple[core.SimTime, Cause | None]] = field(
+        default_factory=dict
+    )
+
+    def idle(self) -> bool:
+        return not (
+            self.fib_waiting
+            or self.deferred_l3
+            or self.restarting
+            or self.carrier_origins
+        )
+
+
 def build_kinds(
     network: Any,
     pipeline_ref: dict[str, Any],
     *,
     extra: Iterable[Kind] = (),
+    pending: PendingDerivations | None = None,
 ) -> list[Kind]:
     """Kinds bound to *network*; ``pipeline_ref['pipeline']`` is filled after
     construction. ``extra`` adds runtime-owned kinds (AGENT, TRANSPORT)."""
+
+    pending = PendingDerivations() if pending is None else pending
 
     def spf_delay(state: NetworkState, name: str) -> core.SimTime:
         if name == '*' or oracle_igp not in network.sources:
@@ -335,9 +361,6 @@ def build_kinds(
             for af, epoch in dev.resolver_input_epoch.items()
         )
 
-    # Agent runs that were due when a ready port change started the wait.
-    fib_waiting: dict[str, set[str]] = {}
-
     def due_agents(dev: DeviceState) -> set[str]:
         agents = pipeline_ref['pipeline'].by_offset.get(derive.AGENT)
         if agents is None:
@@ -351,7 +374,7 @@ def build_kinds(
         }
         fib = pipeline_ref['pipeline'].by_offset[derive.FIB]
         for name in devices.removed:
-            fib_waiting.pop(name, None)
+            pending.fib_waiting.pop(name, None)
         for name in targets.copy():
             dev = state.devices[name]
             if (
@@ -362,13 +385,13 @@ def build_kinds(
                     delta.old.devices.get(name), dev, state
                 )
             ):
-                fib_waiting.setdefault(name, set()).update(due)
+                pending.fib_waiting.setdefault(name, set()).update(due)
                 targets.remove(name)
         # AGENT claims due work before committing its receipt and cancels
         # removed agents before FIB sees the delta.
-        for name in fib_waiting.keys() & set(devices.changed):
+        for name in pending.fib_waiting.keys() & set(devices.changed):
             dev = state.devices[name]
-            waiting = fib_waiting[name]
+            waiting = pending.fib_waiting[name]
             if not dev.config.enabled:
                 # A suspended calculation does not make the port change ready.
                 waiting.difference_update(delta.agents(name).removed)
@@ -382,11 +405,11 @@ def build_kinds(
                     if key not in dev.agents or not dev.agents[key].table_pending
                 )
             if not waiting:
-                del fib_waiting[name]
+                del pending.fib_waiting[name]
                 if routes_active(state, name) and needs_install(state, name):
                     targets.add(name)
         for name in targets:
-            fib_waiting.pop(name, None)
+            pending.fib_waiting.pop(name, None)
         return targets
 
     def igp_affected(delta: StateDelta, state: NetworkState) -> set[Any]:
@@ -428,29 +451,22 @@ def build_kinds(
                 targets.add('*')
         return targets
 
-    deferred_l3: set[str] = set()
-
-    # All Ethernet ports are sampled in the first carrier batch on boot.
-    # Preserve pending detection across a pause that nobody reported.
-    restarting: set[str] = set()
-    carrier_origins: dict[tuple[str, str], tuple[core.SimTime, Cause | None]] = {}
-
     def carrier_inputs(delta: StateDelta, state: NetworkState) -> set[Any]:
         devices = delta.devices()
-        restarting.difference_update(devices.removed)
+        pending.restarting.difference_update(devices.removed)
         for name in devices.changed:
             old = delta.old.devices[name]
             if old.oper.failure_reported and state.devices[name].config.enabled:
-                restarting.add(name)
+                pending.restarting.add(name)
         affected = carrier_affected(delta, state)
-        if carrier_origins and (devices.removed or delta.links().removed):
-            for entity in tuple(carrier_origins):
+        if pending.carrier_origins and (devices.removed or delta.links().removed):
+            for entity in tuple(pending.carrier_origins):
                 if not isinstance(_interface(state, entity), EthernetNode):
-                    carrier_origins.pop(entity)
+                    pending.carrier_origins.pop(entity)
         return affected
 
     def carrier_complete(now: core.SimTime, entities: list[Any]) -> None:
-        restarting.difference_update(device for device, _ in entities)
+        pending.restarting.difference_update(device for device, _ in entities)
 
     def carrier_run(
         state: NetworkState, now: core.SimTime, entities: list[Any]
@@ -466,11 +482,11 @@ def build_kinds(
             if not dev.config.enabled:
                 # IGP reads both ends. Only the live peer can report a loss.
                 return oper.carrier_effective
-            if device in restarting and not raw:
-                carrier_origins.pop(entity, None)
+            if device in pending.restarting and not raw:
+                pending.carrier_origins.pop(entity, None)
                 return False
             if raw == oper.carrier_effective:
-                carrier_origins.pop(entity, None)
+                pending.carrier_origins.pop(entity, None)
                 return raw
             delay = (
                 node.config.carrier_delay_up if raw else node.config.carrier_delay_down
@@ -482,19 +498,19 @@ def build_kinds(
             )
             target = max(now, raw_since + delay)
             if now >= target:
-                carrier_origins.pop(entity, None)
+                pending.carrier_origins.pop(entity, None)
                 return raw
             pipeline.schedule_entity(kind, entity, target, now)
             if isinstance(steps := pipeline.watcher, Steps):
                 # Resampling a port does not replace the input that armed its
                 # debounce timer. Keep the start and its cause together.
-                origin = carrier_origins.get(entity)
+                origin = pending.carrier_origins.get(entity)
                 if origin is None or origin[0] != raw_since or raw != oper.carrier_raw:
                     origin = (
                         raw_since,
                         steps.carrier_origin(entity) if raw_since == now else None,
                     )
-                    carrier_origins[entity] = origin
+                    pending.carrier_origins[entity] = origin
                 steps.remember_wait(kind.offset, entity, origin)
             return oper.carrier_effective
 
@@ -521,13 +537,13 @@ def build_kinds(
     def l3_run(
         state: NetworkState, now: core.SimTime, entities: list[Any]
     ) -> NetworkState:
-        pending = pipeline_ref['pipeline'].by_offset[derive.IGP].pending
+        igp_pending = pipeline_ref['pipeline'].by_offset[derive.IGP].pending
         ready = []
         for e in entities:
             name = e if isinstance(e, str) else e[0]
             if not routes_active(state, name):
                 continue
-            timer = pending.get(name)
+            timer = igp_pending.get(name)
             if timer is not None and (timer[0] > now or spf_delay(state, name)):
                 # A direct external peer is independent of the pending SPF.
                 # Refresh this port alone so an open FIB window sees its loss
@@ -538,7 +554,7 @@ def build_kinds(
                     else state.devices[name].interfaces.get(e[1])
                 )
                 if not isinstance(port, EthernetNode) or port.config.igp:
-                    deferred_l3.add(name)
+                    pending.deferred_l3.add(name)
                     continue
             ready.append(e if isinstance(e, str) else (name, frozenset((e[1],))))
         return derive.derive_l3(state, now, ready)
@@ -549,7 +565,7 @@ def build_kinds(
         targets = {name for name in entities if routes_active(state, name)}
         # Connected rows and interface eligibility are part of the same
         # ready table. A pending FIB must not see an internal port change early.
-        delayed = targets & deferred_l3
+        delayed = targets & pending.deferred_l3
         if delayed:
             state = derive.derive_l3(state, now, delayed)
         for source in network.sources:
@@ -561,7 +577,7 @@ def build_kinds(
         return state
 
     def igp_complete(now: core.SimTime, entities: list[Any]) -> None:
-        deferred_l3.difference_update(entities)
+        pending.deferred_l3.difference_update(entities)
         # A FIB deadline that expired during an unreported outage did not
         # program anything. The ready table may be unchanged after restart.
         pipeline: Pipeline = pipeline_ref['pipeline']
@@ -572,7 +588,7 @@ def build_kinds(
             for name in entities
             if name != '*'
             and name not in fib.pending
-            and name not in fib_waiting
+            and name not in pending.fib_waiting
             and routes_active(state, name)
             and needs_install(state, name)
         }

@@ -298,6 +298,7 @@ class TransportRuntime:
         return not (
             self._channels
             or self._down_waiting
+            or self._closed_ready
             or self._compact_ids
             or self._inflight
             or self.in_flight()
