@@ -112,18 +112,13 @@ class Recovery:
                     pending.extend(neighbors[current])
         self.destinations = {flow.destination for flow in model.flows if not flow.mesh}
         self.targets = tuple((0, node) for node in sorted(self.destinations))
-        # Only the ends of a mesh look up its traffic. Between them it is in a tunnel.
+        # Only the ends of a mesh and the borders of an AS look up its traffic. Between
+        # them it is in a tunnel.
         self.meshed: dict[int, list[_Target]] = {}
         for mesh in sorted({flow.mesh for flow in model.flows if flow.mesh}):
             flows = [flow for flow in model.flows if flow.mesh == mesh]
             ends = {node for flow in flows for node in (flow.source, flow.destination)}
-            ends |= {
-                node
-                for pair in model.tunnel_pairs
-                if pair[0] == mesh
-                for node in pair[1:]
-            }
-            for node in ends:
+            for node in ends | model.borders:
                 self.meshed.setdefault(node, []).extend(
                     (mesh, target)
                     for target in sorted({node, *(f.destination for f in flows)})

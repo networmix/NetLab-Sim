@@ -231,6 +231,8 @@ class ModelNetwork:
         igp_links = None if self.bgp is None else frozenset(self.bgp.igp_links)
         self.igp = igp_links is None or bool(igp_links)
         self.flows = tuple(self._flows())
+        self.borders: frozenset[int] = frozenset()
+        """The routers with an eBGP session, where traffic can enter or leave an AS."""
         self.tunnel_pairs = self._tunnel_pairs()
         self._check_heads()
         self.ports: dict[str, Wire] = {}
@@ -443,7 +445,7 @@ class ModelNetwork:
         if self.bgp is None:
             return tuple(pair for pair in pairs if pair[1] != pair[2])
         sessions = self.bgp.sessions
-        external = (
+        external = tuple(
             (int(a), int(b))
             for a, b, link in zip(
                 sessions.a.tolist(),
@@ -453,7 +455,8 @@ class ModelNetwork:
             )
             if link >= 0
         )
-        return tunnel_pairs(self.bgp.asn, external, ends)
+        self.borders = frozenset(node for pair in external for node in pair)
+        return tunnel_pairs(self.bgp.part, external, ends)
 
     def _add_tunnel_ends(self, native: Network) -> None:
         """Give every router the addresses and SIDs that tunnels are made of."""
@@ -514,8 +517,8 @@ class ModelNetwork:
         colors = tuple((mesh, mesh) for mesh in range(1, len(self.meshes) + 1))
         ends: dict[int, dict[int, int]] = defaultdict(dict)
         for node in self.router_rows if self.meshes else ():
-            ends[bgp.asn[node]][_TUNNEL_LOOPBACK + node] = self.endpoint(node)
-        tables = {asn: PMap(sorted(rows.items())) for asn, rows in ends.items()}
+            ends[bgp.part[node]][_TUNNEL_LOOPBACK + node] = self.endpoint(node)
+        tables = {part: PMap(sorted(rows.items())) for part, rows in ends.items()}
         for node in self.router_rows:
             config = BgpConfig(
                 asn=bgp.asn[node],
@@ -529,7 +532,7 @@ class ModelNetwork:
                 tunnels=TunnelSteering(
                     _TUNNEL_LOOPBACK + node,
                     prefixes,
-                    tables[bgp.asn[node]],
+                    tables[bgp.part[node]],
                     colors,
                     (_TUNNELED + node, 32) if node in reached else None,
                 )

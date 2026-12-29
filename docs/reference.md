@@ -1155,8 +1155,11 @@ the port to that peer, and its `next_hop` is `None`.
 - `loss_groups(full, capacity, walks)` puts full link directions in the order in
   which traffic meets them. Directions that lose traffic for each other form one
   group and need [rounds](#traffic-accounting).
-- `tunnel_pairs(asn, external, endpoints)` lists the (mesh, head, tail) groups
-  for which a controller gets an offer, with those that carry nothing.
+- `tunnel_pairs(part, external, endpoints)` lists the (mesh, head, tail) groups
+  for which a controller gets an offer, with those that carry nothing. `part`
+  names the connected part of its AS that each router is in, as `BgpPlan.part`
+  of NetLab-Model does. No LSP runs between two parts, even if both have the same
+  AS number.
 
 ### SR policy groups
 

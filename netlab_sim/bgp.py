@@ -326,26 +326,29 @@ def route_order(
 
 
 def tunnel_pairs(
-    asn: Mapping[int, int],
+    part: Mapping[int, int],
     external: Iterable[tuple[int, int]],
     endpoints: Mapping[_Mesh, Iterable[int]],
 ) -> tuple[tuple[_Mesh, int, int], ...]:
     """Ordered controller groups, including idle pairs and currently failed ports.
 
-    Use the original eBGP session endpoints and the demand endpoints of each
-    mesh. A failure changes usable paths, never the configured list of groups.
+    ``part`` names the connected part of an AS that a router is in with nothing
+    failed. An LSP stays in one part, so two parts with the same AS number have no
+    groups between them. Use the original eBGP session endpoints and the demand
+    endpoints of each mesh. A failure changes usable paths, never the configured
+    list of groups.
     """
     borders = {node for pair in external for node in pair}
     groups = []
     for mesh, ends in endpoints.items():
         members = sorted(borders.union(ends))
-        by_as: dict[int, list[int]] = {}
+        by_part: dict[int, list[int]] = {}
         for node in members:
-            by_as.setdefault(asn[node], []).append(node)
+            by_part.setdefault(part[node], []).append(node)
         groups.extend(
             (mesh, head, tail)
             for head in members
-            for tail in by_as[asn[head]]
+            for tail in by_part[part[head]]
             if head != tail
         )
     return tuple(groups)

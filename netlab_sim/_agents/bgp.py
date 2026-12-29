@@ -38,7 +38,8 @@ class TunnelSteering:
     """This router's second loopback."""
     prefixes: frozenset[Prefix]
     ends: PMap[int, int]
-    """The tunnel end, an IPv6 address, behind every second loopback of the AS."""
+    """The tunnel end, an IPv6 address, behind every second loopback of this connected
+    part of the AS."""
     colors: tuple[tuple[int, int], ...]
     """``(DSCP, color)``: the class of traffic picks the tunnels, not the route."""
     local: Prefix | None = None

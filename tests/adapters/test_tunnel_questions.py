@@ -1118,6 +1118,45 @@ def two_exits(ends, demands, *, slow=None):
     return outages(doc, ('cut', 0, None))
 
 
+@pytest.mark.parametrize('routers', [1, 2])
+def test_planes_with_one_as_number_have_lsps_of_their_own(routers):
+    """No link joins the planes P and Q, so no LSP can run from one to the other."""
+    ends = {}
+    for plane in 'PQ':
+        first, last = f'{plane}1', f'{plane}{routers}'
+        ends |= {f'S-{first}': ('S', first), f'{last}-T': (last, 'T')}
+        if routers == 2:
+            ends[f'{first}-{last}'] = first, last
+    ends['cut'] = ends.pop('S-P1')
+    doc = two_exits(ends, {'one': ('S', 'T', 8)})
+    doc['domains']['wan']['meshes'] = {'gold': {'demands': 'one', 'count': 1, **MESH}}
+    inside = [f'{plane}1 {plane}2' for plane in 'PQ' if routers == 2]
+    inside += [' '.join(path.split()[::-1]) for path in inside]
+    paths = {('gold', *path.split()): (path,) for path in inside}
+    seen = {}
+    for q in 65000, 65001:
+        for name, node in doc['network']['nodes'].items():
+            if name[0] in 'PQ':
+                node['asn'] = q if name[0] == 'Q' else 65000
+        outputs = frontend.Outputs(loads=True, recovery=True)
+        run, controller = ask(doc, paths, {'gold': 1}, outputs=outputs)
+        pairs = {
+            (offer.mesh, controller.name[offer.head], controller.name[offer.tail])
+            for asked in controller.asked
+            for offer in asked.offers
+        }
+        assert pairs == set(paths)
+        looked_up = {
+            row['node']: {route['destination'] for route in row['routes']}
+            for row in run.recovery['initial']
+        }
+        # A border looks up the traffic of the mesh, also if it is alone in its part.
+        assert all('T' in routes for routes in looked_up.values())
+        seen[q] = volumes(run), run.convergence['stable_from'], looked_up
+    assert seen[65000] == seen[65001]
+    assert seen[65000][0] == {'one': 4 * 20}
+
+
 @pytest.mark.parametrize('by_p2', [0, 1])
 def test_lsps_of_different_heads_share_a_full_link_apart(by_p2):
     """P1 and P2 send 5 each to D by E, P3 sends 4 by P9, and P4-P5 has room for 6.
