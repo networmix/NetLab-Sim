@@ -53,7 +53,7 @@ from __future__ import annotations
 
 import math
 from collections import deque
-from dataclasses import dataclass, fields, replace
+from dataclasses import dataclass, replace
 from hashlib import blake2b
 from operator import index
 from typing import TYPE_CHECKING, Any
@@ -446,7 +446,14 @@ class AgentRuntime:
                 )
         return tuple(result)
 
-    def deliver(self, device: str, agent: str, entry: c.InboxEntry) -> bool:
+    def deliver(
+        self,
+        device: str,
+        agent: str,
+        entry: c.InboxEntry,
+        *,
+        _from_runtime: bool = False,
+    ) -> bool:
         generation = self.generation(device, agent)
         if generation is None:
             return False
@@ -454,7 +461,8 @@ class AgentRuntime:
             raise ValueError('an inbox entry must carry its destination generation')
         if entry.generation != generation:
             return False
-        validate_immutable(entry, 'inbox')
+        if not _from_runtime:
+            validate_immutable(entry, 'inbox')
         key = (device, agent, generation)
         queue = self._inboxes.setdefault(key, deque())
         counts = self._inbox_counts.setdefault(key, [0, 0])
@@ -773,30 +781,22 @@ class AgentRuntime:
                 ctx = self._context(state, device, name, node, capture, now)
                 plugin = self.sim.network.agents[device, name]
                 self.active = device, name
+                deferred = c.defer_payload_validation.set(True)
                 try:
                     output = (
                         plugin.on_run(ctx) if node.initialized else plugin.on_init(ctx)
                     )
                 finally:
+                    c.defer_payload_validation.reset(deferred)
                     self.active = None
                 output = c.check_output(output)
-                # Opaque values are validated once at admission, trusting the
-                # subtrees the plugin reused by identity from its committed
-                # state. Network.update walks the whole tree only in debug mode.
-                if output.state is not ctx.agent_state:
-                    validate_admitted(
-                        output.state, ctx.agent_state, 'AgentOutput.state'
-                    )
-                if output.srdb_view is not node.srdb_view:
-                    validate_admitted(
-                        output.srdb_view, node.srdb_view, 'AgentOutput.srdb_view'
-                    )
-                # Operation records and payloads are always new: strict boundary.
-                for field in fields(output):
-                    if field.name not in ('state', 'srdb_view'):
-                        value = getattr(output, field.name)
-                        if value:
-                            validate_immutable(value, f'AgentOutput.{field.name}')
+                # Admit the whole output once. Only state and SR views can be
+                # reused from an earlier commit. The outbox enters as new data.
+                validate_admitted(
+                    output,
+                    c.AgentOutput(state=ctx.agent_state, srdb_view=node.srdb_view),
+                    'AgentOutput',
+                )
                 for timer in output.timers:
                     if timer.delay is not None:
                         _future(now, timer.delay)
@@ -940,7 +940,7 @@ class AgentRuntime:
         def publish(fn: Any, entries: tuple[Any, ...]) -> None:
             for entry in entries:
                 try:
-                    fn(*key, entry)
+                    fn(*key, entry, _admitted=True)
                 except Exception as error:
                     errors.append(error)
 
@@ -986,7 +986,10 @@ class AgentRuntime:
         if not armed:
             del self._timers[key]
         if not self.deliver(
-            key[0], key[1], c.TimerFired(self.sim.env.now, name, key[2])
+            key[0],
+            key[1],
+            c.TimerFired(self.sim.env.now, name, key[2]),
+            _from_runtime=True,
         ):
             raise RuntimeError(f'timer inbox overflow: {key[:2]}/{name}')
 
