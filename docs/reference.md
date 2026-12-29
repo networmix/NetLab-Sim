@@ -320,7 +320,9 @@ between the loopbacks in both directions and then takes the longer of the two
 delays. A session ends when a router notices that its port went down, even if
 the port is up again by the time the router acts. The peer is told as soon as
 the port is up, and a new session starts with the whole table. If an internal
-session loses its path, the session and its messages wait for a new one.
+session loses its path, the session and its messages wait for a new one. If it
+loses only one direction, the router that still has a path to its peer goes on
+using the routes that it heard before.
 
 **Drains.** A soft drain lengthens paths by `as_path_prepend` copies of an AS
 number. External peers see additional copies of the router's own number.
@@ -340,8 +342,9 @@ prefixes are not modelled.
 
 **Without a clock.** NetGraph answers a placement or a scale question about the
 same domain with the state in which such a run settles, using the [shared
-rules](#shared-bgp-rules) and no timers. Ask a time question for the loss on the
-way there.
+rules](#shared-bgp-rules) and no timers. It counts an internal session with a
+path in one direction only as gone, so it can differ from the run in that case.
+Ask a time question for the loss on the way there.
 
 ### Tunnels and their controller
 

@@ -177,6 +177,15 @@ Not scheduled. One entry per item: what it is, and why it is not scheduled or wh
 - **Route reflectors in model time studies**: a user wants to see how reflection hides paths and delays
   convergence in a large AS. Sim models no reflection ([BGP](reference.md#bgp)) and NetLab-Model derives
   a full iBGP mesh. Start after BG5, with a field in NetLab-Model for reflectors and their clients.
+- **End of an internal BGP session without a path**: an internal session never ends in Sim. Its
+  connection has no timeout ([`_agents/bgp.py`](../netlab_sim/_agents/bgp.py)), so it waits when its path
+  is lost. That does no harm if both directions are lost, since no next hop is then reachable. If a
+  failure takes only the way back, the router that still reaches its peer keeps the routes that it heard
+  before. Example: A and B are in one AS with a link from A to B and one from B to A, and X is behind B.
+  After the second link fails, a run delivers the traffic from A to X, while a static answer loses it. It
+  takes links with capacity in one direction only and `igp: shortest_paths`. A real session ends when its
+  hold timer runs out. Add that end for a loss of one or both directions when users model such links; it
+  needs a time in NetLab-Model.
 - **Cost of Open/R agents**: a user wants time questions with Open/R on networks of hundreds of routers.
   One link cut in a ring with chords (100 routers, 200 links, 3 s horizon) takes 9.7 s with `open_r` and
   1.0 s with `shortest_paths`; 48 routers take 2.6 s and 0.26 s (Apple silicon, Python 3.13, one run each).
