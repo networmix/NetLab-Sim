@@ -65,6 +65,10 @@ start and caches. `RunRange.seconds` gives the elapsed seconds for each run,
 including any warm-up that run needed. It excludes preparing the question,
 transferring the range and assembling the answer.
 
+The range key compares the bound model and solver settings only. The caller
+must separately ensure that the source files and source locations, answers
+supplied from outside the request, gate, and controller match for all ranges.
+
 Pass the ranges to `TimeRuns.assemble(ranges)` on the instance with the
 receiving request. It joins them in index order and gives one result for
 `netlab_model.attach`. Each index must be covered once. If a range returns
