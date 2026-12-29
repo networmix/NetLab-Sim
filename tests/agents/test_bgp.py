@@ -500,10 +500,10 @@ def test_each_session_has_one_connection_and_carries_only_changes(monkeypatch):
         )
     heard, deliver = [], lab.sim.agents.deliver
 
-    def listen(device, agent, entry):
+    def listen(device, agent, entry, **kwargs):
         if isinstance(entry, c.Delivery):
             heard.append((entry.time, device, entry.payload))
-        return deliver(device, agent, entry)
+        return deliver(device, agent, entry, **kwargs)
 
     monkeypatch.setattr(lab.sim.agents, 'deliver', listen)
     lab.run({0: 'cut L3-S1'})

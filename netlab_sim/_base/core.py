@@ -627,6 +627,8 @@ class Environment:
         delay: SimTime = 0,
     ) -> None:
         """Schedule *event* at ``now + delay`` with *priority*."""
+        if not delay >= 0:
+            raise ValueError(f'cannot schedule an event with delay {delay!r}')
         heappush(
             self._queue,
             (self._now + delay, priority, self._next_eid, event),

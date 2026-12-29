@@ -61,6 +61,47 @@ def test_initial_run_and_receipt():
     assert node.receipt.status == 'PUBLISHED'
 
 
+@pytest.mark.parametrize('builtin', [False, True])
+def test_mutable_message_is_refused_at_agent_admission(monkeypatch, builtin):
+    from netlab_sim._agents.reference import ReferenceAgent, ReferenceConfig
+    from netlab_sim._runtime.agents import AgentBatchError
+
+    buffer = []
+    monkeypatch.delenv('NETLAB_CHECK_EVERY_BUILD', raising=False)
+
+    def output(ctx):
+        message = c.Message(1, (buffer,))
+        buffer.append(ctx.device)
+        return c.AgentOutput(messages=(message,))
+
+    if builtin:
+        monkeypatch.setattr(ReferenceAgent, 'on_init', lambda self, ctx: output(ctx))
+        plugin = ReferenceAgent(ReferenceConfig())
+    else:
+        plugin = Plugin(callback=output)
+    sim = fixture(plugin)
+    with pytest.raises(AgentBatchError, match=r'AgentOutput\.messages.*payload'):
+        sim.settle()
+    assert buffer == ['r']
+    assert sim.state.devices['r'].agents[plugin.client.name].runs == 0
+
+
+def test_direct_transport_injection_checks_a_payload_created_inside_a_callback():
+    checked = []
+
+    def output(ctx):
+        message = c.Message(1, ([],))
+        generation = sim.agents.generation(ctx.device, ctx.agent)
+        with pytest.raises(TypeError, match='payload'):
+            sim.transport.send_message(ctx.device, ctx.agent, generation, message)
+        checked.append(ctx.agent)
+        return c.AgentOutput()
+
+    sim = fixture(Plugin(callback=output))
+    sim.settle()
+    assert checked == ['test']
+
+
 def test_registration_after_binding_indexes_before_commit_dispatch():
     sim = fixture()
     sim.network.add_agent('r', Plugin(paths=(('config',),)))
@@ -216,7 +257,9 @@ def test_partial_failure_retry_and_captured_prefix(monkeypatch):
         Plugin(c.ClientId('b'), callback=callback),
         Plugin(c.ClientId('a'), callback=callback),
     )
-    monkeypatch.setattr(sim.transport, 'send_message', lambda *args: sent.append(args))
+    monkeypatch.setattr(
+        sim.transport, 'send_message', lambda *args, **_: sent.append(args)
+    )
     first = stamped(sim, 'r', 'b', c.Delivery(0, 'first', connection=1))
     later = stamped(sim, 'r', 'b', c.Delivery(0, 'later', connection=1))
     deliver_now(sim, 'r', 'b', first)
@@ -260,7 +303,9 @@ def test_observer_failure_consumes_receipt_and_outbox(monkeypatch):
         )
 
     sim = fixture(Plugin(callback=callback))
-    monkeypatch.setattr(sim.transport, 'send_message', lambda *args: sent.append(args))
+    monkeypatch.setattr(
+        sim.transport, 'send_message', lambda *args, **_: sent.append(args)
+    )
 
     def observer(_time, origin, _delta):
         if origin[:2] == ('kind', 'agent'):
@@ -576,7 +621,9 @@ def test_invalid_output_rolls_back_only_its_journal(bad, monkeypatch):
     )
     sim.network.device('r').add_locator('loc', '2001:db8::/64')
     sent = []
-    monkeypatch.setattr(sim.transport, 'send_message', lambda *args: sent.append(args))
+    monkeypatch.setattr(
+        sim.transport, 'send_message', lambda *args, **_: sent.append(args)
+    )
     with pytest.raises(AgentBatchError) as failure:
         sim.settle()
     assert (
@@ -875,17 +922,17 @@ def test_outbox_error_is_published_continues_and_never_replays(monkeypatch):
         )
     )
 
-    def message(*args):
+    def message(*args, **_):
         calls.append(args[-1].payload)
         if args[-1].payload == 'bad':
             raise ValueError('send error')
 
     monkeypatch.setattr(sim.transport, 'send_message', message)
     monkeypatch.setattr(
-        sim.transport, 'send_datagram', lambda *args: calls.append('datagram')
+        sim.transport, 'send_datagram', lambda *args, **_: calls.append('datagram')
     )
     monkeypatch.setattr(
-        sim.transport, 'session_op', lambda *args: calls.append('session')
+        sim.transport, 'session_op', lambda *args, **_: calls.append('session')
     )
     with pytest.raises(ValueError, match='send error'):
         sim.settle()

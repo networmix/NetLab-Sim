@@ -1058,6 +1058,8 @@ def _run_one(
             zip(leaves, amounts(report), strict=True)
         ):
             ask, got = int(value.offered), int(value.delivered)
+            if not 0 <= got <= ask or value.lost != ask - got:
+                raise ValueError(f'inconsistent placement for demand {demand!r} at {a}')
             loss[i] += q * (ask - got) * dt
             offered[demand] = offered.get(demand, 0) + ask
             delivered[demand] = delivered.get(demand, 0) + got
@@ -1098,11 +1100,16 @@ def _run_one(
         # The first of the fullest directions so far, and all with its share.
         carried, room = 0, 0
         tied: list[tuple[_Direction, int, int]] = []
+        controlled = report.admission == 'controlled'
         for edge, direction, _ in model.directions(interval_state):
             capacity = int(report.capacity[edge])
+            load = int(report.carried[edge])
+            if load < 0 or (controlled and load > capacity):
+                raise ValueError(
+                    f'inconsistent load at {a} on {direction}: {load}/{capacity}'
+                )
             if capacity <= 0:
                 continue
-            load = int(report.carried[edge])
             ahead = load * room - carried * capacity if tied else 1
             if ahead > 0:
                 carried, room, tied = load, capacity, []

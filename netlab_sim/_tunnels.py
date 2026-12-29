@@ -487,10 +487,21 @@ class TunnelControl:
         groups: dict[int, list[nm.Tunnel]] = defaultdict(list)
         seen = set()
         for tunnel in tunnels:
+            if (
+                type(tunnel) is not nm.Tunnel
+                or type(tunnel.links) is not tuple
+                or type(tunnel.lsps) is not tuple
+                or type(tunnel.mesh) is not str
+                or type(tunnel.head) is not int
+                or type(tunnel.tail) is not int
+            ):
+                raise TypeError(
+                    'controller: expected a Tunnel with immutable links and LSPs'
+                )
             path = tunnel.mesh, tunnel.head, tunnel.tail, tunnel.links
             node, passed = tunnel.head, {tunnel.head}
             for link in tunnel.links:
-                if (link, node) not in known:
+                if type(link) is not int or (link, node) not in known:
                     raise ValueError(f'controller: {tunnel} is not a path it was given')
                 node = self.model.far_end(link, node)
                 if node in passed:

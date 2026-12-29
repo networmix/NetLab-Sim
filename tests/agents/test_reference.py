@@ -49,8 +49,14 @@ def test_cold_start_oracle_twin(numbered, families):
     sim, oracle = twins(numbered=numbered, families=families)
     sent = []
     datagram, message = sim.transport.send_datagram, sim.transport.send_message
-    sim.transport.send_datagram = lambda *a: (sent.append(a[-1]), datagram(*a))[1]
-    sim.transport.send_message = lambda *a: (sent.append(a[-1]), message(*a))[1]
+    sim.transport.send_datagram = lambda *a, **kw: (
+        sent.append(a[-1]),
+        datagram(*a, **kw),
+    )[1]
+    sim.transport.send_message = lambda *a, **kw: (
+        sent.append(a[-1]),
+        message(*a, **kw),
+    )[1]
     sim.run_until(2)
     assert_equivalent(sim, oracle)
     for name in sim.state.devices:
@@ -569,7 +575,7 @@ def test_three_way_discovery_requires_our_id_in_peer_hello():
     sim, _ = twins(size=2, edges=((0, 1),), numbered=False)
     send = sim.transport.send_datagram
 
-    def no_echo(device, agent, generation, datagram):
+    def no_echo(device, agent, generation, datagram, **_):
         if device == 'r1' and isinstance(datagram.payload, Hello):
             datagram = replace(datagram, payload=replace(datagram.payload, seen=()))
         return send(device, agent, generation, datagram)

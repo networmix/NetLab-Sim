@@ -29,12 +29,16 @@ Contract rules (tested in ``tests/model/test_agent_contract.py``):
 
 from __future__ import annotations
 
+from contextvars import ContextVar
 from dataclasses import field
 from fractions import Fraction
 from typing import Any, Protocol, runtime_checkable
 
 from netlab_sim._base.core import SimTime
 from netlab_sim._model.state import PMap, empty_pmap, record, validate_immutable
+
+# During an agent invocation, the complete output has one admission point.
+defer_payload_validation = ContextVar('defer_payload_validation', default=False)
 
 
 @record
@@ -618,7 +622,8 @@ class Datagram:
             raise ValueError(f'invalid port {self.port}')
         if self.size < 0:
             raise ValueError('size must be non-negative')
-        validate_immutable(self.payload, 'Datagram.payload')
+        if not defer_payload_validation.get():
+            validate_immutable(self.payload, 'Datagram.payload')
 
 
 @record
@@ -632,7 +637,8 @@ class Message:
     def __post_init__(self) -> None:
         if self.size < 0:
             raise ValueError('size must be non-negative')
-        validate_immutable(self.payload, 'Message.payload')
+        if not defer_payload_validation.get():
+            validate_immutable(self.payload, 'Message.payload')
 
 
 LISTEN_OP = 'listen'

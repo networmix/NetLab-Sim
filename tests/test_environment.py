@@ -7,6 +7,14 @@ from netlab_sim._base.exceptions import EmptySchedule, Interrupt
 from netlab_sim._base.resources import Resource, Store
 
 
+def test_direct_schedule_rejects_a_past_event():
+    env = Environment(initial_time=3)
+    with pytest.raises(ValueError, match='cannot schedule'):
+        env.schedule(Event(env), delay=-1)
+    assert env.peek() == Infinity
+    assert env.now == 3
+
+
 class TestRunUntilTime:
     def test_run_until_time(self):
         env = Environment()

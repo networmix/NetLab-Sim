@@ -4017,6 +4017,47 @@ def test_loss_counts_contention_but_not_a_failed_source():
     assert [(e['instant'], e['kind']) for e in row.events] == [(1, 'outage_start')]
 
 
+@pytest.mark.parametrize('bad', ['placement', 'load'])
+def test_inconsistent_interval_refuses_the_run(monkeypatch, bad):
+    from netlab_sim._adapter import ModelNetwork
+    from netlab_sim._model.state import FloatArray
+    from netlab_sim._runtime.simulation import Simulation
+
+    state_of = Simulation.state.fget
+    schedule = ModelNetwork.schedule
+    active = None
+
+    def begin(model, sim, *args, **kwargs):
+        nonlocal active
+        scheduler = schedule(model, sim, *args, **kwargs)
+        active = sim
+        return scheduler
+
+    def broken(sim):
+        state = state_of(sim)
+        if sim is not active:
+            return state
+        report = state.placement
+        if bad == 'placement':
+            key = next(iter(report.demands))
+            row = report.demands[key]
+            report = replace(
+                report, demands=report.demands.set(key, replace(row, delivered=-1))
+            )
+        else:
+            carried = FloatArray.from_iterable(c + 1 for c in report.capacity)
+            report = replace(report, carried=carried)
+        return replace(state, placement=report)
+
+    monkeypatch.setattr(ModelNetwork, 'schedule', begin)
+    monkeypatch.setattr(Simulation, 'state', property(broken))
+    doc = model_document(horizon=2, fib=0)
+    doc['domains']['net']['forwarding']['admission'] = 'controlled'
+    model = n.build_model(doc)
+    with pytest.raises(ValueError, match=f'inconsistent {bad}'):
+        run(n.ask(model, 'time'))
+
+
 def test_overlapping_failures_of_both_ends_excuse_their_whole_union():
     doc = model_document(horizon=6, fib=0)
     doc['failures'] = {'source': {'nodes': 'A'}, 'sink': {'nodes': 'D'}}
