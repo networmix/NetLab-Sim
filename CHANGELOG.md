@@ -2,48 +2,15 @@
 
 ## 0.4.0 - YYYY-MM-DD
 
-Loss of tunnel traffic in a temporary loop could be wrong in 0.3.0, and a run with
-meshes now settles at the rates of a placement question: ask questions with meshes
-again. Time questions can now follow changing demand, maintenance in
+Loss of tunnel traffic in a temporary loop could be wrong in 0.3.0, and a run
+with meshes now settles at the rates of a placement question: ask questions with
+meshes again. Time questions can now follow changing demand, maintenance in
 phases, health policies, announced outages and staged campaigns. Model runs use
 NetLab-Model 0.5.x, which changed the form of maintenance plans and can draw
 other random failures for the same `seed`. A `gate` or `controller` callback
-written for 0.3.0 needs the change below.
+written for 0.3.0 needs the changes below.
 
 ### Changed
-
-- `netlab_sim.frontend.TimeRuns` computes ranges of a bound time question and
-  assembles one result with the original run order and question-wide load limit.
-
-- Consecutive Model time runs with the same initial offers can reuse a settled
-  Open/R or BGP start, including agent timers and sessions. Controller reuse
-  requires `repeatable_controller=True`.
-
-- Checking immutable agent state and protocol messages skips redundant work on
-  scalar values. Return an immutable `AgentOutput`. Mutable payloads in messages
-  and datagrams reject the whole output after the callback returns. A custom
-  controller must return `Tunnel` records with tuples of links and LSPs and
-  built-in Python integers for link, head, tail and LSP numbers.
-
-- `netlab_sim.frontend.check_request` checks a bound time question for
-  simulator refusals, including during transient forwarding.
-- **Refused runs**: after the failure at time zero begins, a refusal names the
-  elements that failed, and `netlab_sim.frontend.RunRefused.causes` lists the
-  causes of that failure.
-  A refusal that reports only missing model facts remains a plain
-  `netlab_model.Refused` and points to their places in the model.
-
-- Read `AvailabilityLimit.max_unavailable` from Model when scheduling maintenance.
-- `Outputs(recovery=True)` records forwarding changes and their detection, message,
-  routing and FIB steps. A step names its event when the simulator can identify it.
-  The tables include routes for local delivery and the ability to end a tunnel.
-  Tunnel routes are recorded when their head installs them, with the cycle,
-  read instant and answer-ready instant.
-
-- `Outputs(fullest=True)` records the link direction with the greatest share of its
-  capacity in use in each interval of a run, without the loads of all links.
-
-- Delivery rows span consecutive intervals with identical rates and losses by cause.
 
 - **Loss on a full link**: each pair of a `pairwise` demand now competes for
   capacity as a demand of its own, as in a placement. Sim 0.3.0 made the pairs
@@ -75,6 +42,12 @@ written for 0.3.0 needs the change below.
   LSPs of two heads that meet on a full link now share it as two and not as one.
   Run questions with meshes again. See
   [how traffic is divided](docs/reference.md#tunnels-and-their-controller).
+- **`switchover` at the head of a tunnel**: NetGraph 0.30 lays the LSPs of a
+  mesh over paths that it left unused before. A failure on such a path can make
+  a time question need `switchover` on the node where the tunnel begins, and the
+  question is refused with `write switchover for this tunnel head` where 0.3.0
+  answered. Write `switchover: false` if the head does not move the traffic by
+  itself.
 - **Links that lose traffic for each other**: if demands cross full links in
   opposite orders, a run now goes through the same rounds as a placement question
   and comes to the same rates, also while other traffic is in a loop. Before, it
@@ -82,18 +55,26 @@ written for 0.3.0 needs the change below.
   [traffic accounting](docs/reference.md#traffic-accounting).
 - **Tunnel controllers**: **BREAKING** a `controller` callback returns each
   tunnel with the numbers of its LSPs in `lsps`, not with a `weight`, and the
-  events of a run have them too. A number that the mesh does not have, or that is
-  not a whole number, is an error. `loads` of the topology say what older traffic
-  beside the meshes takes on each link. Pass them on: a controller that ignores
-  them places LSPs on links that this traffic already fills.
-  A recovery trace records the original times of the first and last network
-  events newly visible to the cycle that supplied an installed answer.
-- **Setup and controller changes**: routers that get SIDs or tunnels at one
-  instant are now checked together. Consecutive runs can reuse a settled
-  starting network. See [Tunnels and their controller](docs/reference.md#tunnels-and-their-controller)
-  for when Sim can reuse the controller's tunnels.
-- **Refusals**: a question that Sim does not answer is refused under the rule
-  `not-implemented`, not `release-1`.
+  events of a run have them too. A number that the mesh does not have is an
+  error. `links` and `lsps` are tuples, and the numbers in them, `head` and
+  `tail` are of the built-in type `int`. Convert the integers of NumPy, which
+  0.3.0 accepted. The `loads` of the topology say what older traffic beside the
+  meshes takes on each link. Pass them on: a controller that ignores them places
+  LSPs on links that this traffic already fills.
+- **Reuse between runs**: consecutive runs with the same offers at the start can
+  begin from one settled network, with its timers and sessions, and so take less
+  time. Sim also reuses the answers of the controller if you pass
+  `repeatable_controller=True`, which says that they depend only on the topology
+  and the offers. See [Tunnels and their
+  controller](docs/reference.md#tunnels-and-their-controller).
+- **Refusals**: **BREAKING** a question that Sim does not answer is refused
+  under the rule `not-implemented`, not `release-1`. A refusal after the failure
+  at time zero names the elements that failed. It is a
+  `netlab_sim.frontend.RunRefused`, a subclass of `netlab_model.Refused` with
+  the causes of that failure in `causes`. A refusal that only reports missing
+  facts stays a plain `Refused` with their places in the model.
+- **Rows of delivery** cover consecutive intervals with the same rates and the
+  same losses by cause, so an answer can have fewer of them.
 - **Random failures**: **BREAKING** A question with `random_failures` can give
   other numbers for the same `seed`, so run both sides of a comparison again.
   Random failures that only a rule states had no effect if no question stated
@@ -114,6 +95,23 @@ written for 0.3.0 needs the change below.
 
 ### Added
 
+- **Steps of the recovery**: `Outputs(recovery=True)` records the changes of
+  forwarding and the steps of detection, messages, routing and FIB that led to
+  them, with the event of a step if Sim can identify it. The tables include
+  routes for local delivery and the ability to end a tunnel. A tunnel route has
+  the time when its head installed it, the cycle of the controller, when that
+  cycle read the network and had its answer, and when the first and the last
+  event that was new to it occurred.
+- **Fullest direction**: `Outputs(fullest=True)` records the link direction with
+  the greatest share of its capacity in use in each interval of a run, without
+  the loads of all links.
+- **Runs in parts**: `netlab_sim.frontend.TimeRuns` computes ranges of the runs
+  of a question, for example in several processes, and assembles one result in
+  the order of the runs and with one limit on loads for the whole question.
+- **Check before a run**: `netlab_sim.frontend.check_request` finds what Sim
+  would refuse in a question, also while forwarding is changing, and
+  `netlab_sim.frontend.open_r_timers` reads the Open/R timers of a domain, with
+  defaults, in the time unit of the question.
 - **What an AS announces**: a router with `ebgp_export: own` in the model, or
   `BgpConfig(own_only=True)`, announces to external peers only paths that are
   empty before it adds its number, so the AS carries no traffic between its
@@ -129,8 +127,6 @@ written for 0.3.0 needs the change below.
   rules](docs/reference.md#shared-bgp-rules).
 - **Drains below a mesh**: under BGP a soft drain with `as_path_prepend` can take
   the traffic of a `centralized_te` mesh off a router or a link.
-- `netlab_sim.frontend.open_r_timers` reads a domain's Open/R timers, with
-  defaults, in the time unit of the question.
 
 - **Demand that changes with time**: a run follows the demand profiles and
   redraws of the model. With uncertain demand, each run has a draw of its own.
