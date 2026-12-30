@@ -217,7 +217,9 @@ def replay(model_path, snapshot_path):
 def test_e1_post_event_tables_and_spawned_replay(
     tmp_path, unit, horizon, install, after, volume
 ):
-    doc = with_fault(model_document(time=unit, horizon=horizon, fib=install), 'B-D')
+    doc = model_document(time=unit, horizon=horizon, fib=install)
+    doc['failures'] = {'B-D': {'links': 'B-D', 'effect': 'down'}}
+    doc['questions']['time']['failures'] = ['B-D']
     original = n.build_model(doc)
     path = tmp_path / 'model.yaml'
     path.write_text(n.write_model(original))
@@ -242,7 +244,7 @@ def test_e1_post_event_tables_and_spawned_replay(
         cut.context['model']['digest'],
     ) == (
         'time',
-        'cut',
+        'B-D',
         n.view_digest(model),
     )
     period = (0, horizon)
@@ -292,7 +294,7 @@ def test_e1_post_event_tables_and_spawned_replay(
             'position': 1,
             'element': {'link': 'B-D'},
             'kind': 'failed',
-            'cause': 'cut',
+            'cause': {'kind': 'case', 'failure': 'B-D'},
             'change': {'down': targets(links=('B-D',))},
         },
     )
@@ -1779,11 +1781,17 @@ def test_drawn_link_process_is_executed_for_each_occurrence_but_not_for_control(
     for i, row in enumerate(draws):
         assert study.value('lost', 0, occurrence=i) == 5 * (2 + 2)
         assert study.value('downtime', 0, occurrence=i) == (4,)
-        assert [(event['instant'], event['kind']) for event in row.events] == [
-            (5, 'failed'),
-            (7, 'repaired'),
-            (12, 'failed'),
-            (14, 'repaired'),
+        assert [
+            (event['instant'], event['kind'], event['element'], event['cause'])
+            for event in row.events
+        ] == [
+            (instant, kind, {'link': 'A-B'}, {'kind': 'process'})
+            for instant, kind in (
+                (5, 'failed'),
+                (7, 'repaired'),
+                (12, 'failed'),
+                (14, 'repaired'),
+            )
         ]
 
 

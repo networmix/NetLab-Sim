@@ -978,6 +978,11 @@ recovery step. When several outage events report the same node or link
 transition together, the trace uses its first event. Simultaneous transitions
 that the trace cannot distinguish give the step an `unknown` cause.
 
+The `cause` of a `failed` or `repaired` event names its source. A case failure
+has `{kind: case, failure: cut}`. A random failure process has `{kind: process}`.
+A failure that follows a value has `{kind: value, failure: bad}`. In all three
+forms `element` is the event field that names the affected element.
+
 `Outputs(tables_at=(0, 60))` records the installed forwarding tables at these
 offsets in model time units, after all events of that instant. Offsets must be
 distinct, not negative and less than the horizon, and each is an `int`, a finite
