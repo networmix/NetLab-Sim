@@ -193,11 +193,6 @@ The four delivery and warm-start profiles below were measured while 0.4.0 was pr
   `work: maintenance beside meshes needs Open/R as the IGP: write routing: open_r, or igp: open_r under routing: bgp`.
   Add a gate that waits for every tunnel to leave the link before work starts.
   [Tunnel questions](../tests/adapters/test_tunnel_questions.py).
-- **Recovery paths during an Open/R router restart.** In a run with a 4 ms SPF delay, a head went down at
-  20 ms and returned at 29 ms. Its retained IPv6 FIB carried two 3 Gb/s demands on the old tunnel until 33 ms. The recovery walk
-  reported `no_route` over 29–33 ms because the controller had already withdrawn the group. Derive recovery
-  paths from the installed policy programs while they can still forward after a controller withdrawal.
-  [Recovery reader](../netlab_sim/_recovery.py) and [tunnel groups](../netlab_sim/_tunnels.py).
 - **Several routing domains in model time studies.** BGP keeps IGP paths and tunnel placement inside each AS of
   one routing domain. The ASes share the chosen IGP mode and the controller's period, delay and phase.
   [`ModelNetwork._routing`](../netlab_sim/_adapter.py) refuses two shortest-path domains `left` and `right` with

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections import Counter
+from collections import Counter, defaultdict
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, replace
 from fractions import Fraction
@@ -16,9 +16,8 @@ from netlab_sim._base.core import SimTime
 from netlab_sim._model import derive
 from netlab_sim._model import forwarding as fw
 from netlab_sim._model.addressing import AddressFamily
-from netlab_sim._model.interfaces import l3_usable
 from netlab_sim._model.network import _View
-from netlab_sim._model.srv6 import END_X, PolicyByClass
+from netlab_sim._model.srv6 import END_X, PolicyByClass, PolicyProgram
 from netlab_sim._runtime import Simulation
 from netlab_sim._runtime.steps import (
     CONTROLLER,
@@ -38,6 +37,7 @@ from netlab_sim._runtime.timeline import (
     Record,
 )
 from netlab_sim._tunnels import ControllerAnswer
+from netlab_sim.bgp import route_order
 
 if TYPE_CHECKING:
     from netlab_sim._tunnels import TunnelControl
@@ -189,25 +189,25 @@ class Recovery:
                 and entry.action == fw.FORWARD
                 and (group := fib.group(entry)) is not None
             ):
-                legs, weights = fw.live_legs(
-                    _View(state, name), group, AddressFamily.IPV4
-                )
+                view = _View(state, name)
                 source = entry.contributing[0][2].name
                 protocol = source if source in _PROTOCOLS else None
                 if any(leg.encap is not None for leg in group.adjacencies):
-                    tunnels, missing = self._tunnels(node, mesh, group)
+                    tunnels, missing = self._tunnels(view, node, mesh, group)
                     route = _Route(
                         protocol,
                         tunnels=tunnels,
                         decapsulates=decapsulates,
                         no_route=missing,
                     )
-                elif legs:
-                    hops = tuple(
-                        (device.interfaces[leg.interface].link, weight)
-                        for leg, weight in zip(legs, weights, strict=True)
-                    )
-                    route = _Route(protocol, hops, decapsulates=decapsulates)
+                else:
+                    legs, weights = fw.live_legs(view, group, AddressFamily.IPV4)
+                    if legs:
+                        hops = tuple(
+                            (device.interfaces[leg.interface].link, weight)
+                            for leg, weight in zip(legs, weights, strict=True)
+                        )
+                        route = _Route(protocol, hops, decapsulates=decapsulates)
             if not mesh and destination == node and self._adjacency_sids:
                 outer = device.fibs.get(AddressFamily.IPV6)
                 if outer is not None:
@@ -229,42 +229,53 @@ class Recovery:
         return changed
 
     def _tunnels(
-        self, node: int, mesh: int, group: fw.NexthopGroup
+        self, view: _View, node: int, mesh: int, group: fw.NexthopGroup
     ) -> tuple[_Tunnels, Fraction]:
-        """Split first by policy, then among its LSPs, as forwarding does."""
-        assert self.tunnels is not None
-        device = self.sim.state.devices[self.model.device_names[node]]
-        ends: Counter[int] = Counter()
+        """Read the installed lists of each policy selected by this mesh."""
+        fib = view.fib(AddressFamily.IPV6)
+        policies: Counter[tuple[int, int]] = Counter()
+        missing = Fraction(0)
         for leg in group.adjacencies:
             assert isinstance(leg.encap, PolicyByClass)
-            ends[self.model.tail(leg.encap.endpoint)] += leg.weight
+            ref = leg.encap.policy(mesh)
+            if ref is None:
+                missing += leg.weight
+            else:
+                policies[ref.endpoint, ref.color] += leg.weight
         found = []
-        missing = Fraction(0)
-        for tail, share in sorted(ends.items()):
+        for (endpoint, color), share in sorted(policies.items()):
             if not share:
                 continue
-            tunnels = [
-                tunnel
-                for tunnel in self.tunnels.installed.get(node, ())
-                if tunnel.tail == tail and tunnel.mesh == self.model.meshes[mesh - 1]
-            ]
-            if device.config.local_repair and sum(len(t.lsps) for t in tunnels) > 1:
-                tunnels = [
-                    tunnel
-                    for tunnel in tunnels
-                    if l3_usable(
-                        device.interfaces[self.model.wires[tunnel.links[0]].port],
-                        AddressFamily.IPV6,
-                    )
-                ] or tunnels
-            count = sum(len(tunnel.lsps) for tunnel in tunnels)
-            if count:
-                found.extend(
-                    (tunnel, Fraction(share * len(tunnel.lsps), count))
-                    for tunnel in tunnels
-                )
-            else:
+            program: PolicyProgram | None = (
+                fib.policy_programs.get((color, endpoint)) if fib is not None else None
+            )
+            if not program or not program.tunnels:
                 missing += share
+                continue
+            live = (
+                fw.live_policy_starts(view, program.lists)
+                if len(program.lists) > 1 and view.local_repair()
+                else set()
+            )
+            lsps: dict[tuple[int, ...], list[int]] = defaultdict(list)
+            weights: Counter[tuple[int, ...]] = Counter()
+            for (encap, weight), path in zip(
+                program.lists, program.tunnels, strict=True
+            ):
+                if path is not None and (not live or encap.entries[0] in live):
+                    number, links = path
+                    lsps[links].append(number)
+                    weights[links] += weight
+            total = weights.total()
+            if not total:
+                missing += share
+                continue
+            tail, name = self.model.tail(endpoint), self.model.meshes[mesh - 1]
+            for links in sorted(
+                lsps, key=lambda path: route_order(node, path, self.model.far_end)
+            ):
+                tunnel = nm.Tunnel(name, node, tail, links, tuple(lsps[links]))
+                found.append((tunnel, Fraction(share * weights[links], total)))
         return tuple(found), missing
 
     def _record(self, record: Record, events: Iterable[Event]) -> None:

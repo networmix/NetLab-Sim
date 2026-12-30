@@ -453,8 +453,7 @@ def _select_list(
     A selection among the *whole* lists of a policy also learns which are alike.
     """
     if len(lists) > 1 and view.local_repair():
-        first = {encap.entries[0]: encap for encap, _ in lists}
-        usable = {entry for entry, encap in first.items() if _can_leave(view, encap)}
+        usable = live_policy_starts(view, lists)
         lists = tuple(item for item in lists if item[0].entries[0] in usable) or lists
     choices, weights = zip(*lists, strict=True)
     if whole and select is not None:
@@ -465,10 +464,18 @@ def _select_list(
     return choices[_select(view, 'policy', packet, weights, select)]
 
 
-def _can_leave(view: DeviceView, encap: Srv6Encap) -> bool:
+def live_policy_starts(
+    view: DeviceView, lists: tuple[tuple[Srv6Encap, int], ...]
+) -> set[int]:
+    """The first SIDs that local repair can forward using this installed FIB."""
+    starts = {encap.entries[0] for encap, _ in lists}
+    return {start for start in starts if _can_leave(view, start)}
+
+
+def _can_leave(view: DeviceView, start: int) -> bool:
     """Whether the list's first entry has a usable port on this device."""
     fib = view.fib(6)
-    entry = fib.lookup(encap.entries[0]) if fib is not None else None
+    entry = fib.lookup(start) if fib is not None else None
     if fib is None or entry is None:
         return False
     if entry.action == SRV6_LOCAL:

@@ -250,11 +250,16 @@ class TermSeg:
 Segment = LiteralSid | AdjSeg | NodeSeg | TermSeg
 
 
+TunnelPath = tuple[int, tuple[int, ...]]
+"""The LSP number and full link path of a model controller's segment list."""
+
+
 @record
 class SegmentList:
     segments: tuple[Any, ...]
     weight: int = 1
     name: str | None = None
+    tunnel: TunnelPath | None = field(default=None, repr=False)
 
 
 @record
@@ -1445,6 +1450,8 @@ class PolicyProgram:
     lists: tuple[tuple[Srv6Encap, int], ...] = ()
     fallback: int = FALLBACK_DROP
     candidate: tuple[int, tuple[int, int], int] | None = None
+    tunnels: tuple[TunnelPath | None, ...] = field(default=(), repr=False)
+    """Provenance in list order when the policy carries model tunnels."""
 
 
 def policy_programs(table: Srv6Policies | None) -> PMap[tuple[int, int], PolicyProgram]:
@@ -1453,24 +1460,32 @@ def policy_programs(table: Srv6Policies | None) -> PMap[tuple[int, int], PolicyP
     programs = []
     for key, policy in table.policies.sorted_items():
         state = table.states.get(key) or PolicyState()
-        lists = tuple(
-            (
-                Srv6Encap(entries, policy=key),
-                policy.candidate_paths[pi].segment_lists[li].weight,
+        valid = sorted(
+            state.valid_lists,
+            key=lambda item: (
+                -policy.candidate_paths[item[0]].segment_lists[item[1]].weight,
+                policy.candidate_paths[item[0]].segment_lists[item[1]].name or '',
+                item[1],
             )
-            for pi, li, entries in sorted(
-                state.valid_lists,
-                key=lambda item: (
-                    -policy.candidate_paths[item[0]].segment_lists[item[1]].weight,
-                    policy.candidate_paths[item[0]].segment_lists[item[1]].name or '',
-                    item[1],
-                )
-                if policy.validate
-                else item[1],
-            )
+            if policy.validate
+            else item[1],
         )
+        lists = []
+        tunnels = []
+        for pi, li, entries in valid:
+            path = policy.candidate_paths[pi].segment_lists[li]
+            lists.append((Srv6Encap(entries, policy=key), path.weight))
+            tunnels.append(path.tunnel)
         programs.append(
-            (key, PolicyProgram(lists, policy.fallback, state.active_candidate))
+            (
+                key,
+                PolicyProgram(
+                    tuple(lists),
+                    policy.fallback,
+                    state.active_candidate,
+                    tuple(tunnels) if any(tunnels) else (),
+                ),
+            )
         )
     return PMap(programs)
 

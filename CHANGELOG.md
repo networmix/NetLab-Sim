@@ -98,8 +98,9 @@ written for 0.3.0 needs the changes below.
 - **Steps of the recovery**: `Outputs(recovery=True)` records the changes of
   forwarding and the steps of detection, messages, routing and FIB that led to
   them, with the event of a step if Sim can identify it. The tables include
-  routes for local delivery and the ability to end a tunnel. A tunnel route has
-  the time when its head installed it, the cycle of the controller, when that
+  routes for local delivery and the ability to end a tunnel. Tunnel paths
+  follow the installed policies, including policies still in use after
+  withdrawal. A controller installation records its time, the cycle, when that
   cycle read the network and had its answer, and when the first and the last
   event that was new to it occurred.
 - **Fullest direction**: `Outputs(fullest=True)` records the link direction with

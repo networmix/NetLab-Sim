@@ -462,7 +462,7 @@ that have an external peer or are an end of one of its demands. Under
 | A link further along | The head does not notice, and the share of that tunnel is lost until the controller replaces it |
 | Every tunnel of a group | The traffic does not move to another mesh or to the IGP. It is lost as `down` while the failed tunnels are installed, and as `no_route` once the controller has removed them |
 | The tail | BGP follows the second loopback through the IGP, not through the tunnels. When the IGP removes the route, under Open/R after `route_delete_delay`, BGP takes another exit |
-| The head | After it returns from an outage that a neighbour noticed, it has no groups until the next cycle of the controller |
+| The head | After its neighbours notice the outage, the controller withdraws its groups until its next answer. On a quick return, the installed FIB can still forward until the router takes the withdrawal into its table |
 
 For example, a head sends 40 Gb/s over two tunnels, and a link in the middle of
 one of them fails at zero. With a period of 30000 ms, a `controller_delay` of
@@ -484,11 +484,12 @@ the tunnels that the cycle `removed` and `added`. The event of a later cycle can
 come first if it changes only faster routers, and a cycle without changes has
 none. A run does not converge while the controller has yet to read a change.
 
-With recovery output, each changed tunnel route is recorded at its own head's
-installation. Its `controller` gives the cycle number, the read and the moment
-the answer was ready. A head can take the answer into a table already being
-written, so the interval from ready to installed can be shorter than
-`fib_update_time`.
+Recovery output reads tunnel routes from the installed policy programs at each
+head. A withdrawn tunnel remains in the walk while the head's FIB can still use
+it. When a controller installation changes a route, its `controller` gives the
+cycle number, the read and the moment the answer was ready. A head can take the
+answer into a table already being written, so the interval from ready to
+installed can be shorter than `fib_update_time`.
 
 **Limits.** Meshes and the forwarding beside them need `admission: none`. A
 question can use up to 63 meshes, and their heads must have `switchover: false`.

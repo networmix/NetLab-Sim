@@ -563,11 +563,19 @@ def test_a_path_too_long_for_one_list_is_installed_in_two_steps():
     """Without BGP a mesh joins the ends of its demands. A path of eight links
     needs a second list on the way. The head follows when that one is there."""
     doc, paths = long_ring()
-    run, _ = ask(doc, paths, {'gold': 1})
+    run, _ = ask(doc, paths, {'gold': 1}, outputs=frontend.Outputs(recovery=True))
     assert volumes(run) == {'gold': 40 * 31100, 'x1': 10 * 80}
     (cycle,) = events(run, 'tunnels_installed')
     assert cycle['instant'] == 31100
     assert len(cycle['added'][0]['links']) == 8
+    (installed,) = (
+        route['tunnels']
+        for change in run.recovery['changes']
+        if change['node'] == 'A0' and change['instant'] == 31100
+        for route in change['routes']
+        if 'tunnels' in route
+    )
+    assert installed == cycle['added']
 
 
 def test_the_second_list_goes_when_nothing_needs_it():
@@ -666,6 +674,49 @@ def outages(doc, *rows):
         for link, start, end in rows
     ]
     return doc
+
+
+def test_recovery_keeps_a_restarted_heads_retained_tunnel_until_withdrawal():
+    doc = network(
+        {'S D': 40, 'S A': 40, 'S B': 40, 'A B': 40},
+        {'d': ('S', 'D', 3)},
+        fib={None: 25, 'S': 20},
+        horizon=80,
+        controller_phase=1,
+    )
+    doc['domains']['wan'].update(spf_delay=4, controller_delay=4)
+    doc['domains']['wan']['forwarding']['routing'] = 'open_r'
+    for name, node in doc['network']['nodes'].items():
+        node.update(detection_time=1 if name in ('S', 'B') else 2, local_repair=False)
+    outages(doc, ('S-A', 0, None))
+    doc['failures']['off'] = {'nodes': 'S', 'effect': 'down'}
+    doc['questions']['loss']['outages'].append(
+        {'failures': 'off', 'start': 20, 'end': 29}
+    )
+    run, _ = ask(
+        doc,
+        {('gold', 'S', 'D'): ('S D',)},
+        {'gold': 2},
+        outputs=frontend.Outputs(delivery=True, recovery=True),
+    )
+    assert [(row['interval'], row['delivered']) for row in run.delivery] == [
+        ((0, 20), 3),
+        ((20, 29), 0),
+        ((29, 33), 3),
+        ((33, 80), 0),
+    ]
+
+    def route_at(at):
+        return [
+            route
+            for table in (*run.recovery['initial'], *run.recovery['changes'])
+            if table['node'] == 'S' and table.get('instant', 0) <= at
+            for route in table['routes']
+            if route['destination'] == 'D' and 'mesh' in route
+        ][-1]
+
+    assert route_at(29) == route_at(0)
+    assert route_at(33).get('tunnels', ()) == ()
 
 
 DIAMOND = {'A B': 40, 'A C': 40, 'B D': 40, 'C D': 40}

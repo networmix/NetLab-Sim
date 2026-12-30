@@ -772,9 +772,9 @@ class TunnelControl:
             for number in tunnel.lsps
         ]
         # The order of the lists is that of the LSPs, which share units by it.
-        for _, color, tunnel in sorted(lsps, key=lambda lsp: lsp[:2]):
+        for number, color, tunnel in sorted(lsps, key=lambda lsp: lsp[:2]):
             groups[color, tunnel.tail].append(
-                self._segments(router, tunnel.tail, tunnel.links)
+                self._segments(router, tunnel.tail, tunnel.links, number)
             )
         for (at, tail, links), binding in self.joints.items():
             if at == router:
@@ -802,7 +802,9 @@ class TunnelControl:
             sr.require_valid(self.sim.state)
             self.unchecked = False
 
-    def _segments(self, node: int, tail: int, links: tuple[int, ...]) -> sr.SegmentList:
+    def _segments(
+        self, node: int, tail: int, links: tuple[int, ...], lsp: int | None = None
+    ) -> sr.SegmentList:
         segments: list[sr.Segment] = []
         for link in links[:_LINES]:
             segments.append(
@@ -812,7 +814,9 @@ class TunnelControl:
         if rest := links[_LINES:]:
             segments.append(self.joints[node, tail, rest].sid)
         segments.append(sr.TermSeg(self.model.device_names[tail]))
-        return sr.SegmentList(tuple(segments))
+        return sr.SegmentList(
+            tuple(segments), tunnel=None if lsp is None else (lsp, links)
+        )
 
     def _joints_of(self, tunnel: nm.Tunnel) -> list[_Joint]:
         """The joints of a tunnel, the last one first."""
@@ -870,7 +874,7 @@ class TunnelControl:
             self._sync(joint[0])
 
     def forget(self, router: int) -> None:
-        """A router that restarts has no groups until the controller's next cycle."""
+        """Withdraw a returning router's groups until the controller answers again."""
         if self._installations is not None and (
             router in self.planned
             or router in self.installed
