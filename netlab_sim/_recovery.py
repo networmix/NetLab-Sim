@@ -142,6 +142,7 @@ class Recovery:
                         for sid in device.srv6_sids.sids.values()
                         if sid.persistent and sid.interface in model.ports
                     )
+        self.policy_answers: dict[int, dict[tuple[int, int], ControllerAnswer]] = {}
         self.woken: dict[int, Cause | None] = {}
         """The routers with an event at this instant, and the step it came with."""
         self.tables: dict[tuple[int, _Target], _Route] = {}
@@ -327,15 +328,27 @@ class Recovery:
         self, time: SimTime, _origin: object, delta: StateDelta
     ) -> None:
         """An installed policy can change while all FIB prefixes stay the same."""
+        assert self.tunnels is not None
         for name in delta.devices().changed:
             old = delta.old.devices[name].fibs.get(AddressFamily.IPV6)
             new = delta.new.devices[name].fibs.get(AddressFamily.IPV6)
             if old is new:
                 continue
-            before = old.policy_programs if old is not None else ()
-            after = new.policy_programs if new is not None else ()
+            before = old.policy_programs if old is not None else {}
+            after = new.policy_programs if new is not None else {}
             if before != after:
-                self._update(time, self.model.node_rows[name])
+                node = self.model.node_rows[name]
+                if node in self.meshed:
+                    answers = self.policy_answers.setdefault(node, {})
+                    for key in before.keys() | after.keys():
+                        program = after.get(key)
+                        if before.get(key) != program:
+                            answer = self.tunnels.installed_answer(node, key, program)
+                            if answer is None:
+                                answers.pop(key, None)
+                            else:
+                                answers[key] = answer
+                self._update(time, node)
 
     def _update(self, time: SimTime, node: int) -> None:
         step = self.steps.here(self.model.device_names[node])
@@ -348,7 +361,7 @@ class Recovery:
         """Look at mesh tables after any installations at this instant."""
         if self.tunnels is None:
             return
-        installed = self.tunnels.take_installations()
+        installed, self.policy_answers = self.policy_answers, {}
         woken, self.woken = self.woken, {}
         for node in sorted((installed.keys() | woken.keys()) & self.meshed.keys()):
             answers = installed.get(node, {})
@@ -357,7 +370,7 @@ class Recovery:
             ] = {}
             for target, route in self._read(node, self.meshed[node]):
                 mesh, tail = target
-                cause = answers.get((self.model.meshes[mesh - 1], tail)) or woken.get(
+                cause = answers.get((mesh, self.model.endpoint(tail))) or woken.get(
                     node
                 )
                 by_cause.setdefault(cause, []).append((target, route))

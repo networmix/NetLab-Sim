@@ -959,7 +959,10 @@ def test_recovery_keeps_a_restarted_heads_retained_tunnel_until_withdrawal():
     assert route_at(33).get('tunnels', ()) == ()
 
 
-def test_recovery_tracks_policy_withdrawal_while_the_head_is_off():
+@pytest.mark.parametrize('write_delay', [0, 3])
+def test_recovery_tracks_policy_withdrawal_while_the_head_is_off(
+    write_delay, monkeypatch
+):
     nodes = [f'A{i}' for i in range(15)]
     doc = network(
         {f'{a} {b}': 100 for a, b in zip(nodes[:-1], nodes[1:], strict=True)},
@@ -976,6 +979,22 @@ def test_recovery_tracks_policy_withdrawal_while_the_head_is_off():
         node['detection_time'] = 1
     doc['failures'] = {'off': {'nodes': 'A0', 'effect': 'down'}}
     doc['questions']['loss']['outages'] = [{'failures': 'off', 'start': 2, 'end': 15}]
+    if write_delay:
+        sync = _tunnels.TunnelControl._sync
+
+        def delayed(control, router):
+            at = control.model.offset(control.sim.env.now)
+            if at == 8 and control.model.nodes[router] == 'A0':
+                # The disabled head acknowledges the cycle while its FIB still
+                # holds the old lists. It programs the withdrawal later.
+                control.sim.at(
+                    control.model.seconds(at + write_delay),
+                    lambda: sync(control, router),
+                )
+                return 0
+            return sync(control, router)
+
+        monkeypatch.setattr(_tunnels.TunnelControl, '_sync', delayed)
     run, _ = ask(
         doc,
         {('gold', 'A0', 'A14'): (' '.join(nodes),)},
@@ -983,7 +1002,28 @@ def test_recovery_tracks_policy_withdrawal_while_the_head_is_off():
         outputs=frontend.Outputs(recovery=True, delivery=True, loads=True),
     )
     assert [row['instant'] for row in events(run, 'tunnels_installed')] == [8]
-    for instant, available in [(7, True), (8, False), (14, False), (15, False)]:
+    (withdrawal,) = [
+        change
+        for change in run.recovery['changes']
+        if change['node'] == 'A0'
+        and any(
+            route.get('mesh') and route['destination'] == 'A14'
+            for route in change['routes']
+        )
+    ]
+    assert withdrawal['instant'] == 8 + write_delay
+    assert withdrawal['controller'] == {
+        'cycle': 1,
+        'read': 5,
+        'ready': 8,
+        'events': {'first': 2, 'last': 2},
+    }
+    for instant, available in [
+        (7 + write_delay, True),
+        (8 + write_delay, False),
+        (14, False),
+        (15, False),
+    ]:
         route = [
             route
             for table in (*run.recovery['initial'], *run.recovery['changes'])

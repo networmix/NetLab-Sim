@@ -98,6 +98,16 @@ class _Cycle:
         return replace(self.answer, events=events)
 
 
+_PolicyKey = tuple[int, int]
+_PolicyPaths = tuple[tuple[int, tuple[int, ...]], ...] | None
+
+
+def _policy_paths(program: sr.PolicyProgram | None) -> _PolicyPaths:
+    if program is None:
+        return None
+    return tuple((path[0], path[1]) for path in program.tunnels if path is not None)
+
+
 _Reading = tuple[tuple[nm.TopologyEdge, ...], tuple[nm.TunnelOffer, ...]]
 """The topology and the offers of a `ControllerRequest`."""
 
@@ -189,8 +199,8 @@ class TunnelControl:
         self.scheduled = 0
         self.open: list[_Cycle] = []
         """The cycles that some router has still to install."""
-        self._installations: (
-            dict[int, dict[tuple[str, int], ControllerAnswer]] | None
+        self._pending_answers: (
+            dict[int, dict[_PolicyKey, tuple[ControllerAnswer, _PolicyPaths]]] | None
         ) = None
         self._network_inputs: dict[_Signal, list[tuple[_Value, Fraction]]] = (
             defaultdict(list)
@@ -220,7 +230,7 @@ class TunnelControl:
             'planned installed '
             'configured wanted given joints _joints_dirty _retained_heads '
             'colors unchecked due scheduled open '
-            '_installations _network_inputs _returned_heads _placement_before'
+            '_pending_answers _network_inputs _returned_heads _placement_before'
         )
         if (
             vars(self).keys() != set(fields.split())
@@ -237,7 +247,7 @@ class TunnelControl:
             or self.scheduled
             or self.unchecked
             or tuple(self.installed) != tuple(self.answer)
-            or self._installations is not None
+            or self._pending_answers is not None
             or self._network_inputs
             or self._returned_heads
             or self._placement_before is not None
@@ -336,7 +346,7 @@ class TunnelControl:
         self, before: nm.EffectiveTimeCase, after: nm.EffectiveTimeCase
     ) -> None:
         """Keep the physical event time until its carrier is visible to a read."""
-        if self._installations is None:
+        if self._pending_answers is None:
             return
         at = self.model.offset(self.sim.env.now)
         model = self.model
@@ -583,13 +593,21 @@ class TunnelControl:
         self._schedule_read(1)
 
     def watch_installations(self) -> None:
-        self._installations = {}
+        self._pending_answers = {}
 
-    def take_installations(self) -> dict[int, dict[tuple[str, int], ControllerAnswer]]:
-        """The answer installed for each changed head, mesh and tail this instant."""
-        assert self._installations is not None
-        installed, self._installations = self._installations, {}
-        return installed
+    def installed_answer(
+        self, head: int, key: _PolicyKey, program: sr.PolicyProgram | None
+    ) -> ControllerAnswer | None:
+        """Consume the answer whose policy has reached the installed FIB."""
+        assert self._pending_answers is not None
+        pending = self._pending_answers.get(head)
+        if pending is None or key not in pending:
+            return None
+        answer, expected = pending[key]
+        if _policy_paths(program) == expected:
+            del pending[key]
+            return answer
+        return None
 
     def _schedule_read(self, cycle: int) -> None:
         clock = self.clock
@@ -634,7 +652,7 @@ class TunnelControl:
                 del self.wanted[head]
                 if head in self.given:
                     self._retain(head, self.given[head][0], work)
-                self.given[head] = work, self._give(head, tunnels)
+                self.given[head] = work, self._give(head, tunnels, work)
         self._settle()
         if self._joints_dirty or (
             self._retained_heads
@@ -726,16 +744,6 @@ class TunnelControl:
                     self._joints_dirty = True
                 work.removed.extend(removed)
                 work.added.extend(added)
-                if (
-                    self._installations is not None
-                    and (removed or added)
-                    and self.sim.state.devices[
-                        self.model.device_names[head]
-                    ].config.enabled
-                ):
-                    by_target = self._installations.setdefault(head, {})
-                    for tunnel in (*removed, *added):
-                        by_target[tunnel.mesh, tunnel.tail] = work.at_head(head)
                 self._set(self.installed, head, new)
 
     def _has(self, router: int, epoch: int) -> bool:
@@ -777,8 +785,44 @@ class TunnelControl:
             and entry.action == SRV6_LOCAL
         )
 
-    def _give(self, head: int, tunnels: tuple[nm.Tunnel, ...]) -> int:
+    def _policy_key(self, tunnel: nm.Tunnel) -> _PolicyKey:
+        return self.model.meshes.index(tunnel.mesh) + 1, self.model.endpoint(
+            tunnel.tail
+        )
+
+    def _expect_installation(
+        self, head: int, tunnels: tuple[nm.Tunnel, ...], answer: ControllerAnswer
+    ) -> None:
+        assert self._pending_answers is not None
+        paths = []
+        for groups in (self.configured.get(head, ()), tunnels):
+            by_policy: dict[_PolicyKey, list[tuple[int, tuple[int, ...]]]] = (
+                defaultdict(list)
+            )
+            for tunnel in groups:
+                by_policy[self._policy_key(tunnel)].extend(
+                    (lsp, tunnel.links) for lsp in tunnel.lsps
+                )
+            paths.append({key: tuple(sorted(lsps)) for key, lsps in by_policy.items()})
+
+        old, new = paths
+        pending = self._pending_answers.setdefault(head, {})
+        fib = self._head_fib(head)
+        for key in old.keys() | new.keys():
+            expected = new.get(key)
+            if expected != old.get(key):
+                program = fib.policy_programs.get(key) if fib is not None else None
+                if expected == _policy_paths(program):
+                    pending.pop(key, None)
+                else:
+                    pending[key] = answer, expected
+
+    def _give(
+        self, head: int, tunnels: tuple[nm.Tunnel, ...], work: _Cycle | None = None
+    ) -> int:
         """Give a head its groups. Return the inputs its table must take in."""
+        if self._pending_answers is not None and work is not None:
+            self._expect_installation(head, tunnels, work.at_head(head))
         self._set(self.configured, head, tunnels)
         return self._sync(head)
 
@@ -944,7 +988,7 @@ class TunnelControl:
 
     def forget(self, router: int) -> None:
         """Withdraw a returning router's groups until the controller answers again."""
-        if self._installations is not None and (
+        if self._pending_answers is not None and (
             router in self.planned
             or router in self.installed
             or router in self._returned_heads
@@ -955,7 +999,11 @@ class TunnelControl:
             self._joints_dirty = True
         for groups in (self.planned, self.installed, self.wanted, self.given):
             groups.pop(router, None)
-        if self.configured.pop(router, None) is not None:
+        if groups := self.configured.pop(router, None):
+            if self._pending_answers is not None and router in self._pending_answers:
+                pending = self._pending_answers[router]
+                for tunnel in groups:
+                    pending.pop(self._policy_key(tunnel), None)
             self._sync(router)
             self._check()
 

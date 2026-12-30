@@ -197,8 +197,8 @@ def test_repeatable_mesh_with_shared_start(monkeypatch):
         warmed.append(tunnels.known)
         return status
 
-    def observe_controller(self, model, sim, controller, settled=None):
-        build_control(self, model, sim, controller, settled)
+    def observe_controller(self, model, sim, controller, settled=None, **options):
+        build_control(self, model, sim, controller, settled, **options)
         if settled is not None:
             reused.append(self.known)
 

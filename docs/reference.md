@@ -495,7 +495,8 @@ none. A run does not converge while the controller has yet to read a change.
 Recovery output reads tunnel routes from the installed policy programs at each
 head. A withdrawn tunnel remains in the walk while the head's FIB can still use
 it. When a controller installation changes a route, its `controller` gives the
-cycle number, the read and the moment the answer was ready. A head can take the
+cycle number, the read and the moment the answer was ready. This also applies
+when the installed policy changes on a disabled head. A head can take the
 answer into a table already being written, so the interval from ready to
 installed can be shorter than `fib_update_time`.
 
@@ -983,7 +984,9 @@ carrier of a link. Overlapping outages can leave an element in the same state
 at an outage boundary. When several events report the same transition, the
 trace uses its first event. A silent packet drop leaves carrier detection
 unchanged. Simultaneous transitions that the trace cannot distinguish give the
-step an `unknown` cause.
+step an `unknown` cause. Open/R discovery can follow an existing heartbeat
+timer. A later step can then have an `unknown` cause even when the carrier
+transition has a known event.
 The recovery table follows policy changes in the installed FIB, including on a
 disabled tunnel head. For long paths, the record names the continuation at
 each intermediate router. A router lists a continuation in its table only
