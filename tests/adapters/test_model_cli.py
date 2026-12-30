@@ -182,7 +182,7 @@ def test_diamond_answer_from_stdout(tmp_path, unit, end, install):
             'position': 1,
             'element': {'link': 'B-D'},
             'kind': 'failed',
-            'cause': {'kind': 'case', 'failure': 'cut'},
+            'cause': 'cut',
             'change': {'down': {'nodes': [], 'links': [{'link': 'B-D'}], 'edges': []}},
         }
     ]

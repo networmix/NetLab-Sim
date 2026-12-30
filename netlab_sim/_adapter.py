@@ -1590,17 +1590,14 @@ class Schedule:
 
     def _causes(self, entries):
         causes = []
-        for kind, fault, interval, source in entries:
+        for kind, fault, interval in entries:
             for pick in fault.causes:
                 element, name = self.model.cause(pick)
+                cause: nm.RecordValue = name
                 if interval is not None or kind == 'outage_notice':
-                    cause: nm.RecordValue = self.model.cause_record(pick)
+                    cause = self.model.cause_record(pick)
                     if interval is not None:
                         cause = {'cause': cause, 'interval': interval}
-                elif source == 'process':
-                    cause = {'kind': source}
-                else:
-                    cause = {'kind': source, 'failure': name}
                 causes.append((element, kind, name, fault.start, fault.end, cause))
         causes.sort(
             key=lambda item: (
@@ -1622,7 +1619,7 @@ class Schedule:
         if self.operations is not None:
             self.operations.announced += tuple(faults)
             self.operations.changed = True
-        entries = (('outage_notice', fault, None, None) for fault in faults)
+        entries = (('outage_notice', fault, None) for fault in faults)
         for element, kind, _, start, end, cause in self._causes(entries):
             details = {'start': start}
             if end < self.changes.horizon:
@@ -1648,17 +1645,9 @@ class Schedule:
                 del self.active[index]
             if authored is not None:
                 kind = 'outage_start' if action == 'start' else 'outage_end'
-                source = None
             else:
                 kind = 'failed' if action == 'start' else 'repaired'
-                if fault is self.initial:
-                    source = 'case'
-                elif index < 0:
-                    # The campaign's value faults use indices below the queued faults.
-                    source = 'value'
-                else:
-                    source = 'process'
-            entries.append((kind, fault, authored, source))
+            entries.append((kind, fault, authored))
         causes = self._causes(entries)
         before = self.case
         active = tuple(self.active.values())
@@ -1914,13 +1903,7 @@ class Schedule:
                 cause = (
                     cast(dict, cast(dict, event.cause)['cause'])
                     if event.kind.startswith('outage_')
-                    else {
-                        'element': element,
-                        'effect': 'down',
-                        'failure': cast(dict, event.cause).get(
-                            'failure', element.get('physical')
-                        ),
-                    }
+                    else {'element': element, 'effect': 'down', 'failure': event.cause}
                 )
                 if not carrier_only or cause['effect'] == 'down':
                     by_element.setdefault(tuple(sorted(element.items())), []).append(
