@@ -12,8 +12,9 @@ behaviour. Each row cites what is already available.
 
 NetLab-Sim runs single-area Open/R and BGP agents in time questions. A BGP
 domain can contain several ASes, each with its own intra-AS topology and
-tunnel placement. Build on that support to model Open/R more closely and
-follow the BGP RFCs and modern FRR behaviour. The agents need stable storage
+tunnel placement. Model Open/R more closely and follow the BGP RFCs, using
+modern FRR behaviour where the RFCs leave room. Both protocols use the existing
+agent contract and its model access rules. The agents need stable storage
 and change certificates for large tables, zero-commit publication, recursive
 resolution for protocol routes, a persistent FIB with asynchronous
 programming acknowledgements, per-node settings, route policy and a common
@@ -71,15 +72,15 @@ protocol toolkit. Integration scenarios check these together.
 | SM-3 | Roll out attribute and link capacity changes in stages, react to value-dependent failures and restore previous installations | – | not needed | implemented | [Campaigns](reference.md#campaigns), [campaign clock](../tests/test_campaigns.py), [time questions](../tests/adapters/test_campaign_questions.py) and [link capacity](../tests/adapters/test_capacity_questions.py) |
 | SM-4 | Apply changing offers and check admission against demand schedules and announced outages | – | not needed | implemented | [Demand over time](reference.md#demand-over-time), [gates](reference.md#what-a-gate-checks) and [timed demand tests](../tests/adapters/test_world_changes.py) |
 | S-6 | Run single-area Open/R in time questions, alone and as the IGP for BGP | NetLab-Model:M-21 | — | implemented | [Shipped in 0.3.0](../CHANGELOG.md#030---2026-12-23). [Model settings](reference.md#openr-in-a-model) and [time questions](../tests/adapters/test_open_r_questions.py). |
-| ST15 | Collect load and capacity for selected link directions, forwarding-loop intervals and loss by location, cause and priority. Bound the total size of the series in a question. | NetLab-Model:M-18 | — | implemented | [Direction load series and 16 MiB limit](reference.md#direction-load-series), [load tests](../tests/adapters/test_time_load_series.py) and [loss tests](../tests/adapters/test_time_loss_series.py). |
+| ST15 | Collect load and capacity for selected link directions over the covered intervals of a time run, forwarding-loop intervals and loss by location, cause and priority. Bound the total size of the series in a question. | NetLab-Model:M-18 | — | implemented | [Direction load series and 16 MiB limit](reference.md#direction-load-series), [load tests](../tests/adapters/test_time_load_series.py) and [loss tests](../tests/adapters/test_time_loss_series.py). The 0.2.2 benchmark brief called for a national backbone model with 6,766 directions and explicit `units.resolution`. Its measures for choosing the limit were peak memory, run time and growth over repeated runs. |
 | S1a | `PMap` changed-key certificate | – | [pending](design/protocols.md#s1a-and-s1b-certificates-and-packed-tables) | planned | |
 | S1b | `PackedTable`, append-only first version, and its index gate | – | [pending](design/protocols.md#s1a-and-s1b-certificates-and-packed-tables) | planned | |
-| F0 | Additive contract records: commands, views, persistent state, RIB feed, `RowNotice`, NHT modes, transport options, settings root field with delta, labels, packed-table and programming record types, records F1 and F2 share | – | [pending](design/protocols.md#f0-contract-additions) | partly implemented | [Per-node profiles](design/protocols.md#per-node-client-profiles), [agent records](../netlab_sim/_model/contracts.py) and [exact clocks](../tests/runtime/test_protocol_delays.py) are in use. The settings root and delta, route feed, programming results and other additive records remain. |
+| F0 | Additive contract records: commands, views, persistent state, RIB feed, `RowNotice`, NHT modes, transport options, settings root field with delta, labels, packed-table and programming record types, records F1 and F2 share | – | [pending](design/protocols.md#f0-contract-additions) | partly implemented | [Per-node profiles](design/protocols.md#per-node-client-profiles), [agent records](../netlab_sim/_model/contracts.py), [runtime tests](../tests/runtime/test_agents.py) and [exact clocks](../tests/runtime/test_protocol_delays.py) are in use. The settings root and delta, route feed, programming results and other additive records remain. |
 | C6 | Zero-commit publication and off-tree runtime bookkeeping | F0 | [pending](design/protocols.md#c6-zero-commit-publication) | planned | [An idle agent run still replaces the root](design/protocols.md#current-behaviour). Timers, inboxes and subscriptions already have off-tree storage. |
-| F1a | Extend order-independent resolution and its per-leg cycle rule to protocol routes | F0 | [pending](design/protocols.md#f1a-order-independent-resolver) | partly implemented | [Path enumeration](../tests/model/test_recursive_resolution.py) and [fingerprints](../tests/test_fingerprints.py) cover recursive rows, including discard, receive and local SID actions, NHT and pending installation. Extend the cycle rule and those checks to protocol-route resolution. |
+| F1a | Extend order-independent resolution and its per-leg cycle rule to protocol routes | F0 | [pending](design/protocols.md#f1a-order-independent-resolver) | partly implemented | [Path enumeration](../tests/model/test_recursive_resolution.py) and [fingerprints](../tests/test_fingerprints.py) cover row outcomes, adjacencies, policy selection, NHT and pending installation, including groups with discard, receive or local SID actions. Extend those checks to protocol routes after F0. [`RibState.__len__`](../netlab_sim/_model/routing.py) still sums shard lengths. Measure the cost of repeated size queries at scale, a question first recorded in 0.2.3. |
 | F2a | Delivery of F0 records: commands, configuration, views, change keys | F0, C6 | [pending](design/protocols.md#pending-contracts) | planned | [Runtime context](../netlab_sim/_runtime/agents.py) already delivers detached local snapshots and inbox entries. Delivery of named views, commands, settings and change keys remains. |
 | F3 | Transport: scoped accept identity, TTL, GTSM, wildcard listeners | F0 | [pending](design/protocols.md#pending-contracts) | planned | [Transport](../netlab_sim/_runtime/transport.py) has exact endpoints, scoped link-local paths and listeners. The scoped accept table, wildcard precedence, path hop limits and GTSM remain. |
-| F4 | Domain-scoped oracle IGP, materialized | F0 | [pending](design/protocols.md#pending-contracts) | partly implemented | [Flow-scoped transit and local SPF timing](design/routing-domains.md) with [native witnesses](../tests/runtime/test_routing_domains.py). BGP has per-AS IGP paths within one model routing domain. Protocol underlay isolation and per-instance clients remain. |
+| F4 | Domain-scoped oracle IGP, materialized | F0 | [pending](design/protocols.md#pending-contracts) | partly implemented | [Flow-scoped transit and local SPF timing](design/routing-domains.md) with [native witnesses](../tests/runtime/test_routing_domains.py). [Ports outside the IGP](../tests/runtime/test_protocol_delays.py) still carry neighbour messages and explicit traffic. BGP has per-AS IGP paths within one model routing domain. Protocol underlay isolation and per-instance clients remain. |
 | F5 | Protocol toolkit: SPF, timers on a shared persistent priority structure, route operations, sizes, references, test harness | – | [pending](design/protocols.md#f5-protocol-toolkit) | planned | |
 | F7a | Settings: schema, dialects and profiles as data, device layer, transaction and action plan, root delta, minimal provenance | F0 | [pending](design/protocols.md#pending-contracts) | planned | |
 | RP1 | Route-policy language and evaluator | F0, F7a | [pending](design/routing-policy.md) | planned | [Model BGP settings](reference.md#bgp-in-a-model) have fixed rules for import and export. The policy language and evaluator remain. |
@@ -95,15 +96,15 @@ protocol toolkit. Integration scenarios check these together.
 | OR3 | Decision, PrefixManager, Fib with sync completion | OR2, X | [pending](design/protocols.md#pending-contracts) | partly implemented | [Open/R tests](../tests/agents/test_open_r.py) cover bidirectional SPF, debounce and delayed removal of both loopbacks. [Installation tests](../tests/adapters/test_open_r_questions.py) cover withdrawals and returns. Full prefix selection and sync acknowledgement remain. |
 | OR4 | Multi-area | OR3 | [pending](design/protocols.md#pending-contracts) | planned | |
 | OR5 | Drain, overload, RIB-feed injection | OR4, RP1 | [pending](design/protocols.md#pending-contracts) | partly implemented | [Open/R tests](../tests/agents/test_open_r.py). Static metric increments for soft drains. Overload and injection remain. |
-| OR6 | Passport, study integration, learned SR | OR4, OR5; performance exit F1c, F2c | [pending](design/protocols.md#pending-contracts) | partly implemented | [Time questions](../tests/adapters/test_open_r_questions.py) use single-area Open/R alone or under BGP. [Tunnel questions](../tests/adapters/test_tunnel_questions.py) run controller placement over Open/R. Multi-area study integration, the scale passport and learned SR remain. |
-| BG1 | BGP types, AS_PATH, peers, settings fragment | F5, F7a | [pending](design/protocols.md#pending-contracts) | partly implemented | [Native BGP](reference.md#bgp) has peer records, AS_PATH, LOCAL_PREF and next hop. The model binds a narrower set of attributes. The full attribute set and settings fragment remain. |
-| BG2 | Sessions and FSM; a session-only NHT registration in `rib` mode for connect gating until the installed mode lands in X | BG1, F2a, F3 | [pending](design/protocols.md#pending-contracts) | partly implemented | [Session tests](../tests/adapters/test_bgp_questions.py) cover two-sided open, one connection, Cease and restart. iBGP opens after both loopback paths exist. An open session waits through path loss. Hold and retry timers, the full FSM, OPEN identifier comparison and the session-only NHT registration remain. |
-| BG3 | Inbound, next hops and path tracking, the `frr` and `rfc4271` decision flavors, Loc-RIB on `PackedTable` with stable path slots, install; differential source fixtures | BG2, X, F4, RP1, S1b; performance exit F1c, F2c | [pending](design/protocols.md#pending-contracts) | partly implemented | [Shared rules](reference.md#shared-bgp-rules) cover path selection, multipath and the `allowas_in` limit on both internal and external paths. [Time questions](../tests/adapters/test_open_r_questions.py) distinguish local repair, IGP route changes and BGP decisions. MED, ORIGIN, complete decision flavors, policy and packed paths remain. |
-| BG4 | Outbound, policy hooks, MRAI, gate profiles, origination | BG3; performance exit F1c, F2c | [pending](design/protocols.md#pending-contracts) | partly implemented | [Shared advertisement rules](reference.md#shared-bgp-rules) cover best paths, withdrawal, drain prepends and `ebgp_export: own`. [Time tests](../tests/adapters/test_bgp_questions.py) cover the effect of this export setting on transit. General policy hooks, MRAI, gate profiles and wider origination remain. |
+| OR6 | Passport, study integration, learned SR | OR4, OR5; performance exit F1c, F2c | [pending](design/protocols.md#pending-contracts) | partly implemented | [Time questions](../tests/adapters/test_open_r_questions.py) use single-area Open/R alone or under BGP, with [agent tests](../tests/agents/test_open_r.py) for native Open/R. [Tunnel questions](../tests/adapters/test_tunnel_questions.py) run controller placement over Open/R. Multi-area study integration, the scale passport and learned SR remain. |
+| BG1 | BGP types, AS_PATH, peers, settings fragment | F5, F7a | [pending](design/protocols.md#pending-contracts) | partly implemented | [Native BGP](reference.md#bgp) has peer records, AS_PATH, LOCAL_PREF and next hop, exercised by the [agent tests](../tests/agents/test_bgp.py). The model binds a narrower set of attributes. The full attribute set and settings fragment remain. |
+| BG2 | Sessions and FSM; a session-only NHT registration in `rib` mode for connect gating until the installed mode lands in X | BG1, F2a, F3 | [pending](design/protocols.md#pending-contracts) | partly implemented | [Agent sessions](../tests/agents/test_bgp.py) and [time questions](../tests/adapters/test_bgp_questions.py) cover two-sided open, one connection, Cease and restart. iBGP opens after both loopback paths exist. An open session waits through path loss. Hold and retry timers, the full FSM, OPEN identifier comparison and the session-only NHT registration remain. |
+| BG3 | Inbound, next hops and path tracking, the `frr` and `rfc4271` decision flavors, Loc-RIB on `PackedTable` with stable path slots, install; differential source fixtures | BG2, X, F4, RP1, S1b; performance exit F1c, F2c | [pending](design/protocols.md#pending-contracts) | partly implemented | NetGraph uses the [shared selection rules](reference.md#shared-bgp-rules), including the `allowas_in` limit on internal and external paths. [Agent tests](../tests/agents/test_bgp.py) cover preference through IGP cost, multipath and next-hop tracking. [Time questions](../tests/adapters/test_open_r_questions.py) distinguish local repair, IGP route changes and BGP decisions. MED, ORIGIN, complete decision flavors, policy and packed paths remain. |
+| BG4 | Outbound, policy hooks, MRAI, gate profiles, origination | BG3; performance exit F1c, F2c | [pending](design/protocols.md#pending-contracts) | partly implemented | NetGraph uses the [shared advertisement rules](reference.md#shared-bgp-rules). [Agent tests](../tests/agents/test_bgp.py) cover best paths, withdrawals and drain prepends. [Time tests](../tests/adapters/test_bgp_questions.py) cover the effect of this export setting on transit. General policy hooks, MRAI, gate profiles and wider origination remain. |
 | BG5 | Route reflection | BG4 | [pending](design/protocols.md#pending-contracts) | planned | |
 | BG6 | Confederations | BG4 | [pending](design/protocols.md#pending-contracts) | planned | |
 | BG7 | Conformance, FRR adapter and route-policy interfaces, differential lane | BG5, BG6 | [pending](design/protocols.md#pending-contracts) | planned | |
-| IX | Integration scenarios | OR6, BG7, RP4, A1, F7b | [pending](design/protocols.md#pending-contracts) | partly implemented | [Open/R time questions](../tests/adapters/test_open_r_questions.py) exercise BGP over one Open/R area. [Tunnel questions](../tests/adapters/test_tunnel_questions.py) cover placement within several ASes under a common controller clock. Other deployment shapes and the full integration suite remain. |
+| IX | Integration scenarios | OR6, BG7, RP4, A1, F7b | [pending](design/protocols.md#pending-contracts) | partly implemented | [Time questions](../tests/adapters/test_open_r_questions.py) exercise BGP over one Open/R area. [Tunnel questions](../tests/adapters/test_tunnel_questions.py) cover placement within several ASes under a common controller clock. Other deployment shapes and the full integration suite remain. |
 
 ## Milestones
 
@@ -149,76 +150,101 @@ these slices as stated in [routing-policy](design/routing-policy.md#slices).
 
 Not scheduled. One entry per item: what it is, and why it is not scheduled or what would make it worth doing.
 
-- **Recompute delivery only for affected traffic.** [Placement](../netlab_sim/_model/flows.py) already checks
-  dependencies and reuses results by class. Count cache misses after a link change, including the classes that
-  compete for capacity downstream. Extend reuse if the remaining repeated work warrants tracking more
-  dependencies. Compare per-event delivery, loads, losses and convergence with full replay.
-- **Translate an installed plan once.** [Native replay](../netlab_sim/_model/flows.py) shares a translated
-  table within one call to `_installed_losses`. Count identical plans across calls. Retain the columns for an
-  unchanged plan and edge numbering only if this reduces work within the memory budget. Use current offers and
-  capacities on every replay and preserve integer limits, loss attribution and diagnostics.
-- **Batch delivery along paths supplied by the controller.** Path walks and placement are repeated while tunnel
-  paths remain installed. [Native replay](../netlab_sim/_model/flows.py) skips plans with paths supplied directly
-  by the controller. Start with flows with identical steering if profiles show enough shared work. Preserve
-  tunnel and LSP identity, switchover timing, shared capacity, loss and convergence through installation.
-- **Share a warm start between processes.** [Time ranges](reference.md#calculating-ranges-of-runs) can be sent to
-  workers. Each worker warms its own network and can reuse the resulting checkpoint for compatible runs in that
-  process. Start with matching requests and restorable agents when repeated warm-up costs more than checkpoint
-  transfer. Compare isolated restores with cold runs for pending events, clock, random draws, delivery and recovery.
+The four delivery and warm-start profiles below were measured while 0.4.0 was prepared in December 2026.
 
-- **Protection of tunnels in model time studies.** Sim refuses `switchover: true` at a mesh head. Add this
-  behaviour and local protection by a preinstalled backup at the point of failure when a study needs to compare
-  either with waiting for the controller. Head switchover already has a model field. Midpoint protection needs a
-  way to author the backup. [Tunnel questions](../tests/adapters/test_tunnel_questions.py).
+- **Recompute delivery only for affected traffic.** In studies of five runs each with 1,406 demands and one worker,
+  [`Network._placement`](../netlab_sim/_model/network.py) used 36% of command CPU with Open/R and 28% with
+  shortest paths. These are upper bounds for all placement work. The 24 and 17 calls can include cache hits.
+  First count misses in [`derive_placement`](../netlab_sim/_model/flows.py), which checks dependencies and
+  reuses results by class. Try one changed link, including all classes that compete for capacity downstream.
+  Compare delivered units, loads, loss causes, event times and convergence with full replay at every event
+  before tracking more dependencies.
+- **Translate an installed plan once.** In the same Open/R and shortest-path studies, `_installed_losses`
+  used 5.7% and 4.9% of command CPU. About 3.5% and 3.7% of all CPU samples were in `_installed_table`, the
+  upper bound on the savings from eliminating translation alone. [Native replay](../netlab_sim/_model/flows.py)
+  shares tables within one call. First count identical plans across calls. Keep translated columns for the
+  lifetime of an unchanged plan and edge numbering only, with current offers and capacities on each replay.
+  Check integer limits, loss attribution and convergence diagnostics against the Python solver and measure
+  retained memory.
+- **Batch delivery along paths supplied by the controller.** With three meshes, four single failures and the
+  healthy run, placement used 51% of command CPU with one worker. About 47% of all CPU samples included
+  `_plan` or `walk_class` across all traffic. The portion that batching can save still needs measurement.
+  All 18 calls to `_installed_losses` skipped native replay. Start with fluid demands with identical steering
+  and share their walk while the path stays installed. Preserve each tunnel and LSP identity, switchover timing,
+  shared capacity, loss causes and convergence. Compare every transition, including a failure during
+  installation, before widening [native replay](../netlab_sim/_model/flows.py).
+- **Share a warm start between processes.** In 17 Open/R runs, one process warmed once in 1.73 CPU seconds.
+  Four processes warmed four times in 7.17 of 40.9 command CPU seconds. Keeping one warm-up at the same cost
+  could save about 13% of parallel CPU before transfer costs. Start with the checkpoint kept by
+  [`TimeRuns`](../netlab_sim/frontend.py) for identical flows and a repeatable controller. Measure transfer time
+  and peak memory against warming locally. Restrict reuse to matching requests, restorable agents and settled
+  controllers. Compare isolated restores in different orders with cold runs for pending events, clock, random
+  draws, delivery and recovery. Warm locally when a checkpoint cannot be shared.
+
+- **Protection of tunnels in model time studies.** A head could move traffic off a tunnel broken further along. Sim
+  refuses the model's `switchover: true` with `R: NetLab-Sim does not implement switchover: true at the head of a mesh`
+  for head `R`. Midpoint protection needs a field for a preinstalled backup at the point of failure.
+  Add either when a study needs to compare its recovery with waiting for the controller. [Tunnel questions](../tests/adapters/test_tunnel_questions.py).
 - **Controller observations and router programming.** Recovery records the cycle, read, answer-ready and
   installation times and the first and last new events. Record the exact observations it consumed, when a router
   began programming and how much time it waited for intermediate routers or a superseding answer when a study
   needs that breakdown. [Tunnel controller](reference.md#tunnels-and-their-controller).
-- **Maintenance beside tunnels.** Time questions with meshes support maintenance using Open/R. Start when a
-  study needs to verify that the controller has moved every tunnel off a link before work starts.
+- **Maintenance beside tunnels.** Time questions with meshes support maintenance using Open/R, including
+  soft drains. With `shortest_paths` the adapter refuses the plan. For `work` it says
+  `work: maintenance beside meshes needs Open/R as the IGP: write routing: open_r, or igp: open_r under routing: bgp`.
+  Start when a study needs to verify that the controller has moved every tunnel off a link before work starts.
   [Tunnel questions](../tests/adapters/test_tunnel_questions.py).
 - **Recovery paths during an Open/R router restart.** In a run with a 4 ms SPF delay, a head went down at
-  20 ms and returned at 29 ms. Its retained IPv6 FIB carried two 3 Gb/s demands until 33 ms. The recovery walk
+  20 ms and returned at 29 ms. Its retained IPv6 FIB carried two 3 Gb/s demands on the old tunnel until 33 ms. The recovery walk
   reported `no_route` over 29–33 ms because the controller had already withdrawn the group. Derive recovery
-  paths from the installed policy programs while they can still forward.
+  paths from the installed policy programs while they can still forward after a controller withdrawal.
   [Recovery reader](../netlab_sim/_recovery.py) and [tunnel groups](../netlab_sim/_tunnels.py).
 - **Several routing domains in model time studies.** BGP keeps IGP paths and tunnel placement inside each AS of
-  one routing domain. The ASes share the chosen IGP mode and the controller's period, delay and phase. A shortest-path request
-  with two routing domains `left` and `right` is refused with `NetLab-Sim supports one routing domain. Found left, right`.
-  Groups used only for maintenance limits or failures do not count. Start when a study needs distinct
-  routing instances, timers or controllers in one question. F4 covers engine isolation. The model must also
-  accept meshes from several domains. It currently refuses those with
-  `Time questions use the meshes of one domain. Found far, net` for `far` and `net`. [Routing domains](design/routing-domains.md) and
-  [adapter checks](../tests/adapters/test_model_frontend.py).
+  one routing domain. The ASes share the chosen IGP mode and the controller's period, delay and phase.
+  [`ModelNetwork._routing`](../netlab_sim/_adapter.py) refuses two shortest-path domains `left` and `right` with
+  `NetLab-Sim supports one routing domain. Found left, right`. The engine already scopes transit and SPF timing.
+  Groups used only for maintenance limits or failures do not count. Start when a study needs distinct routing
+  instances, timers or controllers in one question. F4 covers the remaining engine isolation. The model must
+  also accept meshes from several domains. It refuses meshes in `far` and `net` with
+  `Time questions use the meshes of one domain. Found far, net`.
+  [Routing domains](design/routing-domains.md) and [adapter checks](../tests/adapters/test_model_frontend.py).
 - **Route reflectors in model time studies.** The model derives a full iBGP mesh. After BG5, add a model field
   for reflectors and their clients when a study needs to see how reflection hides paths or changes recovery time.
   [BGP sessions](reference.md#bgp-in-a-model).
-- **End of an internal BGP session without a path.** A session that loses its loopback path waits for it to
-  return. With `igp: shortest_paths`, give A and B one link in each direction and put X in another AS behind B.
-  After the B→A link fails, Sim still delivers 80 Gb/s from A to X and a NetGraph placement delivers zero.
-  Add a hold timer and withdraw learned paths on expiry when a study needs this transition. The model needs to
-  bind the timer. External port loss already tears down its session. [BGP sessions](reference.md#bgp-in-a-model).
-- **Cost of Open/R agents.** Measure cold start separately from repeat runs when a study needs hundreds of
-  routers. On a 100-router, 200-link ring with chords, a 3 s horizon and one link cut, Sim 0.4.0
-  took 2.60–2.66 s with `open_r` and 0.63–0.66 s with `shortest_paths` (two timed invocations per setting, Apple
-  silicon, Python 3.13.18). Profile the current code before choosing work. Consecutive runs with matching
-  offers can already reuse a settled start. C6 covers zero-commit publication.
+- **End of an internal BGP session without a path.** The [BGP agent](../netlab_sim/_agents/bgp.py) waits for
+  the loopback path to return. If both directions fail, the learned next hop becomes unreachable. Losing just
+  the return path leaves learned routes usable at the router that can still reach its peer. For example, with
+  `igp: shortest_paths`, give A and B one one-way link each and put X in another AS behind B. After the B→A
+  link fails, Sim still delivers 80 Gb/s from A to X and a NetGraph placement delivers zero. Add a model-bound
+  hold timer and withdraw learned paths on expiry when a study needs this transition. External port loss already
+  tears down its session. [BGP sessions](reference.md#bgp-in-a-model).
+- **Cost of Open/R agents.** Measure cold start separately from repeat runs when a study needs hundreds
+  of routers. On a ring with links to the next and seventh routers, a 3 s horizon and one link cut, Sim 0.4.0 took
+  2.60–2.66 s with `open_r` and 0.63–0.66 s with `shortest_paths` at 100 routers and 200 links. At 48
+  routers and 96 links it took 0.80–0.89 s and 0.19 s, respectively (wall time, two invocations per setting,
+  Apple silicon, Python 3.13.18). In an earlier 48-router profile measured while 0.4.0 was prepared, warm-up
+  took most of the run and [`validate_immutable`](../netlab_sim/_model/state.py) accounted for over half of
+  sampled time. Scalar checks now have a fast path and consecutive runs with matching offers can reuse a
+  settled start. Separate those costs in a fresh profile before choosing work. C6 covers zero-commit publication.
   [Warm-start tests](../tests/adapters/test_warm_start.py).
 - **SRv6 authored in a model.** Start when a study needs model fields for locators, SIDs, policies and steering.
   Bind those fields in the model and translate them into the native [SRv6 model](../netlab_sim/_model/srv6.py).
 - **Pinned forwarding in model time studies.** The model binds routes and supports for static forwarding.
   Start when a study needs those pins during timed faults. Define what stays pinned across cases and use
   that contract in the time request. [Supported routing](reference.md#supported-routing).
-- **Per-demand exclusions in model time studies.** The model refuses `exclude` on time questions. Start when a
-  demand class must avoid named routers, links or directions during a run. Reuse the engine's per-flow scopes
-  of barred routers where applicable. [Routing scopes](../netlab_sim/_model/domains.py).
+- **Per-demand exclusions in model time studies.** The model refuses `exclude` with
+  `Time questions cannot use exclude on demand 'd'` for demand `d`. When a study needs to keep a class off
+  named routers, links or directions, extend the per-flow scopes of barred routers.
+  [IGP](../netlab_sim/_model/igp.py) and [routing scopes](../netlab_sim/_model/domains.py).
 - **Multi-end combined demand in model time studies.** A combined demand with one leaf on each end runs as a
-  pair. A request with more leaves on an end is refused with guidance to write `mode: pairwise`. Start when
-  a study needs a shared pool. Bind the pool and define its offer and loss as its active membership changes.
+  pair. A larger `combine` gets `write mode: pairwise to replay a demand with several leaves on one end`.
+  Static placement understands a shared pool. When a time study needs a pooled source or destination, bind it
+  as one pool so offer and loss follow changing membership across cases.
   [Adapter checks](../tests/adapters/test_model_frontend.py).
 - **Standalone programmable simulator.** The [public interface](../README.md) answers model questions and
-  exposes the shared BGP rules. Design a stable interface for building a network, choosing agents and scheduling
-  failures when users need experiments the model language cannot describe.
+  exposes the shared BGP rules. When users need experiments the model language cannot describe, design a
+  stable way to build networks and schedule failures without a model document, using the event engine,
+  native SRv6 and protocol agents.
 - **F6, downstream invalidation narrowed by FIB diffs.** Use the changes to installed forwarding from X to
   narrow dependent recomputation when profiles show broad scans dominate.
   [Protocol contracts](design/protocols.md#pending-contracts).
@@ -243,5 +269,6 @@ Not scheduled. One entry per item: what it is, and why it is not scheduled or wh
   would let a study resume mid-run with pending work. Warm starts currently save a settled state.
   [Native limits](reference.md#limits) and [checkpoint](../netlab_sim/_runtime/checkpoint.py).
 - **Publishing trigger instructions.** When preparing the release guide, explain that the workflow publishes
-  on a published GitHub release and can be dispatched manually to Test PyPI.
+  on a published GitHub release and can be dispatched manually to Test PyPI. Explain the distinction
+  between creating a tag and publishing its release.
   [Publish workflow](../.github/workflows/publish.yml).
