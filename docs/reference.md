@@ -982,6 +982,9 @@ each intermediate router. A router lists a continuation in its table only
 when its binding SID and segment list are both installed. Its adjacency can
 return before that list, so an ordinary adjacency segment and a binding
 continuation at the same router can have different outcomes.
+The controller rechecks which continuations are needed when a head restarts
+or finishes updating its table, including when a pending plan was replaced by
+the plan already installed.
 
 The `cause` of a `failed` or `repaired` event names its source. A case failure
 has `{kind: case, failure: cut}`. A random failure process has `{kind: process}`.

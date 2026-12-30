@@ -716,7 +716,9 @@ class TunnelControl:
                 new = self.configured.get(head, ())
                 removed = tuple(tunnel for tunnel in old if tunnel not in new)
                 added = tuple(tunnel for tunnel in new if tunnel not in old)
-                if removed and self.joints:
+                # A superseded plan may have needed bindings without ever
+                # changing the installed group.
+                if self.joints:
                     self._joints_dirty = True
                 work.removed.extend(removed)
                 work.added.extend(added)
@@ -941,7 +943,8 @@ class TunnelControl:
             or router in self._returned_heads
         ):
             self._returned_heads[router] = self.model.offset(self.sim.env.now)
-        if self.joints and (router in self.installed or router in self.configured):
+        # A plan waiting for its binding may be the only reference to it.
+        if self.joints:
             self._joints_dirty = True
         for groups in (self.planned, self.installed, self.wanted, self.given):
             groups.pop(router, None)

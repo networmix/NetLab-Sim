@@ -601,6 +601,82 @@ def test_the_second_list_goes_when_nothing_needs_it():
     assert volumes(run)['gold'] == 40 * 31100
 
 
+@pytest.mark.parametrize('restart_head', [True, False], ids=['restart', 'old-plan'])
+def test_unused_continuations_are_withdrawn(restart_head):
+    upper = ['S', *(f'M{i}' for i in range(1, 8)), 'D']
+    lower = ['S', *(f'K{i}' for i in range(1, 8)), 'D']
+    links = {
+        f'{near} {far}': 400
+        for nodes in (upper, lower)
+        for near, far in zip(nodes[:-1], nodes[1:], strict=True)
+    }
+    if not restart_head:
+        links['K1 M1'] = 400
+    doc = network(
+        links,
+        {'d': ('S', 'D', 4)},
+        fib={None: 3, 'K6': 40} if restart_head else {None: 3, 'S': 40},
+        controller_phase=1,
+    )
+    doc['domains']['wan']['meshes']['gold']['count'] = 1
+    if restart_head:
+        outages(doc, ('K3-K4', 52, None))
+        doc['failures']['off'] = {'nodes': 'S', 'effect': 'down'}
+        doc['questions']['loss']['outages'].extend(
+            {'failures': 'off', 'start': start, 'end': end}
+            for start, end in ((20, 30), (50, 60))
+        )
+    else:
+        outages(doc, ('K1-M1', 10, 25))
+
+    class ChangingController(Controller):
+        def __call__(self, request):
+            if not self.asked:
+                paths = (upper,)
+            elif restart_head:
+                # The second restart cancels the plan waiting for the lower list.
+                paths = (lower,) if request.time < 55 else ()
+            else:
+                # The lower path is superseded before the head installs it.
+                paths = (lower,) if 15 < request.time < 30 else (upper,)
+            self.paths = {('gold', 'S', 'D'): tuple(' '.join(nodes) for nodes in paths)}
+            return super().__call__(request)
+
+    model = n.build_model(doc)
+    request = n.ask(model, 'loss')
+    controller = ChangingController(model, count={'gold': 1})
+    result = frontend.run(
+        request,
+        controller=controller,
+        outputs=frontend.Outputs(recovery=True, delivery=True),
+    )
+    (study,) = n.attach(model, request, result).studies
+    run = study.runs[-1]
+    recovery = run.recovery
+    assert recovery is not None
+    assert run.run['status'] == 'converged'
+
+    def installed_continuations(node):
+        return [
+            route.get('tunnel_continuations', ())
+            for table in (*recovery['initial'], *recovery['changes'])
+            if table['node'] == node
+            for route in table['routes']
+            if route['destination'] == node and 'mesh' not in route
+        ]
+
+    lower_continuations = installed_continuations('K6')
+    assert lower_continuations[-1] == ()
+    upper_continuations = installed_continuations('M6')
+    assert upper_continuations[0]
+    if restart_head:
+        assert upper_continuations[-1] == ()
+    else:
+        assert any(lower_continuations)
+        assert upper_continuations[-1] == upper_continuations[0]
+        assert volumes(run) == {'d': 0}
+
+
 def test_recovery_records_a_missing_continuation_after_its_router_restarts(monkeypatch):
     nodes = ['S', *(f'M{i}' for i in range(1, 8)), 'D']
     doc = network(
@@ -656,7 +732,7 @@ def test_recovery_records_a_missing_continuation_after_its_router_restarts(monke
         control.sim.timeline.on_record.append(locate_loss)
 
     monkeypatch.setattr(_tunnels.TunnelControl, 'start', start)
-    run, _ = ask(
+    run, controller = ask(
         doc,
         {('gold', 'S', 'D'): (' '.join(nodes),), ('gold', 'M5', 'D'): ('M5 M6 M7 D',)},
         {'gold': 1},
@@ -698,8 +774,14 @@ def test_recovery_records_a_missing_continuation_after_its_router_restarts(monke
     assert loss_nodes == {'M6'}
     # The packets are lost where they come in, at the router that lacks the part.
     (series,) = run.loads
-    (lost,) = [loss for loss in series.loss if loss.cause == 'no_route']
-    assert lost.in_ is not None
+    (lost,) = [
+        loss
+        for loss in series.loss
+        if loss.cause == 'no_route' and loss.in_ is not None
+    ]
+    (roster,) = controller.study.scopes
+    direction = roster.directions[lost.in_]
+    assert (direction.link, direction.from_, direction.to) == ('M5-M6', 'M5', 'M6')
     assert [(i.start, i.end, i.value) for i in lost.intervals] == [(25, 32, 4)]
 
 
