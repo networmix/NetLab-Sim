@@ -527,6 +527,65 @@ def test_a_simultaneous_drop_does_not_arm_detection():
     )
 
 
+@pytest.mark.parametrize('other', ['none', 'overlap', 'touching', 'repair'])
+def test_work_origin_ignores_outages_without_a_transition(other):
+    from tests.adapters.test_tunnel_questions import ask, network, outages
+
+    doc = network(
+        {'E Em': 40, 'Em E2': 40, 'E En': 40, 'En E2': 40},
+        {'e': ('E', 'E2', 10)},
+        metrics={'E En': 3, 'En E2': 3},
+        fib=3,
+        horizon=200,
+        controller_phase=20,
+    )
+    doc['domains']['wan'].update(spf_delay=1)
+    doc['domains']['wan']['forwarding']['routing'] = 'open_r'
+    for node in doc['network']['nodes'].values():
+        node.update(detection_time=1, local_repair=False)
+    if other in ('overlap', 'touching'):
+        outages(doc, ('Em-E2', 3, 20), ('Em-E2', 3 if other == 'overlap' else 20, 140))
+    else:
+        outages(doc, ('Em-E2', 3, 140))
+    if other == 'repair':
+        doc['failures']['spare'] = {'links': 'En-E2', 'effect': 'down'}
+        doc['questions']['loss']['outages'].append(
+            {'failures': 'spare', 'start': 8, 'end': 20}
+        )
+    doc['maintenance'] = {
+        'job': {
+            'select': {'nodes': 'Em'},
+            'duration': 120,
+            'phases': [{'effect': 'down'}],
+            'windows': [{'start': 20, 'end': 190}],
+        },
+    }
+    doc['questions']['loss']['maintenance'] = ['job']
+    timed, _ = ask(
+        doc,
+        {('gold', 'E', 'E2'): ('E Em E2', 'E En E2')},
+        {'gold': 1},
+        outputs=Outputs(recovery=True, delivery=True),
+    )
+    if other != 'repair':
+        assert timed.loss[0]['volume'] == 220
+    (change,) = (
+        row
+        for row in timed.recovery['changes']
+        if row['node'] == 'Em' and row['instant'] == 21
+    )
+    if other == 'repair':
+        assert change['cause'] == 'unknown'
+    else:
+        (work,) = (
+            index
+            for index, event in enumerate(timed.events)
+            if event['kind'] == 'task_start'
+        )
+        assert change['event'] == work
+        assert timed.recovery['steps'][change['step']]['event'] == work
+
+
 def test_recovery_rejects_empty_work_as_cause_even_when_its_batch_changed():
     doc = model_document(
         ('A-B', 'B-C', 'C-A'),

@@ -1891,7 +1891,52 @@ class Schedule:
     def _fault_sources(
         self, start: int, before: nm.EffectiveTimeCase, *, carrier_only: bool = False
     ) -> dict[object, Cause]:
-        """Bind newly reported physical faults to their actual router ports."""
+        """Bind changes of router and port inputs to the faults that caused them."""
+        touched = (
+            self._operation_carriers(before, self.case)
+            if carrier_only
+            else self._operation_entities(before, self.case)
+        )
+        if not touched:
+            return {}
+        reference = self.model.request.model.links.reference
+        old, new = before.failures, self.case.failures
+        direct: dict[tuple[str, tuple], bool] = {}
+        for (
+            effect,
+            prior_nodes,
+            next_nodes,
+            prior_links,
+            next_links,
+            prior_edges,
+            next_edges,
+        ) in (
+            ('down', old.nodes, new.nodes, old.links, new.links, old.edges, new.edges),
+            (
+                'drop',
+                old.drop_nodes,
+                new.drop_nodes,
+                old.drop_links,
+                new.drop_links,
+                old.drop_edges,
+                new.drop_edges,
+            ),
+        ):
+            next_nodes, next_links, next_edges = map(
+                set, (next_nodes, next_links, next_edges)
+            )
+            for row in set(prior_nodes) ^ next_nodes:
+                direct[effect, (('node', self.model.nodes[row]),)] = row in next_nodes
+            for row in set(prior_links) ^ next_links:
+                direct[effect, tuple(sorted(reference(row).items()))] = (
+                    row in next_links
+                )
+            for row, sender in set(prior_edges) ^ next_edges:
+                direct[effect, tuple(sorted(reference(row, sender).items()))] = (
+                    row,
+                    sender,
+                ) in next_edges
+        reported = set()
         by_element: dict[tuple[tuple[str, str | tuple[str, str]], ...], list[int]] = {}
         wire_effects: dict[int, set[int]] = defaultdict(set)
         whole_wires: dict[int, set[int]] = defaultdict(set)
@@ -1900,18 +1945,25 @@ class Schedule:
         for index, event in enumerate(self.events[start:], start):
             if event.kind in ('failed', 'repaired', 'outage_start', 'outage_end'):
                 element = cast(dict[str, str | tuple[str, str]], event.element)
+                authored = event.kind in ('outage_start', 'outage_end')
                 cause = (
                     cast(dict, cast(dict, event.cause)['cause'])
-                    if event.kind.startswith('outage_')
+                    if authored
                     else {'element': element, 'effect': 'down', 'failure': event.cause}
                 )
+                key = tuple(sorted(element.items()))
+                starting = event.kind in ('failed', 'outage_start')
+                if authored and ('node' in element or 'link' in element):
+                    transition = cause['effect'], key
+                    if direct.get(transition) != starting or transition in reported:
+                        continue
+                    # Several rows covering one transition share its first event.
+                    reported.add(transition)
                 if not carrier_only or cause['effect'] == 'down':
-                    by_element.setdefault(tuple(sorted(element.items())), []).append(
-                        index
-                    )
+                    by_element.setdefault(key, []).append(index)
                 if cause['effect'] != 'down':
                     continue
-                if event.kind in ('failed', 'outage_start'):
+                if starting:
                     losses.add(index)
                 else:
                     repairs.add(index)
@@ -1928,7 +1980,6 @@ class Schedule:
                                 whole_wires[row].add(index)
                         for node in choice.action.node_rows:
                             node_effects[node].add(index)
-        reference = self.model.request.model.links.reference
         sources: dict[object, Cause] = {}
         down_nodes, down_wires = (
             set(self.case.failures.nodes),
@@ -1943,8 +1994,9 @@ class Schedule:
             candidates = node_events[node] = set(events) or node_effects.get(
                 node, set()
             )
-            if candidates:
-                sources[self.model.device_names[node]] = Cause(
+            name = self.model.device_names[node]
+            if candidates and name in touched:
+                sources[name] = Cause(
                     event=next(iter(candidates)) if len(candidates) == 1 else None
                 )
         for row, wire in self.model.wires.items():
@@ -1958,6 +2010,9 @@ class Schedule:
             physical = wire_effects.get(row, set())
             cut = (wire_events | whole_wires.get(row, set())) & losses
             for node, peer in ((wire.a, wire.b), (wire.b, wire.a)):
+                key = self.model.device_names[node], wire.port
+                if key not in touched:
+                    continue
                 own_events, peer_events = node_events[node], node_events[peer]
                 candidates = wire_events | physical | peer_events | own_events
                 # The carrier samples the physical wire before the peer's
@@ -1976,7 +2031,7 @@ class Schedule:
                     observed = candidates
                 else:
                     continue
-                sources[self.model.device_names[node], wire.port] = Cause(
+                sources[key] = Cause(
                     event=next(iter(observed)) if len(observed) == 1 else None
                 )
         return sources
@@ -2008,7 +2063,9 @@ class Schedule:
         if finished:
             diff = self.model.case_change(before, self.case)
         if steps is not None and (batch.faults or end_sources or end_carriers):
-            sources = self._fault_sources(first_fault, before) if batch.faults else {}
+            sources = (
+                self._fault_sources(first_fault, after_ends) if batch.faults else {}
+            )
             for key, cause in end_sources.items():
                 sources[key] = Cause() if key in sources else cause
             carriers = None

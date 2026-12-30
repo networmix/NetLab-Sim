@@ -973,6 +973,10 @@ through further observations of the same loss. A router returning to an
 already failed link can first observe the loss at its own restart. Forwarding
 tables include local delivery and the ability to end a tunnel as they are
 withdrawn and reinstalled.
+An outage boundary that leaves the input unchanged does not start a new
+recovery step. When several outage events report the same node or link
+transition together, the trace uses its first event. Simultaneous transitions
+that the trace cannot distinguish give the step an `unknown` cause.
 
 `Outputs(tables_at=(0, 60))` records the installed forwarding tables at these
 offsets in model time units, after all events of that instant. Offsets must be
