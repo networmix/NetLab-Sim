@@ -1309,6 +1309,49 @@ def test_a_cycle_consumes_a_head_return_while_the_destination_is_down():
     ]
 
 
+def test_the_newest_answer_owns_every_policy_in_the_same_fib_write():
+    links = {
+        'A Am': 40,
+        'Am A2': 40,
+        'A An': 40,
+        'An A2': 40,
+        'A2 B': 40,
+        'B Bm': 40,
+        'Bm B2': 40,
+        'B Bn': 40,
+        'Bn B2': 40,
+    }
+    doc = network(
+        links,
+        {'a': ('A', 'A2', 10), 'b': ('A', 'B2', 10)},
+        fib={None: 0, 'A': 45, 'Am': 45, 'An': 45, 'A2': 45},
+        controller_phase=20,
+        horizon=200,
+    )
+    domain = doc['domains']['wan']
+    domain['spf_delay'] = 0
+    domain['meshes']['gold']['count'] = 1
+    for node in doc['network']['nodes'].values():
+        node.update(detection_time=1, local_repair=False)
+    for link in doc['network']['links'].values():
+        link['delay'] = 0
+    outages(doc, ('Am-A2', 0, None), ('Bm-B2', 21, None))
+    paths = {
+        ('gold', 'A', 'A2'): ('A Am A2', 'A An A2'),
+        ('gold', 'A', 'B2'): ('A Am A2 B Bm B2', 'A An A2 B Bm B2', 'A An A2 B Bn B2'),
+    }
+    run, _ = ask(doc, paths, {'gold': 1}, outputs=frontend.Outputs(recovery=True))
+    assert recorded_installs(run) == [
+        (
+            'A',
+            46,
+            {'cycle': 2, 'read': 40, 'ready': 42, 'events': {'first': 0, 'last': 21}},
+        )
+    ]
+    (change,) = [row for row in run.recovery['changes'] if 'controller' in row]
+    assert {route['destination'] for route in change['routes']} == {'A2', 'B2'}
+
+
 def test_a_different_replacement_path_keeps_the_cause_of_the_unwritten_path():
     doc = network(
         DIAMOND | {'A K': 40, 'K D': 40},

@@ -498,7 +498,9 @@ it. When a controller installation changes a route, its `controller` gives the
 cycle number, the read and the moment the answer was ready. This also applies
 when the installed policy changes on a disabled head. A head can take the
 answer into a table already being written, so the interval from ready to
-installed can be shorter than `fib_update_time`.
+installed can be shorter than `fib_update_time`. Pending policies installed in
+the same write use the newest answer given to the head, with the earliest
+relevant event carried over from superseded answers.
 
 **Limits.** Meshes and the forwarding beside them need `admission: none`. A
 question can use up to 63 meshes, and their heads must have `switchover: false`.

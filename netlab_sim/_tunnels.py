@@ -808,9 +808,11 @@ class TunnelControl:
         old, new = paths
         pending = self._pending_answers.setdefault(head, {})
         fib = self._head_fib(head)
-        for key in old.keys() | new.keys():
+        # A new answer takes over the whole pending write, including policies
+        # that it keeps from an earlier answer.
+        for key in old.keys() | new.keys() | pending.keys():
             expected = new.get(key)
-            if expected != old.get(key):
+            if expected != old.get(key) or key in pending:
                 program = fib.policy_programs.get(key) if fib is not None else None
                 if expected == _policy_paths(program):
                     pending.pop(key, None)
