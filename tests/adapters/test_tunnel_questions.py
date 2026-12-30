@@ -915,6 +915,41 @@ def test_recovery_keeps_a_restarted_heads_retained_tunnel_until_withdrawal():
     assert route_at(33).get('tunnels', ()) == ()
 
 
+def test_recovery_tracks_policy_withdrawal_while_the_head_is_off():
+    nodes = [f'A{i}' for i in range(15)]
+    doc = network(
+        {f'{a} {b}': 100 for a, b in zip(nodes[:-1], nodes[1:], strict=True)},
+        {'d': ('A0', 'A14', 20)},
+        fib={None: 1, 'A0': 30},
+        horizon=145,
+        controller_phase=5,
+    )
+    domain = doc['domains']['wan']
+    domain.update(controller_period=65, controller_delay=3)
+    domain['forwarding']['routing'] = 'open_r'
+    domain['meshes']['gold']['count'] = 1
+    for node in doc['network']['nodes'].values():
+        node['detection_time'] = 1
+    doc['failures'] = {'off': {'nodes': 'A0', 'effect': 'down'}}
+    doc['questions']['loss']['outages'] = [{'failures': 'off', 'start': 2, 'end': 15}]
+    run, _ = ask(
+        doc,
+        {('gold', 'A0', 'A14'): (' '.join(nodes),)},
+        {'gold': 1},
+        outputs=frontend.Outputs(recovery=True, delivery=True, loads=True),
+    )
+    assert [row['instant'] for row in events(run, 'tunnels_installed')] == [8]
+    for instant, available in [(7, True), (8, False), (14, False), (15, False)]:
+        route = [
+            route
+            for table in (*run.recovery['initial'], *run.recovery['changes'])
+            if table['node'] == 'A0' and table.get('instant', 0) <= instant
+            for route in table['routes']
+            if route['destination'] == 'A14' and 'mesh' in route
+        ][-1]
+        assert bool(route.get('tunnels')) == available, instant
+
+
 @pytest.mark.parametrize('length', [7, 8, 14])
 @pytest.mark.parametrize('record', [False, True])
 def test_withdraw_the_head_before_its_binding_sids(length, record, monkeypatch):

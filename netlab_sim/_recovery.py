@@ -46,6 +46,7 @@ from netlab_sim._tunnels import ControllerAnswer
 from netlab_sim.bgp import route_order
 
 if TYPE_CHECKING:
+    from netlab_sim._model.state import StateDelta
     from netlab_sim._tunnels import TunnelControl
 
 _WAITS = {
@@ -162,6 +163,8 @@ class Recovery:
             for node in model.router_rows
         ]
         sim.timeline.on_record.append(self._record)
+        if tunnels is not None:
+            sim.network.on_delta.append(self._policies_changed)
 
     def _plain_targets(self, node: int) -> Iterator[_Target]:
         yield from self.targets
@@ -318,11 +321,28 @@ class Recovery:
             if isinstance(event, (FibEvent, InterfaceOperEvent, LagEvent))
         }
         for node in sorted(nodes):
-            step = self.steps.here(self.model.device_names[node])
-            if node in self.meshed:
-                self.woken[node] = step
-            if changed := self._read(node, self._plain_targets(node)):
-                self.changes.append((record.time, node, step, changed))
+            self._update(record.time, node)
+
+    def _policies_changed(
+        self, time: SimTime, _origin: object, delta: StateDelta
+    ) -> None:
+        """An installed policy can change while all FIB prefixes stay the same."""
+        for name in delta.devices().changed:
+            old = delta.old.devices[name].fibs.get(AddressFamily.IPV6)
+            new = delta.new.devices[name].fibs.get(AddressFamily.IPV6)
+            if old is new:
+                continue
+            before = old.policy_programs if old is not None else ()
+            after = new.policy_programs if new is not None else ()
+            if before != after:
+                self._update(time, self.model.node_rows[name])
+
+    def _update(self, time: SimTime, node: int) -> None:
+        step = self.steps.here(self.model.device_names[node])
+        if node in self.meshed:
+            self.woken[node] = step
+        if changed := self._read(node, self._plain_targets(node)):
+            self.changes.append((time, node, step, changed))
 
     def settled(self) -> None:
         """Look at mesh tables after any installations at this instant."""
