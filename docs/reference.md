@@ -22,7 +22,7 @@ optional arguments are:
 
 | Argument | Meaning |
 | --- | --- |
-| `outputs` | [Delivery, forwarding-table captures, fullest directions and routing recovery](#numbers-and-forwarding-captures), and [link load series](#direction-load-series) |
+| `outputs` | [Delivery, fullest directions and forwarding-table captures](#numbers-and-forwarding-captures), the [steps of the recovery](#steps-of-the-recovery) and [link load series](#direction-load-series) |
 | `gate` | The callback that answers the [static questions of a maintenance gate](#answering-a-gate) |
 | `controller` | The callback that places the [tunnels of a mesh](#tunnels-and-their-controller) |
 | `repeatable_controller` | Whether the controller's answer [depends only on topology and offers](#tunnels-and-their-controller). `False` by default |
@@ -31,8 +31,8 @@ optional arguments are:
 `netlab_sim.frontend.check_request(request, *, gate=None, controller=None,
 repeatable_controller=False)` checks a bound time question before it is saved or
 run for measurements. It advances the same events as `run` so it can report a
-refusal caused by transient forwarding. It returns `None` on success. Use `run` to get
-measurements, including whether forwarding settled within the horizon.
+refusal caused by transient forwarding. It returns `None` on success. Use `run`
+to get measurements, including whether forwarding settled within the horizon.
 
 One refused run refuses the whole question. Once the failure at time zero has
 begun, `run` and `check_request` use `RunRefused`, a subclass of
@@ -50,39 +50,37 @@ Consecutive runs with the same initial offers can share the settled start,
 including the protocol state of built-in Open/R and BGP agents. A run with
 pending work at the end of preparation settles independently of other runs.
 
+Sim counts traffic in whole units of `units.resolution`, which must be written
+as a power of two, such as 1 or 0.5. An offer rounds up to whole units and the
+capacity of a link rounds down: at resolution 1 a link of 2.5 carries 2. A link
+whose positive capacity comes to less than one unit, for example after some of
+its circuits have failed, is refused with the rule `range`. So are a capacity
+and a sum of all offers of more than 2^53 units, for which a larger
+`units.resolution` is needed.
+
 ### Calculating ranges of runs
 
-`netlab_sim.frontend.TimeRuns(request, **options)` accepts the same options as
-`run`. Use `count` for the total number of runs across all studies. The half-open
-bounds of `run_range(start, stop)` index that sequence in study order.
+The runs of a question can be calculated in parts, for example in several
+processes. `netlab_sim.frontend.TimeRuns(request, **options)` accepts the same
+options as `run`. Its `count` is the number of runs in all studies together, in
+study order, and `run_range(start, stop)` calculates those from `start` up to
+but not including `stop`.
 
-Workers can prepare their own `TimeRuns` from the same bound inputs and solver
-options. This includes any earlier results used to bind the request and all
-dependencies of the gate and controller. A callback used by independent
-workers must give the same answer for the same input. A worker can keep its
-`TimeRuns` and callbacks across successive ranges to retain the local warm
-start and caches. `RunRange.seconds` gives the elapsed seconds for each run,
-including any warm-up that run needed. It excludes preparing the question,
-transferring the range and assembling the answer.
+Each process prepares its own `TimeRuns` from the same request and options. If
+it keeps that object and its callbacks for several ranges, it also keeps the
+settled start and its caches. When a range is assembled, Sim checks that it
+belongs to the same model, question and solver settings. It cannot check the
+rest, so the caller has to use the same source files, earlier answers, gate and
+controller for all ranges, and callbacks that give the same answer for the same
+input.
 
-The range key compares the bound model and solver settings only. The caller
-must separately ensure that the source files and source locations, answers
-supplied from outside the request, gate, and controller match for all ranges.
-
-Pass the ranges to `TimeRuns.assemble(ranges)` on the instance with the
-receiving request. It joins them in index order and gives one result for
-`netlab_model.attach`. Each index must be covered once. If a range returns
-`refused`, assembly raises the first refusal once the earlier indices are
-covered. Each run has its own event budget. The question has one load size
-limit and the diagnostic names the first crossing in run order.
-
-Sim counts traffic in whole units of `units.resolution`, which must be written
-as a positive number. An offer rounds up to whole units and the capacity of a
-link rounds down: at resolution 1 a link of 2.5 carries 2. A link whose positive
-capacity comes to less than one unit, for example after some of its circuits
-have failed, is refused with the rule `range`. So are a capacity and a sum of
-all offers of more than 2^53 units, for which a larger `units.resolution` is
-needed.
+`TimeRuns.assemble(ranges)` joins the ranges into one result for
+`netlab_model.attach`. They must cover every run once. If a range was `refused`,
+`assemble` raises the first refusal in run order, and the runs after it are not
+needed. The event budget applies to each run and the [size limit of load
+series](#direction-load-series) to the whole question. `RunRange.seconds` gives
+the elapsed time of each run with any warm-up it needed, without the
+preparation of the question, the transfer of the range and the assembly.
 
 ### From a failure to new forwarding
 
@@ -191,8 +189,8 @@ domains:
 ```
 
 `decision_delay` and the AS numbers belong to BGP and are omitted for Open/R
-alone. Every link needs capacity and a positive `delay` in both directions,
-because the delay determines when a routing message arrives.
+alone. Every link needs capacity and a positive `delay` in both directions. The
+delay determines when a routing message arrives.
 
 Each router calculates routes from its own link-state database. A link is used
 when both ends advertise each other on it, and it costs the larger of the two
@@ -263,11 +261,11 @@ The domain needs `decision_delay`, the time from noticing a change to the new
 BGP table and the updates that report it, and `spf_delay` if it has links inside
 an AS. For comparison, BGP++ batches changes for 200 ms by default. Every link
 needs a positive `delay`, which is the time a routing message takes in that
-direction; user traffic is not delayed by it. Give the links that BGP and its
-IGP run over capacity in both directions. Sim refuses one-way links under
-both IGPs. For a carrier outage, select the whole link with `effect: down`.
-Use a directional `effect: drop` to lose user traffic in one direction while
-routing messages still pass.
+direction; user traffic is not delayed by it. Every link also needs capacity in
+both directions, whichever IGP the domain uses. A carrier fails for both
+directions at once, so `effect: down` on one of them is refused. To lose user
+traffic in one direction while routing messages still pass, use `effect: drop`
+on that direction.
 
 The following fabric has one AS per leaf and one for both spines:
 
@@ -318,19 +316,19 @@ has moved its traffic to S2 before S1 goes off.
 external peer, then the nearest next hop by IGP cost. It ignores paths that
 contain its own AS number more than `allowas_in` times, which is 0 unless the
 model says otherwise. Every occurrence counts, also those that a drain adds, and
-the limit is the same for external and internal peers. With `multipath`, the default, traffic uses all paths
-that are still equal, even through different ASes; otherwise it uses one of
-them, over all equal IGP paths to its next hop.
+the limit is the same for external and internal peers. With `multipath`, the
+default, traffic uses all paths that are still equal, even through different
+ASes; otherwise it uses one of them, over all equal IGP paths to its next hop.
 
 **Advertisement.** A router advertises only its best path, and a path learned
 from an internal peer is not passed to another internal peer. A router with
 `ebgp_export: own` announces to external peers only paths that are empty before
 it adds its own number, which lead to the addresses of its own AS, and to
-internal peers the same as any other. If several paths
-are equal, one that has not been lengthened by a drain inside the AS comes
-first, then the one with the lower AS numbers, compared from left to right, and
-then the one from the peer listed first: external peers before internal ones,
-each in the order of the routers.
+internal peers the same as any other. If several paths are equal, one that has
+not been lengthened by a drain inside the AS comes first, then the one with the
+lower AS numbers, compared from left to right, and then the one from the peer
+listed first: external peers before internal ones, each in the order of the
+routers.
 
 **Next hops.** The next hop of an internal path is the loopback of the router
 where traffic leaves the AS, and it is followed through the IGP. When the IGP
@@ -354,9 +352,9 @@ the port is up again by the time the router acts. The peer is told as soon as
 the port is up, and a new session starts with the whole table. If an internal
 session loses its path, the session and its messages wait for a new one. If it
 loses only one direction, the router that still has a path to its peer goes on
-using the routes that it heard before. During a long forwarding-table rebuild,
-the session can outlive the time a router would usually wait for a BGP message.
-Sim uses path and port changes and does not model a BGP Hold Time.
+using the routes that it heard before. There is no BGP Hold Time, so a session
+without a path never expires, however long the IGP and the forwarding tables
+take to restore one.
 
 **Drains.** A soft drain lengthens paths by `as_path_prepend` copies of an AS
 number. External peers see additional copies of the router's own number.
@@ -364,21 +362,24 @@ Internal peers see a reserved number, which no router of the model uses. The
 drained router's own choice of paths does not change. Drains of a router and of
 its link add up.
 
-BGP opens its sessions and settles during the 3600 s before time zero,
-separately for every run. If a decision, an installation or a message is still
-pending at zero, the run reports `incomplete_baseline`. After zero, a run
-converges only when no message is on its way.
+BGP opens its sessions and settles during the 3600 s before time zero. If a
+decision, an installation or a message is still pending at zero, the run reports
+`incomplete_baseline`. After zero, a run converges only when no message is on
+its way.
 
 Apart from `ebgp_export` and `allowas_in` there is no routing policy. All paths
-have the same LOCAL_PREF, and an AS carries transit traffic by default. Hold, connect-retry
-and advertisement timers, MED, ORIGIN, communities, route reflection and IPv6
-prefixes are not modelled.
+have the same LOCAL_PREF, and an AS carries transit traffic by default. Hold,
+connect-retry and advertisement timers, MED, ORIGIN, communities, route
+reflection and IPv6 prefixes are not modelled.
 
 **Without a clock.** NetGraph answers a placement or a scale question about the
 same domain with the state in which such a run settles, using the [shared
-rules](#shared-bgp-rules) and no timers. For changes supported by Sim, this is
-the result after convergence. Ask a time question for the loss during the
-transition.
+rules](#shared-bgp-rules) and no timers. It gives no result for a case that can
+settle in different states after different events, and none if the losses on
+full links do not settle; see [settled
+BGP](https://github.com/networmix/NetLab-Model/blob/v0.5.0/docs/language.md#settled-bgp).
+A time question answers for one order of events and also gives the loss during
+the transition.
 
 ### Tunnels and their controller
 
@@ -418,17 +419,18 @@ that remembers its choice can start each run afresh at `cycle` 0. If the answer
 depends only on `topology` and `offers`, and not on `cycle`, `time` or earlier
 calls, pass `repeatable_controller=True`. Consecutive runs whose demands offer
 the same at time zero can then start from one settled network, and the callback
-is asked for its healthy tunnels once for that starting network. The caller is
-responsible for making the callback repeatable. A
-callback that remembers earlier calls can make the loss of one failure depend
-on the failures studied before it. The controller of `netlab run` is repeatable.
+is asked for its healthy tunnels once for that starting network. Sim cannot
+check this promise: with a callback that remembers earlier calls, the loss of
+one failure can depend on the failures studied before it. The controller of
+`netlab run` is repeatable.
 
 **How traffic is divided.** All units that enter the group of a mesh towards a
 tail form one sequence in demand and leaf order, and take the LSPs in use in
-turn, in the order of their numbers. On a full link the LSPs of a demand leaf share
-what that leaf may pass, and on a tie the lower number goes first. LSPs of different
-heads share it apart, also if they have the same number and tail and go on by the same
-links. This is the rule of a placement too, so a settled run gives its rates.
+turn, in the order of their numbers. On a full link the LSPs of a demand leaf
+share what that leaf may pass, and on a tie the lower number goes first. LSPs of
+different heads each count separately there, even if they have the same number
+and tail and continue over the same links. A placement divides traffic by the
+same rule, so a settled run gives its rates.
 
 With `shortest_paths` the topology contains the links inside the AS that neither
 end has detected as down, with the metric that each end advertises and the
@@ -456,8 +458,9 @@ names the tail, and the mesh of the demand then selects the group of tunnels to
 that tail. For this, every router has a second loopback in the IGP. Under BGP it
 is the next hop of the prefixes of meshed demands, while other prefixes use the
 first loopback. Under BGP a mesh has groups between every two routers of an AS
-that have an external peer or are an end of one of its demands. Under
-`shortest_paths` and `open_r` it has them between the ends of each demand.
+that have an external peer or are an end of one of its demands, unless no link
+of the AS joins the parts in which they are. Under `shortest_paths` and `open_r`
+it has them between the ends of each demand.
 
 **Who notices a failure.**
 
@@ -478,10 +481,9 @@ If the first link had failed, with a `detection_time` of 20 ms and
 A segment list holds six links. A longer path continues from a binding SID on
 the router after the sixth link. That router installs its part first, after a
 pending route calculation if there is one, and the head follows, so its new
-groups take one more `fib_update_time`. Other heads do not wait.
-On withdrawal, the controller keeps each binding SID until every head that
-uses it has replaced its installed list, including any list a returning head
-still has in its forwarding table.
+groups take one more `fib_update_time`. Other heads do not wait. The controller
+withdraws a binding SID only when no head has a list with it in its forwarding
+table any more, including a head that returns after an outage with an old table.
 
 **In the results.** The run record has
 `controller: {period, delay, phase, mode}`, where `mode` tells how the phase was
@@ -492,22 +494,16 @@ the tunnels that the cycle `removed` and `added`. The event of a later cycle can
 come first if it changes only faster routers, and a cycle without changes has
 none. A run does not converge while the controller has yet to read a change.
 
-Recovery output reads tunnel routes from the installed policy programs at each
-head. A withdrawn tunnel remains in the walk while the head's FIB can still use
-it. When a controller installation changes a route, its `controller` gives the
-cycle number, the read and the moment the answer was ready. This also applies
-when the installed policy changes on a disabled head. A head can take the
-answer into a table already being written, so the interval from ready to
-installed can be shorter than `fib_update_time`. Pending policies installed in
-the same write use the newest answer given to the head, with the earliest
-relevant event carried over from superseded answers.
+With [`Outputs(recovery=True)`](#steps-of-the-recovery) the record also says
+which cycle of the controller each new table of a head comes from.
 
 **Limits.** Meshes and the forwarding beside them need `admission: none`. A
 question can use up to 63 meshes, and their heads must have `switchover: false`.
 Maintenance beside a mesh needs Open/R as the IGP. The work can leave its target
 in service, take it down or drain it softly with a `metric`, under BGP also with
-`as_path_prepend`. The controller keeps its schedule during maintenance. A forwarding table cannot describe
-tunnels, so a capture reports `unsupported_capture_action`.
+`as_path_prepend`. The controller keeps its schedule during maintenance. A
+forwarding table cannot describe tunnels, so a capture reports
+`unsupported_capture_action`.
 
 ### Traffic accounting
 
@@ -518,12 +514,11 @@ When a link cannot carry everything, leaves with a lower priority number are
 served first. Among leaves of one priority, each unit of capacity goes to the
 leaf with the greatest ratio of arriving traffic to one plus the units it has
 already been given. Offers of 4 and 12 on a link of 12 thus pass 3 and 9 at
-resolution 1. Each pair of a `pairwise` demand competes as a separate leaf.
-The units of a leaf are divided by the same rule among its
-sources and then among the ways its traffic arrives, where each tunnel counts
-separately. If traffic crosses a link again later on its path, the first
-crossing is served first. The rule also divides traffic among the next hops of a
-group, using their weights.
+resolution 1. Each pair of a `pairwise` demand competes as a separate leaf. The
+units of a leaf are divided by the same rule among the ways its traffic arrives,
+where each tunnel counts separately. If traffic crosses a link again later on
+its path, the first crossing is served first. The rule also divides traffic
+among the next hops of a group, using their weights.
 
 Exact ties between leaves go by demand address, then leaf number. Next hops
 are compared by the name of the next router, and tunnels by the first
@@ -542,17 +537,19 @@ of the demand continue. A router recognizes traffic by what it looks up. Traffic
 that arrived in a tunnel ending at the router and comes back outside a tunnel is
 therefore in a loop, and so is traffic that returns to the head of its tunnel. A
 router in the middle of a tunnel has not looked at the packet inside and does
-not recognize it. Traffic that meets before entering a cyclic group, including LSPs
-that end at the same router, splits as one flow there, with exact ties decided by
-next-hop order. Inside the group, the weights split each arriving history in whole
-units. A full direction can leave the forwarding of those units ambiguous. Sim
-then refuses the question and names the router and the demand.
+not recognize it.
 
-Links can lose traffic for each other in a ring. Sim settles them in the order of
-a placement question: links without such a ring one after another along the
+A router outside a loop splits all traffic of a leaf together, from whichever
+links and LSPs it arrives. Inside a loop, it splits the traffic that arrives by
+each path separately, in whole units and by the same weights. If a link there is
+full, it can be ambiguous which of these units it passes and so where they are
+lost. Sim then refuses the question and names the router and the demand.
+
+Links can lose traffic for each other in a ring. Sim settles them in the order
+of a placement question: links without such a ring one after another along the
 traffic, and the links of a ring together, in rounds that start from nothing
-carried. If traffic that is in a loop crosses links of a ring there, the rounds of
-that ring start from all that arrives. Other rings are not affected. If the
+carried. If traffic that is in a loop crosses links of a ring there, the rounds
+of that ring start from all that arrives. Other rings are not affected. If the
 rounds do not settle, before time zero or later, Sim refuses the question and
 names the moment, the priority, the demands and the links. See [sharing within a
 priority](https://github.com/networmix/NetLab-Model/blob/v0.5.0/docs/language.md#sharing-within-a-priority).
@@ -733,13 +730,13 @@ happened, since that task may be interrupted.
 
 `notice` on a fixed outage says when its start and end become known. The outage
 `{failures: cut, start: 5, end: 9, notice: 3}` gives an `outage_notice` event at
-2 for each affected element, with the `element` and `cause` of the later
-`outage_start`, the `start`, and the `end` if the repair comes before the
-horizon. A notice never comes before zero. With `notice: 0` it immediately
-precedes the outage at the same instant. An outage at or after the horizon has
-none. A notice changes neither forwarding nor the quiet interval, but Sim
-reconsiders the waiting work. A task that is already preparing continues until
-the check before its shutdown.
+2 for each affected element. It has the same `element` as the later
+`outage_start`, the failure as its `cause`, the `start`, and the `end` if the
+repair comes before the horizon. A notice never comes before zero. With
+`notice: 0` it immediately precedes the outage at the same instant. An outage at
+or after the horizon has none. A notice changes neither forwarding nor the quiet
+interval, but Sim reconsiders the waiting work. A task that is already preparing
+continues until the check before its shutdown.
 
 #### Answering a gate
 
@@ -901,6 +898,12 @@ repeated. A scheduled outage is recorded with its whole interval: for an outage
 
 An outage that starts at zero has such an event too, and NetLab-Model also lists
 it among the causes of every run's case, that of the control run included.
+
+The `cause` of a `failed` or `repaired` event says where the failure comes from:
+`{kind: case, failure: cut}` for the failure case of the run, `{kind: process}`
+for a random failure, and `{kind: value, failure: bad}` for a failure that
+follows an installed value. The `element` of the event names what failed.
+
 `health_broken` names the group and the first bounds that it broke. Each row of
 `health` gives the `broken` intervals of a group and its `drained` intervals
 with the number of the phase, counted from zero. Intervals still open at the end
@@ -959,10 +962,6 @@ the offers in force at its instant.
 `Outputs(delivery=True)` records the offered, delivered and excused rates and
 the [loss by cause](#direction-load-series) of each demand leaf. A row spans
 the entire interval for which these readings stay the same.
-In a temporary forwarding loop, the forwarding weights split every arriving
-path independently. The leg that first revisits a forwarding state is counted
-as lost. Placement refuses a full direction if the histories it passes can
-change where traffic loops.
 
 `Outputs(fullest=True)` records the direction with the greatest share of its
 capacity in use, for each interval in which that reading stays the same. A row
@@ -970,39 +969,6 @@ of `TimeRunResult.fullest` has the `direction`, its `load` and `capacity`, and
 `ties`, the number of other directions with the same share. The first in address
 order stands for them. A row has none of these while no direction has any
 capacity. This does not need the load series of the links.
-
-`Outputs(recovery=True)` keeps the baseline forwarding, the changes to it and
-the steps that led to those changes. A known cause is an index in the run's
-event table. A cause that the simulator cannot identify is recorded as
-`unknown`. Repair can restore traffic along an unchanged route, so the repair
-event can have no recorded forwarding change.
-Detection retains the event that caused the live router to lose carrier
-through further observations of the same loss. A router returning to an
-already failed link can first observe the loss at its own restart. Forwarding
-tables include local delivery and the ability to end a tunnel as they are
-withdrawn and reinstalled.
-The trace checks transitions of each affected element, including each physical
-carrier of a link. Overlapping outages can leave an element in the same state
-at an outage boundary. When several events report the same transition, the
-trace uses its first event. A silent packet drop leaves carrier detection
-unchanged. Simultaneous transitions that the trace cannot distinguish give the
-step an `unknown` cause. Open/R discovery can follow an existing heartbeat
-timer. A later step can then have an `unknown` cause even when the carrier
-transition has a known event.
-The recovery table follows policy changes in the installed FIB, including on a
-disabled tunnel head. For long paths, the record names the continuation at
-each intermediate router. A router lists a continuation in its table only
-when its binding SID and segment list are both installed. Its adjacency can
-return before that list, so an ordinary adjacency segment and a binding
-continuation at the same router can have different outcomes.
-The controller rechecks which continuations are needed when a head restarts
-or finishes updating its table, including when a pending plan was replaced by
-the plan already installed.
-
-The `cause` of a `failed` or `repaired` event names its source. A case failure
-has `{kind: case, failure: cut}`. A random failure process has `{kind: process}`.
-A failure that follows a value has `{kind: value, failure: bad}`. In all three
-forms `element` is the event field that names the affected element.
 
 `Outputs(tables_at=(0, 60))` records the installed forwarding tables at these
 offsets in model time units, after all events of that instant. Offsets must be
@@ -1033,6 +999,63 @@ To replay a record as a static question, pass
 `netlab_model.ask` as `results=`, write `snapshot` in the `forwarding.table` of
 a placement question and solve it with NetGraph. The replay uses the recorded
 offers and the link capacities of the original model.
+
+### Steps of the recovery
+
+`Outputs(recovery=True)` records in `run.recovery` how the forwarding of every
+router changed and the steps that led to each change, for example the detection
+of a failure, a routing message, a route calculation and the installation of the
+new table.
+
+| Field | Content |
+| --- | --- |
+| `initial` | The `routes` of each `node` at time zero |
+| `changes` | At an `instant`, the `routes` of a `node` that changed and the `event` that caused it. `step` is the recorded step that ended with the change, if there is one |
+| `steps` | The `kind` of the step, its `node`, `start` and `end`, and the `event` that caused it. `after` is the step that it followed at once, and `joined` lists others whose result it also used; both are left out if there are none. A message has its receiver in `to`. A detection has its `link`, and `to` names the far end only if the link joins several pairs of nodes, as `up` does in the [BGP example](#bgp-in-a-model) |
+
+`event`, `step`, `after` and `joined` are positions in the events and steps of
+the run, counted from 0. If several events can be the cause, `cause: unknown`
+stands in place of `event`. A step has one of these kinds:
+
+| Kind | Time between |
+| --- | --- |
+| `detection` | The change of a port and its detection by the router |
+| `spf`, `bgp_decision` | The news of a change at a router and its new routes |
+| `fib_update` | The new routes and their installation in the forwarding table |
+| `flooding`, `bgp_update`, `hello`, `session` | The sending of a message and its arrival: Open/R link state, a BGP UPDATE, a neighbour probe, the opening of a session |
+| `link_down`, `discovery`, `adjacency`, `route_delete` | The start and the end of the [Open/R timer](#openr-in-a-model) with this purpose |
+
+The tables include routes for local delivery and the ability to end a tunnel,
+which a router loses and gets back with its table. A repair can restore traffic
+over a route that never changed, and then no change of forwarding follows it.
+
+To find the cause of a step, Sim follows the transitions of each link and
+router. If outages overlap, an element can be in the same state before and after
+one of them starts or ends, and that event then causes no step. If several
+events report the same transition, the first one counts. The loss of a port
+keeps the event that caused it, also when the router observes the same loss
+again; a router that returns while its link is down observes the loss at its own
+restart. A `drop` failure does not change the port and starts no detection.
+Under Open/R a neighbour can be discovered by a timer that was already running,
+so a later step can have an `unknown` cause although the event that repaired the
+port is known.
+
+Tunnels are read from the policies in the FIB of their head, so a tunnel that
+the controller has withdrawn stays in the record while the head can still use
+it, also on a router that is down. A change that comes from the controller has,
+in place of `event` and `step`, the field `controller` with the number of the
+cycle, the time of its `read`, the time at which its answer was `ready`, and the
+first and last of the `events` that were new to it. A head can take an answer
+into a table that it is already writing, so less than `fib_update_time` can pass
+between `ready` and the installation. If a newer answer replaces one that was
+still to be installed, the change names the newer cycle, and the first event can
+come from the earlier one.
+
+A path of more than six links is [installed in
+parts](#tunnels-and-their-controller). The record names the part that each
+intermediate router has to continue, and a router lists a part as its own only
+while both the binding SID and the segment list behind it are installed. After
+an outage its links can therefore work again before the part does.
 
 ### Direction load series
 
@@ -1212,9 +1235,9 @@ A `Path(as_path=(), local_pref=100, next_hop=None)` has a tuple of AS numbers. A
 internal next hop is the loopback of a router. A path from an external peer uses
 the port to that peer, and its `next_hop` is `None`.
 
-- `select(candidates, asn, drain_asn, multipath, allowas_in=0)` takes (peer key, path, IGP
-  cost) triples in the order of the peers, only for reachable paths and with a
-  cost of zero for a port. It returns the best (peer key, path) pairs by the
+- `select(candidates, asn, drain_asn, multipath, allowas_in=0)` takes (peer key,
+  path, IGP cost) triples in the order of the peers, only for reachable paths and
+  with a cost of zero for a port. It returns the best (peer key, path) pairs by the
   order under [choice of a path](#bgp-in-a-model) (RFC 4271, section 9.1), and
   the one to advertise comes first. With `multipath` off it returns only that
   one. A path with `asn` more than `allowas_in` times is left out.
@@ -1230,14 +1253,20 @@ the port to that peer, and its `next_hop` is `None`.
   router deals out its units. `route_order` does the same for the paths of a
   tunnel head, and `entry_order` for the entries that carry one demand over a full
   link.
-- `loss_groups(full, capacity, walks)` puts full link directions in the order in
-  which traffic meets them. Directions that lose traffic for each other form one
-  group and need [rounds](#traffic-accounting).
+- `loss_groups(full, capacity, walks, unordered=())` puts full link directions in
+  the order in which traffic meets them. Directions that lose traffic for each
+  other form one group and need [rounds](#traffic-accounting). `walks` has a
+  `Walk` for each leaf, whose `Step` records say how many units each forwarding
+  state sends over which direction. `unordered` lists the directions of leaves
+  for which this order is not known.
+- `components_of(nodes, succ)` gives the strongly connected components of a graph,
+  the last ones along its edges first. It finds the parts of a walk in which the
+  same traffic can meet again.
 - `tunnel_pairs(part, external, endpoints)` lists the (mesh, head, tail) groups
-  for which a controller gets an offer, with those that carry nothing. `part`
-  names the part of its AS that each router is in, as `BgpPlan.part`
-  of NetLab-Model does. No LSP runs between two parts, even if both have the same
-  AS number.
+  for which a controller gets an offer, including those that carry nothing.
+  `part` names the connected part of its AS that each router is in, as
+  `BgpPlan.part` of NetLab-Model does. No LSP runs between two parts, even if
+  both have the same AS number.
 
 ### SR policy groups
 

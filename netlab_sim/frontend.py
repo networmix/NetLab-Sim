@@ -128,12 +128,13 @@ def check_request(
     controller: Controller | None = None,
     repeatable_controller: bool = False,
 ) -> None:
-    """Raise the same refusals as `run` without publishing an answer.
+    """Raise the refusal that `run` would raise, or return None.
 
-    The check binds the request and advances its clock through the requested
-    observation window. Some refusals, such as a missing local-repair choice
-    or an overload with controlled admission, depend on the transient paths.
-    A run may complete this check and still report an unsettled window.
+    The check simulates every run up to the horizon, because some refusals, such
+    as a missing `local_repair` or an overload with controlled admission, depend
+    on the forwarding during convergence. It takes the gate and the controller
+    as `run` does and measures nothing. A question that passes can still have
+    runs that do not converge within the horizon.
     """
     runs = TimeRuns(
         request,
@@ -375,11 +376,11 @@ class _RangeKey:
 
 @dataclass(frozen=True, slots=True)
 class RunRange:
-    """A transferable portion of a time answer, with end-exclusive bounds.
+    """The runs of a time question from `start` up to but not including `stop`.
 
-    The first duration can include warming up the network. A refused range
-    contributes no durations or results, and carries its first refusal to
-    assembly instead.
+    `TimeRuns.run_range` makes it, and it can be sent to another process.
+    `seconds` has the elapsed time of each run with any warm-up it needed, and is
+    empty if the range was refused.
     """
 
     start: int
@@ -397,13 +398,12 @@ class RunRange:
 
 
 class TimeRuns:
-    """Prepare a time question for calculation and assembly by run index.
+    """Calculate the runs of a time question in parts and join them.
 
-    A worker prepares its own instance from the equivalent bound request
-    and solver options. Keep the same instance and callbacks to reuse a warm
-    start and gate caches across successive ranges in a worker. For ranges
-    computed independently, use callbacks whose answers depend only on
-    their input and any shared read-only dependencies.
+    The arguments are those of `run`. Each process prepares its own instance
+    from the same request and options, and keeps the settled start and its
+    caches as long as it keeps the instance and its callbacks. The gate and the
+    controller must give the same answer for the same input in every process.
     """
 
     def __init__(
@@ -484,7 +484,11 @@ class TimeRuns:
         }
 
     def run_range(self, start: int, stop: int) -> RunRange:
-        """Compute runs in [start, stop) using the question's full index space."""
+        """Calculate the runs from `start` up to but not including `stop`.
+
+        A refusal does not raise here. The range has `refused` set, and
+        `assemble` raises the refusal.
+        """
         if (
             type(start) is not int
             or type(stop) is not int
@@ -612,11 +616,11 @@ class TimeRuns:
         raise callback_error
 
     def assemble(self, ranges: Sequence[RunRange]) -> nm.Result[nm.TimeStudy]:
-        """Assemble contiguous ranges in run order, raising the first refusal.
+        """Join ranges into the result for `netlab_model.attach`.
 
-        All ranges must come from equivalent requests and options. A range
-        with a refusal only needs complete coverage of the indices before
-        it. The returned answer is bound to this instance's request.
+        The ranges must come from the same request and options and cover every
+        run once, in any order. If one was refused, the first refusal in run
+        order is raised, and the runs after it may be missing.
         """
         ordered = sorted(ranges, key=lambda part: part.start)
         end = 0

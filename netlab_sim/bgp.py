@@ -1,4 +1,7 @@
-"""Path selection and UPDATE construction for event-driven and settled BGP."""
+"""The rules of BGP and of dividing whole units, without a clock.
+
+Simulated routers and solvers that compute only the settled state share them.
+"""
 
 import heapq
 from collections import defaultdict
@@ -28,6 +31,8 @@ _Port = TypeVar('_Port', int, str)
 
 @dataclass(frozen=True, slots=True)
 class Path:
+    """A BGP path to one destination, as a router receives or originates it."""
+
     as_path: tuple[int, ...] = ()
     local_pref: int = 100
     next_hop: int | None = None
@@ -251,8 +256,8 @@ def loss_groups(
 
     Directions that lose traffic for each other, in a ring, are one group, marked
     True. If the same traffic crosses two directions of one capacity in a row, only
-    the first one can lose it, and the other is left out. ``unordered`` has the
-    directions of each leaf whose order there is not known.
+    the first one can lose it, and the other is left out. ``unordered`` has, for
+    each leaf whose order of directions is not known, those directions.
     """
     after: dict[_Line, set[_Line | None]] = defaultdict(set)
     before: dict[_Line, set[_Line | None]] = defaultdict(set)

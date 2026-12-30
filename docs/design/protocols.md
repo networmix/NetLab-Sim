@@ -84,8 +84,9 @@ These hold for every slice below and in the original proposal.
 - **Keys are ready for add-path and VRFs**: paths keyed `(peer, path_id)`,
   destinations `(vrf, afi, safi, prefix)`, with `path_id = 0` and the default
   VRF until those features land.
-- **No analytical BGP in this phase.** Import policy, decision and export stay
-  pure, so a later timeless solver can reuse them.
+- **The rules of BGP are pure functions.** `netlab_sim.bgp` selects and announces
+  paths without a clock, and NetGraph uses the same functions for the state in
+  which BGP settles. Import and export policy must stay pure in the same way.
 - **Configuration is tree state; commands are exec-only.** Agent configuration
   changes in place within a generation and records a configuration cause;
   reset and fresh runtimes keep the latest configuration; plugins read
