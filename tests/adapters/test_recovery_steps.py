@@ -632,3 +632,84 @@ def test_recovery_rejects_empty_work_as_cause_even_when_its_batch_changed():
     bad = replace(result, studies=(replace(study, runs=(corrupted,)),))
     with pytest.raises(n.Refused, match='named recovery event must change the network'):
         n.attach(model, request, bad)
+
+
+def parallel_carriers(*outages, routing):
+    doc = model_document(
+        ('A-B', 'B-C', 'A-C'),
+        detection=2,
+        fib=3,
+        horizon=65,
+        demands={'a': {'source': 'A', 'destination': 'C', 'rate': 4}},
+    )
+    doc['domains']['net']['spf_delay'] = 1
+    doc['domains']['net']['forwarding']['routing'] = routing
+    for link in doc['network']['links'].values():
+        link['delay'] = 1
+    doc['physical'] = {
+        'here': {},
+        'there': {},
+        'p': {'ends': ['here', 'there']},
+        'q': {'ends': ['here', 'there']},
+    }
+    doc['network']['nodes']['A']['location'] = 'here'
+    doc['network']['nodes']['C']['location'] = 'there'
+    doc['network']['links']['A-C']['via'] = {'p': 1, 'q': 1}
+    doc['failures'] = {
+        f'cut{i}': {'physical': carrier, 'effect': 'down'}
+        for i, (carrier, _, _) in enumerate(outages)
+    }
+    doc['questions']['time']['outages'] = [
+        {'failures': f'cut{i}', 'start': start, 'end': end}
+        for i, (_, start, end) in enumerate(outages)
+    ]
+    return doc
+
+
+@pytest.mark.parametrize('routing', ['shortest_paths', 'open_r'])
+def test_a_sampled_drop_cannot_cause_loss_of_carrier(routing):
+    doc = parallel_carriers(('p', 0, 40), ('q', 0, 30), routing=routing)
+    doc['failures']['initial'] = {'links': 'A-C', 'effect': 'drop'}
+    doc['questions']['time']['failures'] = ['initial']
+    model = n.build_model(doc)
+    request = n.ask(model, 'time')
+    result = run(request, outputs=Outputs(recovery=True))
+    n.attach(model, request, result)
+    timed = result.studies[0].runs[-1]
+    assert timed.events[0]['kind'] == 'failed'
+    steps = [step for step in timed.recovery['steps'] if step['start'] < 30]
+    assert any(step['kind'] == 'detection' for step in steps)
+    assert all(step.get('event') != 0 for step in steps)
+    assert all(
+        step['cause'] == 'unknown' for step in steps if step['kind'] == 'detection'
+    )
+
+
+@pytest.mark.parametrize('routing', ['shortest_paths', 'open_r'])
+@pytest.mark.parametrize('repeat', [(10, 30), (10, 27), (7, 30)])
+def test_overlapping_outage_on_one_carrier_leaves_the_other_as_cause(routing, repeat):
+    doc = parallel_carriers(
+        ('p', 5, 40), ('q', 10, 30), ('p', *repeat), routing=routing
+    )
+    model = n.build_model(doc)
+    request = n.ask(model, 'time')
+    result = run(request, outputs=Outputs(recovery=True))
+    n.attach(model, request, result)
+    timed = result.studies[0].runs[0]
+    periods = [(10, 30)]
+    if routing == 'shortest_paths':
+        periods.append((30, 40))
+    for start, end in periods:
+        (index,) = [
+            i
+            for i, row in enumerate(timed.events)
+            if row['instant'] == start and row['element'] == {'physical': 'q'}
+        ]
+        steps = [
+            step
+            for step in timed.recovery['steps']
+            if start <= step['start'] < end
+            and step['kind'] in {'detection', 'link_down', 'spf', 'fib_update'}
+        ]
+        assert steps
+        assert {step.get('event') for step in steps} == {index}
