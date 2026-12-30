@@ -250,8 +250,11 @@ class TermSeg:
 Segment = LiteralSid | AdjSeg | NodeSeg | TermSeg
 
 
-TunnelPath = tuple[int, tuple[int, ...]]
-"""The LSP number and full link path of a model controller's segment list."""
+TunnelContinuations = tuple[tuple[int, int], ...]
+"""The link offsets and binding policy IDs of a tunnel's continuation points."""
+
+TunnelPath = tuple[int, tuple[int, ...], TunnelContinuations]
+"""The LSP number, full link path and continuation points of a model tunnel."""
 
 
 @record
@@ -287,6 +290,8 @@ class SrPolicy:
     the owner replaces it: the headend checks no SID and withdraws nothing. The
     device's ``local_repair`` still skips a list whose first adjacency is down.
     Its lists keep the order they are written in, so the first one wins a tie."""
+    continuation_sid: int | None = field(default=None, repr=False)
+    """Local SID that invokes this model tunnel continuation."""
 
     @property
     def key(self) -> tuple[int, int]:
@@ -1452,6 +1457,7 @@ class PolicyProgram:
     candidate: tuple[int, tuple[int, int], int] | None = None
     tunnels: tuple[TunnelPath | None, ...] = field(default=(), repr=False)
     """Provenance in list order when the policy carries model tunnels."""
+    continuation_sid: int | None = field(default=None, repr=False)
 
 
 def policy_programs(table: Srv6Policies | None) -> PMap[tuple[int, int], PolicyProgram]:
@@ -1484,6 +1490,7 @@ def policy_programs(table: Srv6Policies | None) -> PMap[tuple[int, int], PolicyP
                     policy.fallback,
                     state.active_candidate,
                     tuple(tunnels) if any(tunnels) else (),
+                    policy.continuation_sid,
                 ),
             )
         )

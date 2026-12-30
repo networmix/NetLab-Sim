@@ -782,6 +782,7 @@ class TunnelControl:
         Return the epoch of the inputs that have it.
         """
         groups: dict[tuple[int, int], list[sr.SegmentList]] = defaultdict(list)
+        bindings = {}
         lsps = [
             (number, self.model.meshes.index(tunnel.mesh) + 1, tunnel)
             for tunnel in self.configured.get(router, ())
@@ -794,7 +795,9 @@ class TunnelControl:
             )
         for (at, tail, links), binding in self.joints.items():
             if at == router:
-                groups[binding.color, tail].append(self._segments(router, tail, links))
+                key = binding.color, tail
+                groups[key].append(self._segments(router, tail, links))
+                bindings[key] = binding.sid.address
         name = self.model.device_names[router]
         policies = [
             sr.SrPolicy(
@@ -804,6 +807,7 @@ class TunnelControl:
                 candidate_paths=(sr.CandidatePath(segment_lists=tuple(lists)),),
                 fallback=sr.FALLBACK_DROP,
                 validate=False,
+                continuation_sid=bindings.get((color, tail)),
             )
             for (color, tail), lists in groups.items()
         ]
@@ -821,6 +825,13 @@ class TunnelControl:
     def _segments(
         self, node: int, tail: int, links: tuple[int, ...], lsp: int | None = None
     ) -> sr.SegmentList:
+        tunnel = None
+        if lsp is not None:
+            continuations = tuple(
+                (len(links) - len(joint[2]), self.joints[joint].color)
+                for joint in reversed(self._joints_of(node, tail, links))
+            )
+            tunnel = lsp, links, continuations
         segments: list[sr.Segment] = []
         for link in links[:_LINES]:
             segments.append(
@@ -830,9 +841,7 @@ class TunnelControl:
         if rest := links[_LINES:]:
             segments.append(self.joints[node, tail, rest].sid)
         segments.append(sr.TermSeg(self.model.device_names[tail]))
-        return sr.SegmentList(
-            tuple(segments), tunnel=None if lsp is None else (lsp, links)
-        )
+        return sr.SegmentList(tuple(segments), tunnel=tunnel)
 
     def _joints_of(self, node: int, tail: int, links: tuple[int, ...]) -> list[_Joint]:
         """The joints of a tunnel, the last one first."""

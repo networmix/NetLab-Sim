@@ -977,6 +977,11 @@ An outage boundary that leaves the input unchanged does not start a new
 recovery step. When several outage events report the same node or link
 transition together, the trace uses its first event. Simultaneous transitions
 that the trace cannot distinguish give the step an `unknown` cause.
+For long tunnel paths, the record names the binding continuation needed at
+each intermediate router. A router lists a continuation in its table only
+when its binding SID and segment list are both installed. Its adjacency can
+return before that list, so an ordinary adjacency segment and a binding
+continuation at the same router can have different outcomes.
 
 The `cause` of a `failed` or `repaired` event names its source. A case failure
 has `{kind: case, failure: cut}`. A random failure process has `{kind: process}`.

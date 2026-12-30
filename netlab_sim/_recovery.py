@@ -17,7 +17,13 @@ from netlab_sim._model import derive
 from netlab_sim._model import forwarding as fw
 from netlab_sim._model.addressing import AddressFamily
 from netlab_sim._model.network import _View
-from netlab_sim._model.srv6 import END_X, PolicyByClass, PolicyProgram
+from netlab_sim._model.srv6 import (
+    END_B6_ENCAPS_RED,
+    END_X,
+    PolicyByClass,
+    PolicyProgram,
+    TunnelContinuations,
+)
 from netlab_sim._runtime import Simulation
 from netlab_sim._runtime.steps import (
     CONTROLLER,
@@ -70,7 +76,7 @@ _IDLE = ('hold', 'heartbeat')
 _PROTOCOLS = ('igp', 'open_r', 'bgp')
 
 _Hops = tuple[tuple[str, int], ...]
-_Tunnels = tuple[tuple[nm.Tunnel, Fraction], ...]
+_Tunnels = tuple[tuple[nm.Tunnel, Fraction, TunnelContinuations], ...]
 
 
 @dataclass(frozen=True, slots=True)
@@ -81,6 +87,7 @@ class _Route:
     decapsulates: bool = False
     no_route: Fraction = Fraction(0)
     tunnel_egress: tuple[int, ...] = ()
+    tunnel_continuations: tuple[int, ...] = ()
 
 
 _Target = tuple[int, int]
@@ -208,7 +215,7 @@ class Recovery:
                             for leg, weight in zip(legs, weights, strict=True)
                         )
                         route = _Route(protocol, hops, decapsulates=decapsulates)
-            if not mesh and destination == node and self._adjacency_sids:
+            if not mesh and destination == node and self.tunnels is not None:
                 outer = device.fibs.get(AddressFamily.IPV6)
                 if outer is not None:
                     route = replace(
@@ -222,11 +229,28 @@ class Recovery:
                                 and sid.sid.behavior == END_X
                             )
                         ),
+                        tunnel_continuations=self._continuations(outer),
                     )
             if self.tables.get((node, target)) != route:
                 self.tables[node, target] = route
                 changed.append((target, route))
         return changed
+
+    @staticmethod
+    def _continuations(fib: fw.Fib) -> tuple[int, ...]:
+        """Which local binding SIDs can invoke their installed segment lists."""
+        return tuple(
+            sorted(
+                key[0]
+                for key, program in fib.policy_programs.items()
+                if program.continuation_sid is not None
+                and (entry := fib.lookup(program.continuation_sid)) is not None
+                and entry.action == fw.SRV6_LOCAL
+                and entry.sid.behavior == END_B6_ENCAPS_RED
+                and entry.sid.policy == key
+                and fw.binding_lists(fib, entry.sid)
+            )
+        )
 
     def _tunnels(
         self, view: _View, node: int, mesh: int, group: fw.NexthopGroup
@@ -257,25 +281,34 @@ class Recovery:
                 if len(program.lists) > 1 and view.local_repair()
                 else set()
             )
-            lsps: dict[tuple[int, ...], list[int]] = defaultdict(list)
-            weights: Counter[tuple[int, ...]] = Counter()
+            lsps: dict[tuple[tuple[int, ...], TunnelContinuations], list[int]] = (
+                defaultdict(list)
+            )
+            weights: Counter[tuple[tuple[int, ...], TunnelContinuations]] = Counter()
             for (encap, weight), path in zip(
                 program.lists, program.tunnels, strict=True
             ):
                 if path is not None and (not live or encap.entries[0] in live):
-                    number, links = path
-                    lsps[links].append(number)
-                    weights[links] += weight
+                    number, links, continuations = path
+                    lsps[links, continuations].append(number)
+                    weights[links, continuations] += weight
             total = weights.total()
             if not total:
                 missing += share
                 continue
             tail, name = self.model.tail(endpoint), self.model.meshes[mesh - 1]
-            for links in sorted(
-                lsps, key=lambda path: route_order(node, path, self.model.far_end)
+            for links, continuations in sorted(
+                lsps,
+                key=lambda path: (
+                    route_order(node, path[0], self.model.far_end),
+                    path[1],
+                ),
             ):
-                tunnel = nm.Tunnel(name, node, tail, links, tuple(lsps[links]))
-                found.append((tunnel, Fraction(share * weights[links], total)))
+                tunnel = nm.Tunnel(
+                    name, node, tail, links, tuple(lsps[links, continuations])
+                )
+                weight = Fraction(share * weights[links, continuations], total)
+                found.append((tunnel, weight, continuations))
         return tuple(found), missing
 
     def _record(self, record: Record, events: Iterable[Event]) -> None:
@@ -390,11 +423,23 @@ class Recovery:
                 **(
                     {
                         'tunnels': tuple(
-                            self.model.tunnel_record(tunnel)
-                            for tunnel, _ in route.tunnels
+                            {
+                                **self.model.tunnel_record(tunnel),
+                                **(
+                                    {
+                                        'continuations': tuple(
+                                            {'after_links': offset, 'id': identity}
+                                            for offset, identity in continuations
+                                        )
+                                    }
+                                    if continuations
+                                    else {}
+                                ),
+                            }
+                            for tunnel, _, continuations in route.tunnels
                         ),
                         'tunnel_weights': tuple(
-                            _number(weight) for _, weight in route.tunnels
+                            _number(weight) for _, weight, _ in route.tunnels
                         ),
                     }
                     if route.tunnels
@@ -413,6 +458,11 @@ class Recovery:
                         )
                     }
                     if route.tunnel_egress
+                    else {}
+                ),
+                **(
+                    {'tunnel_continuations': route.tunnel_continuations}
+                    if route.tunnel_continuations
                     else {}
                 ),
             }

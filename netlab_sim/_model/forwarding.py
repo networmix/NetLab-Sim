@@ -464,6 +464,12 @@ def _select_list(
     return choices[_select(view, 'policy', packet, weights, select)]
 
 
+def binding_lists(fib: Fib | None, sid: LocalSid) -> tuple[tuple[Srv6Encap, int], ...]:
+    """The lists an installed binding SID can apply to the packet."""
+    program = fib.policy_programs.get(sid.policy) if fib is not None else None
+    return () if program is None else program.lists
+
+
 def live_policy_starts(
     view: DeviceView, lists: tuple[tuple[Srv6Encap, int], ...]
 ) -> set[int]:
@@ -669,14 +675,10 @@ def forward_ip(
             if result.action == DECAP_LOOKUP:
                 stage, compiled, do_steer = AFTER_DECAP, None, True
             elif result.action == POLICY_ENCAP:
-                action = steer(
-                    view,
-                    packet,
-                    policy=PolicyRef(*entry.sid.policy),
-                    select=select,
-                )
-                if not isinstance(action, Srv6Encap):
+                lists = binding_lists(fib, entry.sid)
+                if not lists:
                     return StepResult(DROP, POLICY_DOWN)
+                action = _select_list(view, packet, lists, select, whole=True)
                 encap, nested, stage, compiled = action, True, AFTER_ENCAP, None
             else:
                 stage = AFTER_ENCAP  # local behavior already paid its hop-limit cost

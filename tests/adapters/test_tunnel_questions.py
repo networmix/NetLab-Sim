@@ -575,7 +575,19 @@ def test_a_path_too_long_for_one_list_is_installed_in_two_steps():
         for route in change['routes']
         if 'tunnels' in route
     )
-    assert installed == cycle['added']
+    (tunnel,) = installed
+    (continuation,) = tunnel['continuations']
+    assert continuation['after_links'] == 6
+    assert (
+        {key: value for key, value in tunnel.items() if key != 'continuations'},
+    ) == (cycle['added'])
+    assert [
+        (change['instant'], route['tunnel_continuations'])
+        for change in run.recovery['changes']
+        if change['node'] == 'A6'
+        for route in change['routes']
+        if 'tunnel_continuations' in route
+    ] == [(31050, (continuation['id'],))]
 
 
 def test_the_second_list_goes_when_nothing_needs_it():
@@ -587,6 +599,103 @@ def test_the_second_list_goes_when_nothing_needs_it():
     run, _ = ask(doc, paths, {'gold': 1})
     assert [e['instant'] for e in events(run, 'tunnels_installed')] == [31100, 61050]
     assert volumes(run)['gold'] == 40 * 31100
+
+
+def test_recovery_records_a_missing_continuation_after_its_router_restarts(monkeypatch):
+    nodes = ['S', *(f'M{i}' for i in range(1, 8)), 'D']
+    doc = network(
+        {f'{near} {far}': 40 for near, far in zip(nodes[:-1], nodes[1:], strict=True)},
+        {'long': ('S', 'D', 4), 'short': ('M5', 'D', 4)},
+        fib=1,
+        horizon=45,
+        controller_phase=40,
+    )
+    wan = doc['domains']['wan']
+    wan.update(spf_delay=4, controller_period=50)
+    wan['forwarding']['routing'] = 'open_r'
+    for node in doc['network']['nodes'].values():
+        node.update(detection_time=1, local_repair=False)
+    doc['failures'] = {'off': {'nodes': 'M6', 'effect': 'down'}}
+    doc['questions']['loss']['outages'] = [{'failures': 'off', 'start': 20, 'end': 25}]
+
+    original = _tunnels.TunnelControl.start
+    loss_nodes = set()
+
+    def start(control):
+        original(control)
+        (((joint, tail, _), binding),) = control.joints.items()
+        assert control.model.nodes[joint] == 'M6'
+        device = control.sim.network.device(control.model.device_names[joint])
+
+        def restore():
+            device.add_local_sid(
+                srv6.END_B6_ENCAPS_RED,
+                structure=binding.sid.structure,
+                flavors=binding.sid.flavors,
+                sid=binding.sid.address,
+                policy=(binding.color, control.model.endpoint(tail)),
+            )
+
+        # Reproduce a joint that gets its adjacency back before its binding SID.
+        control.sim.at(
+            control.model.seconds(22),
+            lambda: device.remove_local_sid(binding.sid.address),
+        )
+        control.sim.at(control.model.seconds(31), restore)
+
+        def locate_loss(_record, _events):
+            report = control.sim.state.placement
+            if report is not None:
+                loss_nodes.update(
+                    control.model.nodes[control.model.node_rows[where]]
+                    for flow in control.model.flows
+                    for reason, where, lost in report.demands[flow.id].drops
+                    if reason == srv6.SID_UNKNOWN and lost
+                )
+
+        control.sim.timeline.on_record.append(locate_loss)
+
+    monkeypatch.setattr(_tunnels.TunnelControl, 'start', start)
+    run, _ = ask(
+        doc,
+        {('gold', 'S', 'D'): (' '.join(nodes),), ('gold', 'M5', 'D'): ('M5 M6 M7 D',)},
+        {'gold': 1},
+        outputs=frontend.Outputs(delivery=True, recovery=True),
+    )
+    (head,) = [
+        tunnel
+        for table in run.recovery['initial']
+        if table['node'] == 'S'
+        for route in table['routes']
+        for tunnel in route.get('tunnels', ())
+    ]
+    (continuation,) = head['continuations']
+    assert continuation['after_links'] == 6
+    own = [
+        (table.get('instant', 0), route)
+        for table in (*run.recovery['initial'], *run.recovery['changes'])
+        if table['node'] == 'M6'
+        for route in table['routes']
+        if route['destination'] == 'M6' and 'mesh' not in route
+    ]
+    assert own[0][1]['tunnel_continuations'] == (continuation['id'],)
+    after_restart = dict(own)[25]
+    assert 'tunnel_continuations' not in after_restart
+    assert {'link': 'M6-M7'} in after_restart['tunnel_egress']
+    assert dict(own)[32]['tunnel_continuations'] == (continuation['id'],)
+    for demand, delivered, drops in [
+        ('long', 0, {'sid_unknown': 4}),
+        ('short', 4, {}),
+    ]:
+        (row,) = [
+            row
+            for row in run.delivery
+            if row['leaf']['demand'] == demand
+            and row['interval'][0] <= 25 < row['interval'][1]
+        ]
+        assert row['delivered'] == delivered
+        assert row['loss'] == drops
+    assert loss_nodes == {'M6'}
 
 
 def test_what_is_given_at_one_instant_is_validated_once(monkeypatch):

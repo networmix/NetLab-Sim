@@ -102,7 +102,8 @@ written for 0.3.0 needs the changes below.
   routes for local delivery and the ability to end a tunnel. Tunnel paths
   follow the installed policies, including policies still in use after
   withdrawal. Binding SIDs stay in place until the heads withdraw the lists
-  that use them. A controller installation records its time, the cycle, when that
+  that use them. The record includes the installed binding continuations of
+  long paths. A controller installation records its time, the cycle, when that
   cycle read the network and had its answer, and when the first and the last
   event that was new to it occurred.
 - **Fullest direction**: `Outputs(fullest=True)` records the link direction with
