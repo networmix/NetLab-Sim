@@ -432,10 +432,34 @@ def test_captured_table_replays():
         assert list(replayed.value('delivered', 0)) == [delivered]
 
 
-def test_one_way_link_is_refused():
-    doc = document(FABRIC, links={'L1-S1': {'capacity': {'L1': 100, 'S1': 0}}})
-    with pytest.raises(n.Refused, match='capacity in both directions'):
+@pytest.mark.parametrize('igp', ['shortest_paths', 'open_r'])
+@pytest.mark.parametrize('wire', ['R-E1', 'E1-X'])
+def test_one_way_link_is_refused(igp, wire):
+    a, b = wire.split('-')
+    doc = document(EXITS, links={wire: {'capacity': {a: 100, b: 0}}})
+    doc['domains']['net']['forwarding']['igp'] = igp
+    with pytest.raises(
+        n.Refused, match='give the link capacity in both directions'
+    ) as found:
         solve(doc)
+    assert found.value.refusals[0].places[0].key_path == (
+        'network',
+        'links',
+        wire,
+        'capacity',
+    )
+
+
+@pytest.mark.parametrize('igp', ['shortest_paths', 'open_r'])
+def test_directional_down_refusal_explains_how_to_model_the_outage(igp):
+    doc = document(EXITS, {'R-E1': 100})
+    doc['domains']['net']['forwarding']['igp'] = igp
+    doc['failures']['R-E1']['from'] = 'E1'
+    with pytest.raises(
+        n.Refused, match='select the whole link for a carrier outage'
+    ) as found:
+        solve(doc)
+    assert found.value.refusals[0].places[0].key_path == ('network', 'links', 'R-E1')
 
 
 def test_reference_example(tmp_path, monkeypatch, capsys):

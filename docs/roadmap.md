@@ -205,13 +205,16 @@ The four delivery and warm-start profiles below were measured while 0.4.0 was pr
 - **Route reflectors in model time studies.** The model derives a full iBGP mesh. After BG5, add a model field
   for reflectors and their clients when a study needs to see how reflection hides paths or changes recovery time.
   [BGP sessions](reference.md#bgp-in-a-model).
-- **End of an internal BGP session without a path.** The [BGP agent](../netlab_sim/_agents/bgp.py) waits for
-  the loopback path to return. If both directions fail, the learned next hop becomes unreachable. Losing just
-  the return path leaves learned routes usable at the router that can still reach its peer. For example, with
-  `igp: shortest_paths`, give A and B one one-way link each and put X in another AS behind B. After the B→A
-  link fails, Sim still delivers 80 Gb/s from A to X and a NetGraph placement delivers zero. Add a model-bound
-  hold timer and withdraw learned paths on expiry when a study needs this transition. External port loss already
-  tears down its session. [BGP sessions](reference.md#bgp-in-a-model).
+- **Failures that also lose control messages.** A directional `drop` loses data while routing messages still
+  pass. When a study needs the duration of a silent outage, model how each receiver detects the absence
+  of messages and how receiving an update extends its deadline. Specify when routes are withdrawn, when
+  forwarding changes and how the session reopens after repair. Test a long forwarding-table rebuild and
+  separate outages with and without a message in between. [BGP sessions](reference.md#bgp-in-a-model).
+- **How the far end learns that one direction is down.** A static BGP question removes the entire IGP
+  adjacency when either direction is lost. The time adapter refuses a directional `down` because its
+  carrier cannot report it. Define which end detects the directional loss, what tells the other end and
+  when, and how both ends reestablish the adjacency. Then check the transition and the settled detour on
+  a triangle with one direction of its direct link down. [BGP in a model](reference.md#bgp-in-a-model).
 - **Cost of Open/R agents.** Measure cold start separately from repeat runs when a study needs hundreds
   of routers. On a ring with links to the next and seventh routers, a 3 s horizon and one link cut, Sim 0.4.0 took
   2.60–2.66 s with `open_r` and 0.63–0.66 s with `shortest_paths` at 100 routers and 200 links. At 48

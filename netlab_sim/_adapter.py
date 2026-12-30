@@ -277,10 +277,13 @@ class ModelNetwork:
                     )
                 interface = f'p{i:08x}'
                 external = igp_links is not None and row not in igp_links
-                if (external or self.open_r) and not all(capacities):
-                    protocol = 'BGP' if external else 'Open/R'
+                if not all(capacities) and (
+                    external or self.open_r or self.bgp is not None and any(capacities)
+                ):
+                    protocol = 'BGP' if self.bgp is not None else 'Open/R'
                     _refuse(
-                        f'{name}: NetLab-Sim needs capacity in both directions of a link that {protocol} runs over',
+                        f'{name}: NetLab-Sim needs capacity in both directions under {protocol}; '
+                        'give the link capacity in both directions or remove it',
                         self.place('links', row, 'capacity'),
                         self.request.model.links.identity(row),
                     )
@@ -1179,7 +1182,9 @@ class ModelNetwork:
             row, _ = next(pair for pair in failures.edges if pair[0] in self.wires)
             name = self.request.model.links.identity(row)
             _refuse(
-                f'{name}: a directional down fault cannot be reported by Sim’s carrier',
+                f'{name}: a directional down fault cannot be reported by Sim’s carrier; '
+                'select the whole link for a carrier outage, or use effect: drop '
+                'when routing should stay up',
                 self.place('links', row),
                 name,
             )

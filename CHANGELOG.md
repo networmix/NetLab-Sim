@@ -12,6 +12,11 @@ written for 0.3.0 needs the changes below.
 
 ### Changed
 
+- **One-way links under BGP**: **BREAKING** Model time questions now refuse a
+  link with capacity in only one direction under either BGP IGP. Give the link
+  capacity in both directions or remove it. Select the whole link for a carrier
+  outage, or use directional `drop` if routing messages should still pass.
+
 - **Loss on a full link**: each pair of a `pairwise` demand now competes for
   capacity as a demand of its own, as in a placement. Sim 0.3.0 made the pairs
   compete together, so delivery by pair and total loss can change. Run time

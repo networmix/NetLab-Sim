@@ -263,8 +263,11 @@ The domain needs `decision_delay`, the time from noticing a change to the new
 BGP table and the updates that report it, and `spf_delay` if it has links inside
 an AS. For comparison, BGP++ batches changes for 200 ms by default. Every link
 needs a positive `delay`, which is the time a routing message takes in that
-direction; user traffic is not delayed by it. A link between two ASes needs
-capacity in both directions.
+direction; user traffic is not delayed by it. Give the links that BGP and its
+IGP run over capacity in both directions. Sim refuses one-way links under
+both IGPs. For a carrier outage, select the whole link with `effect: down`.
+Use a directional `effect: drop` to lose user traffic in one direction while
+routing messages still pass.
 
 The following fabric has one AS per leaf and one for both spines:
 
@@ -351,7 +354,9 @@ the port is up again by the time the router acts. The peer is told as soon as
 the port is up, and a new session starts with the whole table. If an internal
 session loses its path, the session and its messages wait for a new one. If it
 loses only one direction, the router that still has a path to its peer goes on
-using the routes that it heard before.
+using the routes that it heard before. During a long forwarding-table rebuild,
+the session can outlive the time a router would usually wait for a BGP message.
+Sim uses path and port changes and does not model a BGP Hold Time.
 
 **Drains.** A soft drain lengthens paths by `as_path_prepend` copies of an AS
 number. External peers see additional copies of the router's own number.
