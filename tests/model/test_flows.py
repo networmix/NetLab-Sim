@@ -140,7 +140,7 @@ class TestLossy:
     def test_native_plain_ip_with_numbering_available(self, monkeypatch):
         native = flows._native_replay()
         if native is None:
-            pytest.skip('installed forwarding replay requires a recent Core')
+            pytest.skip('NetGraph-Core is not installed')
         replay, convergence_error = native
         calls = []
 

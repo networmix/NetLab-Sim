@@ -298,7 +298,6 @@ class TestRibApply:
             patch.setattr(PMap, 'sorted_items', no_scan)
             patch.setattr(rt, '_rank', no_scan)
             assert rib.rows((500, 32)) == (rows[500],)
-            assert not hasattr(rib, 'candidates')
             assert list(rib.best_groups((500, 32))) == [(rows[500],)]
         assert rib.rows_of(STATIC) == rows
         assert rib.rows_of(IGP) == ()

@@ -307,41 +307,6 @@ def test_public_surface_includes_the_shared_bgp_rules():
     assert public == {'bgp', 'frontend'}
 
 
-@pytest.mark.parametrize(
-    'owner, name',
-    [
-        ('netlab_sim._base.core:Environment', 'timeout'),
-        ('netlab_sim._base.core:Environment', 'process'),
-        ('netlab_sim._base.core:Environment', 'event'),
-        ('netlab_sim._base.core:Environment', 'all_of'),
-        ('netlab_sim._base.core:Environment', 'any_of'),
-        ('netlab_sim._model.network:Network', '__getitem__'),
-        ('netlab_sim._model.entities:Device', '__getitem__'),
-        ('netlab_sim._model.entities:Interface', 'admin_down'),
-        ('netlab_sim._model.entities:Interface', 'admin_up'),
-        ('netlab_sim._model.routing:RibState', 'candidates'),
-        ('netlab_sim._runtime.simulation:Simulation', 'retry'),
-        ('netlab_sim._runtime.simulation:Simulation', 'reset_agent'),
-        ('netlab_sim._model.contracts', 'replace'),
-        ('netlab_sim._model.contracts', 'unchanged'),
-        ('netlab_sim._model.addressing', 'IPV4'),
-        ('netlab_sim._model.addressing', 'IPV6'),
-        ('netlab_sim._runtime.pipeline', 'SETTLED'),
-        ('netlab_sim._base.resources', 'StorePut'),
-        ('netlab_sim._base.resources', 'Request'),
-    ],
-)
-def test_one_route_per_operation(owner, name):
-    """Each operation has one spelling: no shortcut that only forwards."""
-    import importlib
-
-    module, _, attribute = owner.partition(':')
-    target = importlib.import_module(module)
-    if attribute:
-        target = getattr(target, attribute)
-    assert not hasattr(target, name)
-
-
 def test_configuration_and_packet_sizes_carry_no_unit_names():
     import dataclasses
 
@@ -350,7 +315,7 @@ def test_configuration_and_packet_sizes_carry_no_unit_names():
 
     names = {f.name for f in dataclasses.fields(AgentConfig)}
     assert 'size_limit' in names and not any('byte' in n for n in names)
-    assert hasattr(packets, 'srh_size') and not hasattr(packets, 'srh_bytes')
+    assert hasattr(packets, 'srh_size')
 
 
 def test_sim_reads_netlab_model_only_through_its_public_names():

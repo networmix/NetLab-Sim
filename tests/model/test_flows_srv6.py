@@ -258,7 +258,7 @@ def test_native_replay_can_include_a_terminal_srh_drop(
 ):
     native = flows._native_replay()
     if native is None:
-        pytest.skip('installed forwarding replay requires a recent Core')
+        pytest.skip('NetGraph-Core is not installed')
     replay, convergence_error = native
     calls = []
 

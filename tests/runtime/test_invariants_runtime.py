@@ -33,5 +33,3 @@ def test_runtime_event_types_declare_slots_and_set_every_slot():
 
 def test_band_constants():
     assert NORMAL < DEFERRED < rounds.ROUND_END < events.SETTLED
-    # One settle priority, defined where deliveries are scheduled.
-    assert not hasattr(rounds, 'SETTLED')

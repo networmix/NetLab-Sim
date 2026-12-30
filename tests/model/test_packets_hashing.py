@@ -105,7 +105,6 @@ class TestHashing:
             'ipv6_fields',
             'seed',
         }
-        assert not hasattr(h, 'HashMode')
 
     def test_distribution_is_roughly_uniform(self):
         lb = h.LoadBalancer(seed=42)

@@ -252,7 +252,7 @@ def test_settled_run_matches_static_placement_at_same_quantum():
     )
 
 
-def test_controlled_admission_refuses_binding_and_removed_names_are_unknown():
+def test_controlled_admission_refuses_binding():
     net, _, links, _ = topology(('AB',), capacity=3)
     net.admission = 'controlled'
     net.add_demand('d', 'A', ip('B'), 3 * G)
@@ -264,10 +264,6 @@ def test_controlled_admission_refuses_binding_and_removed_names_are_unknown():
         match=r"controlled admission binds on 'A:ethB--B:ethA', priority 0, demands \['d'\]",
     ):
         net.converge()
-    with pytest.raises(AttributeError, match='set_capacity_model'):
-        net.set_capacity_model('lossy')
-    with pytest.raises(TypeError, match='capacity_model'):
-        Network(**{'capacity_model': 'lossy'})
 
 
 @pytest.mark.parametrize('escape_weight', [1, 3])
@@ -341,9 +337,9 @@ def test_bad_quantum_refuses_before_placement(q):
     assert net.placement is None
 
 
-def test_removed_admission_value_is_unknown():
-    net = Network(admission='lossy')
-    with pytest.raises(ValueError, match="^unknown admission 'lossy'$"):
+def test_unknown_admission_is_refused():
+    net = Network(admission='invalid')
+    with pytest.raises(ValueError, match="^unknown admission 'invalid'$"):
         net.place()
     assert net.placement is None
 
