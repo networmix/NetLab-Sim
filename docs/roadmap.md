@@ -185,9 +185,10 @@ The four delivery and warm-start profiles below were measured while 0.4.0 was pr
   for head `R`. Midpoint protection needs a field for a preinstalled backup at the point of failure.
   Add either when a study needs to compare its recovery with waiting for the controller. [Tunnel questions](../tests/adapters/test_tunnel_questions.py).
 - **Controller observations and router programming.** Recovery records the cycle, read, answer-ready and
-  installation times and the first and last new events. Record the exact observations it consumed, when a router
-  began programming and how much time it waited for intermediate routers or a superseding answer when a study
-  needs that breakdown. [Tunnel controller](reference.md#tunnels-and-their-controller).
+  installation times. The observation range gives the first and last events read when there were new events.
+  When a study needs a finer breakdown, record the individual observations, the start of router programming and
+  the wait for intermediate routers or a superseding answer.
+  [Tunnel controller](reference.md#tunnels-and-their-controller).
 - **Maintenance beside tunnels.** Time questions with meshes support maintenance using Open/R, including
   soft drains. With `shortest_paths` the adapter refuses the plan. For `work` it says
   `work: maintenance beside meshes needs Open/R as the IGP: write routing: open_r, or igp: open_r under routing: bgp`.

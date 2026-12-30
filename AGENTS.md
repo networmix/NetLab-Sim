@@ -1,10 +1,11 @@
 # Development
 
 - `bash .superset/workspace.sh setup` creates a virtual environment for the
-  worktree and does not touch the Git hooks that worktrees share. Tests of time
-  questions also need the `model` extra, as described in the
-  [README](README.md#development), and the replay tests need NetGraph, as
-  described in the [reference](docs/reference.md#installed-wheel-checks).
+  worktree and does not touch the Git hooks that worktrees share. It installs
+  the development tools. Install the `model` extra as shown in the
+  [README](README.md#development) to test model time questions. Add NetGraph
+  for recorded-table replay tests as described in the
+  [reference](docs/reference.md#installed-wheel-checks).
 - `bash .superset/workspace.sh check` runs `make check-ci` in that environment:
   lint, types and, with coverage, the tests that the installed dependencies
   allow.
