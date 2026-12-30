@@ -719,6 +719,60 @@ def test_recovery_keeps_a_restarted_heads_retained_tunnel_until_withdrawal():
     assert route_at(33).get('tunnels', ()) == ()
 
 
+@pytest.mark.parametrize('length', [7, 8, 14])
+@pytest.mark.parametrize('record', [False, True])
+def test_withdraw_the_head_before_its_binding_sids(length, record, monkeypatch):
+    removed = []
+    original = _tunnels.TunnelControl._drop_joints
+
+    def drop_joints(control):
+        before = set(control.joints)
+        original(control)
+        removed.extend(
+            control.model.offset(control.sim.env.now)
+            for _ in before - control.joints.keys()
+        )
+
+    monkeypatch.setattr(_tunnels.TunnelControl, '_drop_joints', drop_joints)
+    nodes = ['S', *(f'M{i}' for i in range(1, length)), 'D']
+    links = {'S A': 40, 'S B': 40, 'A B': 40}
+    links.update(
+        {f'{near} {far}': 40 for near, far in zip(nodes[:-1], nodes[1:], strict=True)}
+    )
+    doc = network(
+        links,
+        {'d': ('S', 'D', 4)},
+        fib={None: 1, 'S': 20},
+        horizon=55,
+        controller_phase=23,
+    )
+    wan = doc['domains']['wan']
+    wan.update(spf_delay=4, controller_period=40, controller_delay=3)
+    wan['forwarding']['routing'] = 'open_r'
+    for name, node in doc['network']['nodes'].items():
+        node.update(detection_time=2 if name in ('A', 'D') else 1, local_repair=False)
+    outages(doc, ('S-A', 0, None))
+    doc['failures']['off'] = {'nodes': 'S', 'effect': 'down'}
+    doc['questions']['loss']['outages'].append(
+        {'failures': 'off', 'start': 20, 'end': 25}
+    )
+    run, _ = ask(
+        doc,
+        {('gold', 'S', 'D'): (' '.join(nodes),)},
+        {'gold': 2},
+        outputs=frontend.Outputs(delivery=True, recovery=record),
+    )
+    assert [
+        (row['interval'], row['delivered'], row['loss']) for row in run.delivery
+    ] == [
+        ((0, 20), 4, {}),
+        ((20, 25), 0, {}),
+        ((25, 33), 4, {}),
+        ((33, 55), 0, {'no_route': 4}),
+    ]
+    assert removed == [33] * ((length - 1) // 6)
+
+
 DIAMOND = {'A B': 40, 'A C': 40, 'B D': 40, 'C D': 40}
 TWO_DIAMONDS = DIAMOND | {'D E': 40, 'E F': 40, 'E G': 40, 'F H': 40, 'G H': 40}
 TWO_PATHS = {

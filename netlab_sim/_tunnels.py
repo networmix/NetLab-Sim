@@ -177,6 +177,9 @@ class TunnelControl:
         """The heads whose table does not have the groups given yet, with the
         cycle that gave them and the inputs that the table must have taken in."""
         self.joints: dict[_Joint, _Binding] = {}
+        self._joints_dirty = False
+        self._retained_heads: dict[int, fw.Fib] = {}
+        """Tables that still use a joint the controller would otherwise remove."""
         self.colors = MAX_MESHES
         self.unchecked = False
         self.due: list[int] = []
@@ -211,7 +214,8 @@ class TunnelControl:
         """Export only a state the settled constructor can restore in full."""
         fields = (
             'model sim controller clock origins youngest known answer planned installed '
-            'configured wanted given joints colors unchecked due scheduled open '
+            'configured wanted given joints _joints_dirty _retained_heads '
+            'colors unchecked due scheduled open '
             '_installations _network_inputs _returned_heads _placement_before'
         )
         if (
@@ -224,6 +228,8 @@ class TunnelControl:
             or self.given
             or self.due
             or self.open
+            or self._joints_dirty
+            or self._retained_heads
             or self.scheduled
             or self.unchecked
             or tuple(self.installed) != tuple(self.answer)
@@ -625,8 +631,16 @@ class TunnelControl:
                 if head in self.given:
                     self._retain(head, self.given[head][0], work)
                 self.given[head] = work, self._give(head, tunnels)
-        self._check()
         self._settle()
+        if self._joints_dirty or (
+            self._retained_heads
+            and any(
+                self._head_fib(head) is not fib
+                for head, fib in self._retained_heads.items()
+            )
+        ):
+            self._drop_joints()
+        self._check()
         busy = {id(work) for work in self.wanted.values()}
         busy |= {id(work) for work, _ in self.given.values()}
         done = [work for work in self.open if id(work) not in busy]
@@ -702,6 +716,8 @@ class TunnelControl:
                 new = self.configured.get(head, ())
                 removed = tuple(tunnel for tunnel in old if tunnel not in new)
                 added = tuple(tunnel for tunnel in new if tunnel not in old)
+                if removed and self.joints:
+                    self._joints_dirty = True
                 work.removed.extend(removed)
                 work.added.extend(added)
                 if (
@@ -818,15 +834,14 @@ class TunnelControl:
             tuple(segments), tunnel=None if lsp is None else (lsp, links)
         )
 
-    def _joints_of(self, tunnel: nm.Tunnel) -> list[_Joint]:
+    def _joints_of(self, node: int, tail: int, links: tuple[int, ...]) -> list[_Joint]:
         """The joints of a tunnel, the last one first."""
         out = []
-        node, links = tunnel.head, tunnel.links
         while len(links) > _LINES:
             for link in links[:_LINES]:
                 node = self.model.far_end(link, node)
             links = links[_LINES:]
-            out.append((node, tunnel.tail, links))
+            out.append((node, tail, links))
         return out[::-1]
 
     def _used_joints(
@@ -836,7 +851,7 @@ class TunnelControl:
             joint
             for _, tunnels in sorted(groups.items())
             for tunnel in tunnels
-            for joint in self._joints_of(tunnel)
+            for joint in self._joints_of(tunnel.head, tunnel.tail, tunnel.links)
         )
 
     def _add_joints(self, groups: dict[int, tuple[nm.Tunnel, ...]]) -> None:
@@ -859,19 +874,55 @@ class TunnelControl:
         for router in sorted(changed):
             self._sync(router)
 
+    def _head_fib(self, head: int) -> fw.Fib | None:
+        return self.sim.state.devices[self.model.device_names[head]].fibs.get(
+            AddressFamily.IPV6
+        )
+
     def _drop_joints(self) -> None:
-        """Remove the joints that no head has, is given or waits for."""
+        """Withdraw bindings only after every head has stopped referring to them."""
+        self._joints_dirty = False
+        self._retained_heads.clear()
+        if not self.joints:
+            return
         wanted = {head: work.groups.get(head, ()) for head, work in self.wanted.items()}
         needed = {
             joint
             for groups in (self.installed, self.configured, wanted)
             for joint in self._used_joints(groups)
         }
-        for joint in [joint for joint in self.joints if joint not in needed]:
+        unused = self.joints.keys() - needed
+        if not unused:
+            return
+        # A stopped head may acknowledge an answer while retaining an older FIB.
+        # A returning head can forward by that FIB before it installs a new one.
+        for head in self.model.router_rows:
+            if (fib := self._head_fib(head)) is None:
+                continue
+            for (color, endpoint), program in fib.policy_programs.items():
+                if color > MAX_MESHES or not program.tunnels:
+                    continue
+                tail = self.model.tail(endpoint)
+                for path in program.tunnels:
+                    if path is None or len(path[1]) <= _LINES:
+                        continue
+                    retained = unused.intersection(self._joints_of(head, tail, path[1]))
+                    if retained:
+                        self._retained_heads[head] = fib
+                        unused.difference_update(retained)
+            if not unused:
+                return
+        changed = set()
+        for joint in tuple(self.joints):
+            if joint not in unused:
+                continue
             binding = self.joints.pop(joint)
-            device = self.sim.network.device(self.model.device_names[joint[0]])
+            router = joint[0]
+            device = self.sim.network.device(self.model.device_names[router])
             device.remove_local_sid(binding.sid.address)
-            self._sync(joint[0])
+            changed.add(router)
+        for router in sorted(changed):
+            self._sync(router)
 
     def forget(self, router: int) -> None:
         """Withdraw a returning router's groups until the controller answers again."""
@@ -881,6 +932,8 @@ class TunnelControl:
             or router in self._returned_heads
         ):
             self._returned_heads[router] = self.model.offset(self.sim.env.now)
+        if self.joints and (router in self.installed or router in self.configured):
+            self._joints_dirty = True
         for groups in (self.planned, self.installed, self.wanted, self.given):
             groups.pop(router, None)
         if self.configured.pop(router, None) is not None:

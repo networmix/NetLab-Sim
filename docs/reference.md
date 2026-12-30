@@ -474,6 +474,9 @@ A segment list holds six links. A longer path continues from a binding SID on
 the router after the sixth link. That router installs its part first, after a
 pending route calculation if there is one, and the head follows, so its new
 groups take one more `fib_update_time`. Other heads do not wait.
+On withdrawal, the controller keeps each binding SID until every head that
+uses it has replaced its installed list, including any list a returning head
+still has in its forwarding table.
 
 **In the results.** The run record has
 `controller: {period, delay, phase, mode}`, where `mode` tells how the phase was
