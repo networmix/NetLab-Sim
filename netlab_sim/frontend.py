@@ -286,8 +286,6 @@ class _Starts:
 def _require_model_version() -> None:
     """Refuse a NetLab-Model outside the bounds of the `model` extra."""
     install = "Run `pip install 'netlab-sim[model]'`"
-    if not hasattr(nm, 'version_mismatch'):
-        raise ValueError(f'This NetLab-Model is too old for NetLab-Sim. {install}')
     wrong = nm.version_mismatch('netlab_sim', 'netlab_model')
     if wrong is not None:
         raise ValueError(

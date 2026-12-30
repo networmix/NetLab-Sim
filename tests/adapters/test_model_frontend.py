@@ -60,12 +60,6 @@ def test_run_refuses_a_model_of_another_version(monkeypatch, tmp_path):
     )
 
 
-def test_run_refuses_a_model_that_cannot_compare_versions(monkeypatch):
-    monkeypatch.delattr(n, 'version_mismatch')
-    with pytest.raises(ValueError, match=r"too old.*pip install 'netlab-sim\[model\]'"):
-        run(object())
-
-
 def test_the_bounds_of_the_model_have_the_form_that_run_reads():
     project = tomllib.loads((Path(__file__).parents[2] / 'pyproject.toml').read_text())[
         'project'

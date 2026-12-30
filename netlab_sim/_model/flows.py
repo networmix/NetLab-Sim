@@ -1950,16 +1950,14 @@ _InstalledReplay = Callable[
 
 @cache
 def _native_replay() -> tuple[_InstalledReplay, type[Exception]] | None:
-    """Standalone Sim and older Core versions can use the Python solver."""
+    """Core's solver, or None where Sim runs without NetGraph-Core."""
     try:
         core = import_module('netgraph_core')
     except ModuleNotFoundError as ex:
         if ex.name != 'netgraph_core':
             raise
         return None
-    if hasattr(core, 'replay_installed'):
-        return core.replay_installed, core.ForwardingConvergenceError
-    return None
+    return core.replay_installed, core.ForwardingConvergenceError
 
 
 class _InstalledTable(NamedTuple):
