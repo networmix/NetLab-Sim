@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.4.0 - YYYY-MM-DD
+## 0.4.0 - 2026-12-30
 
 Loss of tunnel traffic in a temporary loop could be wrong in 0.3.0, and a run
 with meshes now settles at the rates of a placement question: ask questions with
