@@ -162,7 +162,7 @@ Sim also refuses:
 - `units.resolution: auto`;
 - metrics of zero, and positive capacities that differ between the two
   directions of a link; a link may have capacity in one direction only, except
-  between two ASes and under Open/R;
+  under BGP or Open/R;
 - a `down` failure of a single direction; a `drop` can affect one direction;
 - pinned routes and traffic engineering outside a mesh;
 - demands that `combine` several sources or destinations.
@@ -376,9 +376,9 @@ prefixes are not modelled.
 
 **Without a clock.** NetGraph answers a placement or a scale question about the
 same domain with the state in which such a run settles, using the [shared
-rules](#shared-bgp-rules) and no timers. It counts an internal session with a
-path in one direction only as gone, so it can differ from the run in that case.
-Ask a time question for the loss on the way there.
+rules](#shared-bgp-rules) and no timers. For changes supported by Sim, this is
+the result after convergence. Ask a time question for the loss during the
+transition.
 
 ### Tunnels and their controller
 
