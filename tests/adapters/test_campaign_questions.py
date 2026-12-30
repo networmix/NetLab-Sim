@@ -49,6 +49,14 @@ def test_campaign_withdraws_only_the_waiter_after_suspension():
     assert (versions['most'], versions['most_time']) == (2, 4)
     assert row.campaigns[0]['outcome'] == 'closed'
     assert [
+        (e['instant'], e['kind'], e['element'], e['cause'])
+        for e in row.events
+        if e['kind'] in ('failed', 'repaired')
+    ] == [
+        (2, 'failed', {'link': 'ab/l1'}, {'kind': 'value', 'failure': 'cut'}),
+        (6, 'repaired', {'link': 'ab/l1'}, {'kind': 'value', 'failure': 'cut'}),
+    ]
+    assert [
         (e['instant'], e['kind'], e.get('reason', {}).get('kind'))
         for e in row.events
         if e['kind'] in ('task_wait', 'task_withdrawn')

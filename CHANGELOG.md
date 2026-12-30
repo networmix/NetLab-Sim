@@ -33,7 +33,8 @@ written for 0.3.0 needs the changes below.
   again. In a run’s `convergence` record, `stable_from` replaces `start`. Read it
   in Python with `TimeStudy.value("stable_from", case)`, which replaces
   `TimeStudy.value("convergence", case)` and gives the start of the final stable
-  interval measured from time zero.
+  interval measured from time zero. The `cause` of `failed` and `repaired`
+  events is now a record with `kind: case`, `process` or `value`.
 - **Meshes settle at the rates of a placement**: the demands of a mesh with the
   same head and tail now take its LSPs in one sequence of units, and on a full
   link the LSP with the lower number goes first on a tie. Before, each demand
