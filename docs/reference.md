@@ -978,11 +978,14 @@ through further observations of the same loss. A router returning to an
 already failed link can first observe the loss at its own restart. Forwarding
 tables include local delivery and the ability to end a tunnel as they are
 withdrawn and reinstalled.
-An outage boundary that leaves the input unchanged does not start a new
-recovery step. When several outage events report the same node or link
-transition together, the trace uses its first event. Simultaneous transitions
-that the trace cannot distinguish give the step an `unknown` cause.
-For long tunnel paths, the record names the binding continuation needed at
+The trace checks transitions of each affected element, including each physical
+carrier of a link. Overlapping outages can leave an element in the same state
+at an outage boundary. When several events report the same transition, the
+trace uses its first event. A silent packet drop leaves carrier detection
+unchanged. Simultaneous transitions that the trace cannot distinguish give the
+step an `unknown` cause.
+The recovery table follows policy changes in the installed FIB, including on a
+disabled tunnel head. For long paths, the record names the continuation at
 each intermediate router. A router lists a continuation in its table only
 when its binding SID and segment list are both installed. Its adjacency can
 return before that list, so an ordinary adjacency segment and a binding
