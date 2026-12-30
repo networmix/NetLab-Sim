@@ -466,7 +466,10 @@ def _select_list(
 
 def binding_lists(fib: Fib | None, sid: LocalSid) -> tuple[tuple[Srv6Encap, int], ...]:
     """The lists an installed binding SID can apply to the packet."""
-    program = fib.policy_programs.get(sid.policy) if fib is not None else None
+    policy = sid.policy
+    if fib is None or policy is None:
+        return ()
+    program = fib.policy_programs.get(policy)
     return () if program is None else program.lists
 
 

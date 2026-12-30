@@ -1933,20 +1933,16 @@ class Schedule:
                 new.drop_edges,
             ),
         ):
-            next_nodes, next_links, next_edges = map(
-                set, (next_nodes, next_links, next_edges)
-            )
-            for row in set(prior_nodes) ^ next_nodes:
-                direct[effect, (('node', self.model.nodes[row]),)] = row in next_nodes
-            for row in set(prior_links) ^ next_links:
-                direct[effect, tuple(sorted(reference(row).items()))] = (
-                    row in next_links
-                )
-            for row, sender in set(prior_edges) ^ next_edges:
+            nodes, links, edges = set(next_nodes), set(next_links), set(next_edges)
+            for row in set(prior_nodes) ^ nodes:
+                direct[effect, (('node', self.model.nodes[row]),)] = row in nodes
+            for row in set(prior_links) ^ links:
+                direct[effect, tuple(sorted(reference(row).items()))] = row in links
+            for row, sender in set(prior_edges) ^ edges:
                 direct[effect, tuple(sorted(reference(row, sender).items()))] = (
                     row,
                     sender,
-                ) in next_edges
+                ) in edges
         reported = set()
         by_element: dict[tuple[tuple[str, str | tuple[str, str]], ...], list[int]] = {}
         wire_effects: dict[int, set[int]] = defaultdict(set)
