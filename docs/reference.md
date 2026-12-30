@@ -1010,8 +1010,8 @@ new table.
 | Field | Content |
 | --- | --- |
 | `initial` | The `routes` of each `node` at time zero |
-| `changes` | At an `instant`, the `routes` of a `node` that changed, the `event` that caused it and the `step` that ended with it |
-| `steps` | The `kind` of the step, its `node`, `start` and `end`, and the `event` that caused it. `after` is the step that it followed at once, and `joined` lists others whose result it also used. `to` is the receiver of a message, or the far end of the `link` in a detection |
+| `changes` | At an `instant`, the `routes` of a `node` that changed and the `event` that caused it. `step` is the recorded step that ended with the change, if there is one |
+| `steps` | The `kind` of the step, its `node`, `start` and `end`, and the `event` that caused it. `after` is the step that it followed at once, and `joined` lists others whose result it also used; both are left out if there are none. A message has its receiver in `to`. A detection has its `link`, and `to` names the far end only if the link joins several pairs of nodes, as `up` does in the [BGP example](#bgp-in-a-model) |
 
 `event`, `step`, `after` and `joined` are positions in the events and steps of
 the run, counted from 0. If several events can be the cause, `cause: unknown`
@@ -1043,13 +1043,13 @@ port is known.
 Tunnels are read from the policies in the FIB of their head, so a tunnel that
 the controller has withdrawn stays in the record while the head can still use
 it, also on a router that is down. A change that comes from the controller has,
-in place of `event`, the field `controller` with the number of the cycle, the
-time of its `read`, the time at which its answer was `ready`, and the first and
-last of the `events` that were new to it. A head can take an answer into a table
-that it is already writing, so less than `fib_update_time` can pass between
-`ready` and the installation. If a newer answer replaces one that was still to
-be installed, the change names the newer cycle, and the first event can come
-from the earlier one.
+in place of `event` and `step`, the field `controller` with the number of the
+cycle, the time of its `read`, the time at which its answer was `ready`, and the
+first and last of the `events` that were new to it. A head can take an answer
+into a table that it is already writing, so less than `fib_update_time` can pass
+between `ready` and the installation. If a newer answer replaces one that was
+still to be installed, the change names the newer cycle, and the first event can
+come from the earlier one.
 
 A path of more than six links is [installed in
 parts](#tunnels-and-their-controller). The record names the part that each
