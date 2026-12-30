@@ -559,6 +559,50 @@ def long_ring():
     return doc, {('gold', 'A0', 'A8'): ('A0 A8', ' '.join(names))}
 
 
+@pytest.mark.parametrize('routing', ['shortest_paths', 'open_r'])
+@pytest.mark.parametrize('record', [False, True])
+def test_continuation_metadata_in_a_reused_start(routing, record, monkeypatch):
+    doc, paths = long_ring()
+    path = ('gold', 'A0', 'A8')
+    paths[path] = paths[path][::-1]
+    domain = doc['domains']['wan']
+    domain['forwarding']['routing'] = routing
+    domain['meshes']['gold']['count'] = 1
+    bound = n.build_model(doc)
+    request = n.ask(bound, 'loss')
+    controller = Controller(bound, paths, {'gold': 1})
+    warm = []
+    original = _tunnels.TunnelControl._segments
+
+    def segments(control, node, tail, links, lsp=None):
+        result = original(control, node, tail, links, lsp)
+        if result.tunnel is not None and len(links) > 6 and control.sim.env.now < 0:
+            warm.append(tuple(offset for offset, _ in result.tunnel[2]))
+        return result
+
+    monkeypatch.setattr(_tunnels.TunnelControl, '_segments', segments)
+    result = frontend.run(
+        request,
+        controller=controller,
+        repeatable_controller=True,
+        outputs=frontend.Outputs(recovery=record, delivery=True, loads=True),
+    )
+    (study,) = n.attach(bound, request, result).studies
+    control, failed = study.runs
+    assert sum(read.cycle == 0 for read in controller.asked) == 1
+    assert warm == [(6,) if record else ()]
+    if record:
+        assert failed.recovery['initial'] == control.recovery['initial']
+        (recorded,) = [
+            tunnel
+            for table in failed.recovery['initial']
+            if table['node'] == 'A0'
+            for route in table['routes']
+            for tunnel in route.get('tunnels', ())
+        ]
+        assert [row['after_links'] for row in recorded['continuations']] == [6]
+
+
 def test_a_path_too_long_for_one_list_is_installed_in_two_steps():
     """Without BGP a mesh joins the ends of its demands. A path of eight links
     needs a second list on the way. The head follows when that one is there."""

@@ -151,9 +151,12 @@ class TunnelControl:
         sim: Simulation,
         controller: Controller,
         settled: Settled | None = None,
+        *,
+        record_recovery: bool,
     ) -> None:
         assert model.request.controller is not None
         self.model, self.sim, self.controller = model, sim, controller
+        self.record_recovery = record_recovery
         self.clock = model.request.controller
         self.origins = (
             dict(zip(model.ips, model.device_names, strict=True))
@@ -213,7 +216,8 @@ class TunnelControl:
     def _checkpoint_start(self) -> Settled | None:
         """Export only a state the settled constructor can restore in full."""
         fields = (
-            'model sim controller clock origins youngest known answer planned installed '
+            'model sim controller record_recovery clock origins youngest known answer '
+            'planned installed '
             'configured wanted given joints _joints_dirty _retained_heads '
             'colors unchecked due scheduled open '
             '_installations _network_inputs _returned_heads _placement_before'
@@ -799,7 +803,8 @@ class TunnelControl:
             if at == router:
                 key = binding.color, tail
                 groups[key].append(self._segments(router, tail, links))
-                bindings[key] = binding.sid.address
+                if self.record_recovery:
+                    bindings[key] = binding.sid.address
         name = self.model.device_names[router]
         policies = [
             sr.SrPolicy(
@@ -829,10 +834,12 @@ class TunnelControl:
     ) -> sr.SegmentList:
         tunnel = None
         if lsp is not None:
-            continuations = tuple(
-                (len(links) - len(joint[2]), self.joints[joint].color)
-                for joint in reversed(self._joints_of(node, tail, links))
-            )
+            continuations = ()
+            if self.record_recovery:
+                continuations = tuple(
+                    (len(links) - len(joint[2]), self.joints[joint].color)
+                    for joint in reversed(self._joints_of(node, tail, links))
+                )
             tunnel = lsp, links, continuations
         segments: list[sr.Segment] = []
         for link in links[:_LINES]:

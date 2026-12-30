@@ -959,7 +959,9 @@ def _run_one(
     tunnels = None
     if controller is not None:
         settled = None if ready is None else ready.tunnels
-        tunnels = TunnelControl(model, sim, controller, settled)
+        tunnels = TunnelControl(
+            model, sim, controller, settled, record_recovery=outputs.recovery
+        )
     if ready is None:
         if warm:
             stop_reason = _warm_up(sim, tunnels, 'Open/R' if model.open_r else 'BGP')
