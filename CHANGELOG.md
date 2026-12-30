@@ -12,24 +12,23 @@ written for 0.3.0 needs the changes below.
 
 ### Changed
 
-- **One-way links under BGP**: **BREAKING** Model time questions now refuse a
-  link with capacity in only one direction under either BGP IGP. Give the link
-  capacity in both directions or remove it. Select the whole link for a carrier
-  outage, or use directional `drop` if routing messages should still pass.
-
+- **One-way links under BGP**: **BREAKING** a time question over BGP refuses a
+  link with capacity in only one direction, whichever IGP the domain uses. Give
+  the link capacity in both directions or remove it. To lose traffic in one
+  direction while routing messages still pass, use a directional `drop`.
 - **Loss on a full link**: each pair of a `pairwise` demand now competes for
   capacity as a demand of its own, as in a placement. Sim 0.3.0 made the pairs
   compete together, so delivery by pair and total loss can change. Run time
   questions with `pairwise` demands again. Exact ties at the same priority go
   by demand address, then by pair order.
-
 - **Installation**: **BREAKING** NetLab and NetGraph install Sim and Model
   together. To run model files with NetLab-Sim on its own, use the
   [`model` extra](docs/reference.md#model-time-questions) to select
   NetLab-Model 0.5.x. The model runner refuses 0.4.1.
 - **Maintenance**: **BREAKING** Plans are written with `phases`, shared limits
   are `max_unavailable` of a domain, and `health` policies replace
-  `mitigation_time`. See the
+  `mitigation_time`. A run reports `health_phase` and `health_end` events where
+  it had `mitigation_start` and `mitigation_end`. See the
   [changes of NetLab-Model](https://github.com/networmix/NetLab-Model/blob/v0.5.0/CHANGELOG.md).
   If the `order` of competing work does not settle which goes first, the run
   ends as `disputed` and names the work.
@@ -57,7 +56,8 @@ written for 0.3.0 needs the changes below.
 - **Links that lose traffic for each other**: if demands cross full links in
   opposite orders, a run now goes through the same rounds as a placement question
   and comes to the same rates, also while other traffic is in a loop. Before, it
-  could settle at other rates or refuse where the placement answered. The refusal now names the moment. See
+  could settle at other rates or refuse where the placement answered. The
+  refusal now names the moment. See
   [traffic accounting](docs/reference.md#traffic-accounting).
 - **Tunnel controllers**: **BREAKING** a `controller` callback returns each
   tunnel with the numbers of its LSPs in `lsps`, not with a `weight`, and the
@@ -101,17 +101,13 @@ written for 0.3.0 needs the changes below.
 
 ### Added
 
-- **Steps of the recovery**: `Outputs(recovery=True)` records the changes of
-  forwarding and the steps of detection, messages, routing and FIB that led to
-  them, with the event of a step if Sim can identify it. The tables include
-  routes for local delivery and the ability to end a tunnel. The trace checks
-  transitions on each physical carrier before attributing a link change.
-  Tunnel paths follow the installed policies, including while a head is
-  disabled. Binding SIDs stay in place until the heads withdraw the lists
-  that use them. The record includes the installed binding continuations of
-  long paths. A controller installation records its time, the cycle, when that
-  cycle read the network and had its answer, and when the first and the last
-  event that was new to it occurred.
+- **Steps of the recovery**: `Outputs(recovery=True)` records each change of
+  forwarding, tunnels included, and the detection, routing messages, route
+  calculations and FIB installations that led to it, with the event that caused
+  them if Sim can identify it. A change that comes from a tunnel controller names
+  the cycle, when it read the network and had its answer, and when the events
+  that were new to it occurred. See [steps of the
+  recovery](docs/reference.md#steps-of-the-recovery).
 - **Fullest direction**: `Outputs(fullest=True)` records the link direction with
   the greatest share of its capacity in use in each interval of a run, without
   the loads of all links.
@@ -137,7 +133,6 @@ written for 0.3.0 needs the changes below.
   rules](docs/reference.md#shared-bgp-rules).
 - **Drains below a mesh**: under BGP a soft drain with `as_path_prepend` can take
   the traffic of a `centralized_te` mesh off a router or a link.
-
 - **Demand that changes with time**: a run follows the demand profiles and
   redraws of the model. With uncertain demand, each run has a draw of its own.
   See [demand over time](docs/reference.md#demand-over-time).
