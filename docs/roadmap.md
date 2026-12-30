@@ -71,7 +71,7 @@ protocol toolkit. Integration scenarios check these together.
 |---|---|---|---|---|---|
 | SM-3 | Roll out attribute and link capacity changes in stages, react to value-dependent failures and restore previous installations | – | not needed | implemented | [Campaigns](reference.md#campaigns), [campaign clock](../tests/test_campaigns.py), [time questions](../tests/adapters/test_campaign_questions.py) and [link capacity](../tests/adapters/test_capacity_questions.py) |
 | SM-4 | Apply changing offers and check admission against demand schedules and announced outages | – | not needed | implemented | [Demand over time](reference.md#demand-over-time), [gates](reference.md#what-a-gate-checks) and [timed demand tests](../tests/adapters/test_world_changes.py) |
-| ST15 | Collect load and capacity for selected link directions over the covered intervals of a time run, forwarding-loop intervals and loss by location, cause and priority. Bound the total size of the series in a question. | NetLab-Model:M-18 | ready ([Time load series](https://github.com/networmix/NetLab-Model/blob/v0.5.0/docs/design/time-load-series.md)) | implemented | [Direction load series and 16 MiB limit](reference.md#direction-load-series), [load tests](../tests/adapters/test_time_load_series.py) and [loss tests](../tests/adapters/test_time_loss_series.py). The limit was to be chosen from peak memory, run time and growth over repeated runs on a national backbone model (6,766 directions, explicit `units.resolution`). This repository holds no record of that measurement. |
+| ST15 | Collect load and capacity for selected link directions over the covered intervals of a time run, forwarding-loop intervals and loss by location, cause and priority. Bound the total size of the series in a question. | NetLab-Model:M-18 | ready ([Time load series](reference.md#direction-load-series)) | implemented | [16 MiB limit](reference.md#direction-load-series), [load tests](../tests/adapters/test_time_load_series.py) and [loss tests](../tests/adapters/test_time_loss_series.py) |
 | S1a | `PMap` changed-key certificate | – | [pending](design/protocols.md#s1a-and-s1b-certificates-and-packed-tables) | planned | |
 | S1b | `PackedTable`, append-only first version, and its index gate | – | [pending](design/protocols.md#s1a-and-s1b-certificates-and-packed-tables) | planned | |
 | F0 | Additive contract records: commands, views, persistent state, RIB feed, `RowNotice`, NHT modes, transport options, settings root field with delta, labels, packed-table and programming record types, records F1 and F2 share | – | [pending](design/protocols.md#f0-contract-additions) | partly implemented | [Per-node profiles](design/protocols.md#per-node-client-profiles), [agent records](../netlab_sim/_model/contracts.py), [runtime tests](../tests/runtime/test_agents.py) and [exact clocks](../tests/runtime/test_protocol_delays.py) are in use. The settings root and delta, route feed, programming results and other additive records remain. |
@@ -185,9 +185,10 @@ The four delivery and warm-start profiles below were measured while 0.4.0 was pr
   for head `R`. Midpoint protection needs a field for a preinstalled backup at the point of failure.
   Add either when a study needs to compare its recovery with waiting for the controller. [Tunnel questions](../tests/adapters/test_tunnel_questions.py).
 - **Controller observations and router programming.** Recovery records the cycle, read, answer-ready and
-  installation times and the first and last new events. Record the exact observations it consumed, when a router
-  began programming and how much time it waited for intermediate routers or a superseding answer when a study
-  needs that breakdown. [Tunnel controller](reference.md#tunnels-and-their-controller).
+  installation times. The observation range gives the first and last events read when there were new events.
+  When a study needs a finer breakdown, record the individual observations, the start of router programming and
+  the wait for intermediate routers or a superseding answer.
+  [Tunnel controller](reference.md#tunnels-and-their-controller).
 - **Maintenance beside tunnels.** Time questions with meshes support maintenance using Open/R, including
   soft drains. With `shortest_paths` the adapter refuses the plan. For `work` it says
   `work: maintenance beside meshes needs Open/R as the IGP: write routing: open_r, or igp: open_r under routing: bgp`.

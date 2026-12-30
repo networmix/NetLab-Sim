@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "netlab-sim"
 version = "0.4.0"
-description = "Discrete-event simulation for IP networks."
+description = "Simulate IP routing and traffic delivery during failures and maintenance."
 readme = "README.md"
 authors = [{ name = "Andrey Golovanov" }]
 license = "MIT"
@@ -32,8 +32,9 @@ classifiers = [
 dependencies = []
 
 [project.urls]
-Homepage = "https://github.com/networmix/NetLab-Sim"
+Repository = "https://github.com/networmix/NetLab-Sim"
 Documentation = "https://github.com/networmix/NetLab-Sim/blob/main/docs/reference.md"
+Changelog = "https://github.com/networmix/NetLab-Sim/blob/main/CHANGELOG.md"
 Issues = "https://github.com/networmix/NetLab-Sim/issues"
 
 [project.scripts]
