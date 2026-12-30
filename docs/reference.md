@@ -1044,7 +1044,7 @@ receiver; or `at`, the router where lost traffic originated.
 | `down` | A route or a tunnel still used a failed port or element | `out` |
 | `drop` | A link or a router dropped the traffic | `out` for a link, otherwise the router |
 | `hard_drain` | A hard drain left no next hop | the router |
-| `no_route` | The router had no route, or no tunnel installed for the demand | the router |
+| `no_route` | The router had no route, no tunnel installed for the demand, or not the next part of a tunnel | the router |
 | `loop` | The traffic returned to a router it had passed | `in_` |
 
 Loss at a router is attributed to `at` for traffic that starts there, and to

@@ -42,6 +42,8 @@ _REASON = {
     fw.NO_ROUTE: 'no_route',
     # A class without a tunnel to the end that the route names.
     fw.POLICY_DOWN: 'no_route',
+    # A router without the next part of a tunnel that is installed in parts.
+    fw.SID_UNKNOWN: 'no_route',
 }
 
 

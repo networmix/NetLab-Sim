@@ -660,7 +660,7 @@ def test_recovery_records_a_missing_continuation_after_its_router_restarts(monke
         doc,
         {('gold', 'S', 'D'): (' '.join(nodes),), ('gold', 'M5', 'D'): ('M5 M6 M7 D',)},
         {'gold': 1},
-        outputs=frontend.Outputs(delivery=True, recovery=True),
+        outputs=frontend.Outputs(delivery=True, loads=True, recovery=True),
     )
     (head,) = [
         tunnel
@@ -684,7 +684,7 @@ def test_recovery_records_a_missing_continuation_after_its_router_restarts(monke
     assert {'link': 'M6-M7'} in after_restart['tunnel_egress']
     assert dict(own)[32]['tunnel_continuations'] == (continuation['id'],)
     for demand, delivered, drops in [
-        ('long', 0, {'sid_unknown': 4}),
+        ('long', 0, {'no_route': 4}),
         ('short', 4, {}),
     ]:
         (row,) = [
@@ -696,6 +696,11 @@ def test_recovery_records_a_missing_continuation_after_its_router_restarts(monke
         assert row['delivered'] == delivered
         assert row['loss'] == drops
     assert loss_nodes == {'M6'}
+    # The packets are lost where they come in, at the router that lacks the part.
+    (series,) = run.loads
+    (lost,) = [loss for loss in series.loss if loss.cause == 'no_route']
+    assert lost.in_ is not None
+    assert [(i.start, i.end, i.value) for i in lost.intervals] == [(25, 32, 4)]
 
 
 def test_what_is_given_at_one_instant_is_validated_once(monkeypatch):
